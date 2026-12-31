@@ -4,10 +4,10 @@ CodeTern 0.3.0 是一款独立维护的非官方 Android 客户端，通过 SSH 
 
 ## 使用 CodeTern
 
+- [0.3.0 变更与迁移](releases/v0.3.0.md)说明现有用户如何保留本地数据。
 - [安装与升级](getting-started.md#安装)介绍独立安装和从旧版 GHub Preview 升级的方法。
 - [快速开始与常见问题](getting-started.md)介绍服务器配置、项目与会话、文件和终端。
 - [连接与同步](connection-recovery.md)说明重连、后台保持、草稿和缓存的工作方式。
-
 - [阅读、选择与复制](conversation-reading.md)说明跨屏拖选与单条回复的边界。
 - [SSH 迁移](ssh-portability.md)说明配置导入、加密备份与恢复策略。
 

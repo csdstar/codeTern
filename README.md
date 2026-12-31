@@ -8,18 +8,17 @@ CodeTern 通过 SSH 连接 Linux 开发机。你可以在手机上查看长时�
 
 本项目基于 [iawnix/GHub](https://github.com/iawnix/GHub) 独立维护，采用 [GPL-3.0-only](LICENSE)。CodeTern 与 OpenAI 无隶属关系，也未获其背书。
 
-[快速开始](docs/getting-started.md) · [0.2.0 变更](docs/releases/v0.2.0.md) · [构建与测试](docs/development.md) · [协议](docs/protocol.md) · [贡献指南](CONTRIBUTING.md)
+[快速开始](docs/getting-started.md) · [0.3.0 变更](docs/releases/v0.3.0.md) · [构建与测试](docs/development.md) · [协议](docs/protocol.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 功能
 
-- **会话工作台**：按服务器和项目组织会话，支持新建、归档、历史记录、会话内查找、在同一面板切换模型和拖动选择思考强度，以及计划模式（`/plan`）、远端会话目标（`/goal`）和沙箱/审批权限设置。
-- **任务与审批**：接收流式回复，查看执行过程、工具调用、命令输出和文件改动，在手机上回答交互提问、处理命令与文件审批；待处理请求滚出视野时提供查看入口。后台时任务完成、失败、待审批和待回答会发送系统通知，Android 12 及以上可解锁后直接处理通知审批，旧版 Android 打开应用确认。
-- **排队、引导与修改**：任务运行中可排队发送消息（支持官方队列与本地队列降级，可查看、编辑与删除），或向活动任务发送实时引导；最新任务确认停止后，可修改原输入并重新发送，保留原始记录和未发送草稿。
-- **代码阅读**：Markdown、LaTeX 行内与独立公式、语法高亮、Diff、自动换行和全屏阅读，命令、输出、代码、表格与公式均可复制。
-- **远程文件**：通过 SFTP 浏览、上传、下载、预览图片和编辑文本，保存时检查远端修改。
-- **交互终端**：支持 Vim、tmux、多个终端、组合键与修饰键锁定、双指缩放和横屏输入。
-- **连接与输入**：多级 SSH 跳板、密钥与密码认证、断线重连与后台保持、本地草稿，以及图片、拍照和文件附件。
-- **Android 原生界面**：Kotlin、Jetpack Compose、Material 3，支持中文、English、深浅色主题和本地存储占用管理。
+- **接续工作**　按服务器和项目管理会话。写入权被其他进程占用时，可以只读浏览已保存的历史，等原进程释放后再重试。
+- **阅读与查找**　在渲染后的回复上跨段、跨屏拖选，公式复制为 LaTeX。支持原文、代码高亮、Diff、折叠执行记录与会话内搜索。[查看操作说明](docs/conversation-reading.md)
+- **模型与权限**　在同一面板切换模型和拖动选择推理强度。支持计划模式、会话目标、审批策略和沙箱设置。
+- **任务与审批**　跟踪输出和文件改动，回答交互提问，收到任务结束或待处理事项的通知。Android 12 及以上可解锁后直接处理通知中的审批。
+- **排队与引导**　使用服务端队列或本机队列，也可以向正在运行的任务补充指令。中断后可修改原输入并重新发送。发送结果不确定时保留草稿，由你核对。
+- **SSH 与文件**　支持多级跳板、密钥与密码认证、OpenSSH 配置导入和加密备份。通过 SFTP 上传、下载、预览及编辑文件，保存前检查远端改动。[了解备份与恢复](docs/ssh-portability.md)
+- **交互终端**　支持 Vim、tmux、多终端、组合键与修饰键锁定、双指缩放和横屏输入。
 
 ## 界面预览
 
@@ -51,13 +50,13 @@ flowchart LR
     app["CodeTern · Android"] --> ssh["SSH"]
     ssh --> proxy["codex app-server proxy"]
     proxy --> server["共享 App Server"]
-    cli["Codex CLI"] --> server
+    cli["Codex CLI · --remote unix://"] --> server
     desktop["ChatGPT 桌面端"] --> server
     ssh --> files["SFTP 文件操作"]
     ssh --> terminal["PTY 交互终端"]
 ```
 
-任务在开发机上运行，手机负责交互和状态同步。SSH 凭据在本机通过 Android Keystore 加密保存；诊断由用户主动导出。连接恢复与后台行为见[连接与同步](docs/connection-recovery.md)。
+任务在开发机上运行，手机负责交互和状态同步。SSH 凭据在本机通过 Android Keystore 加密保存。诊断由用户主动导出。连接恢复与后台行为见[连接与同步](docs/connection-recovery.md)。
 
 ## 从源码构建
 
@@ -76,7 +75,7 @@ Windows 使用 `gradlew.bat`。输出文件位于 `app/build/outputs/apk/release
 | 隔离自动化测试 | `dev.codetern.qa` | `-PappVariant=qa`，测试可能清空该包数据 |
 | 正式发行 | `dev.codetern.app` | `-PappVariant=public`，需独立发行签名 |
 
-四种构建均显示 **CodeTern**。首次迁移请保留原应用并先导出 [SSH 备份](docs/getting-started.md)。旧版覆盖包仅面向相同签名的 GHub Preview，不能覆盖上游正式版。跨应用 ID 时，私有数据库与密钥不会自动迁移。
+四种构建均显示 **CodeTern**。首次迁移请保留原应用并先导出 [SSH 备份](docs/getting-started.md)。旧版覆盖包可升级签名相同的 GHub Preview 及之前的 CodeTern 兼容包。它不能覆盖上游正式版。跨应用 ID 时，私有数据库与密钥不会自动迁移。
 
 ## 参与贡献
 
