@@ -86,12 +86,20 @@ internal class ConversationStore(
             val old = dao.historySource(scope.hostId)
             // An old plaintext cache knows its original SSH route, but no account. Bind
             // it once, never to a replacement endpoint or a second login.
-            val legacy = if (old != null && old.target == scope.target && old.owner == null) owner else old?.legacyOwner
+            val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null
+            val legacy = if (firstLogin) owner else old?.legacyOwner
             val source = HistorySourceRow(scope.hostId, scope.target, owner, legacy)
             if (source != old) dao.putHistorySource(source)
             prune(now())
             old != null && (old.target != scope.target || old.owner != null && old.owner != owner)
         }
+    }
+
+    /** Use on logout or an explicit identity change, not a transient loss of transport.
+     * Encrypted entries stay recoverable to the same account after a verified login. */
+    suspend fun deactivate(host: String): Unit = writes.withLock {
+        dao.deactivateHistory(host)
+        baselines.entries.removeAll { it.value.host == host }
     }
 
     private suspend fun source(scope: ConversationScope) = dao.historySource(scope.hostId)?.takeIf {

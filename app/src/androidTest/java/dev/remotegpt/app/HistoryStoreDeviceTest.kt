@@ -6,6 +6,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.app.data.*
 import dev.remotegpt.client.*
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -56,7 +62,7 @@ class HistoryStoreDeviceTest {
                     val encrypted = dao.conversationSnapshot(space, "thread")
                     assertTrue(encrypted.items.size > 2)
                     assertTrue(encrypted.header.isNotEmpty())
-                    assertTrue(encrypted.header.none { "private-question" in it.json || "older" in it.json })
+                    assertTrue(encrypted.header.none { "private-question" in it.json || "nextCursor" in it.json })
                     assertTrue(encrypted.items.none { "Private" in it.json || "private" in it.itemKey })
                     assertFalse(checkNotNull(dao.historyEntry(space, "thread")?.position).contains("private-question"))
                     assertFalse(dao.hasConversationRows(profile.id, "thread"))
@@ -142,6 +148,50 @@ class HistoryStoreDeviceTest {
         assertNull(dao.historySource(second.hostId))
         assertFalse(dao.hasConversationRows(checkNotNull(second.owner), "thread"))
         assertTrue(dao.historyBudget().isEmpty())
+    }
+
+    @Test fun logoutRevokesOnlyTheOfflinePointerAcrossRestart() = runBlocking {
+        val name = "history-logout-" + UUID.randomUUID() + ".db"
+        val otherHost = ConversationScope.forProfile(profile.copy(id = "unrelated"), "account-a")
+        val otherAccount = ConversationScope.forProfile(profile, "account-b")
+        val draft = DraftRow(profile.id, "thread", "retained")
+        val position = ReadingPosition(question.identityKey, 21)
+        try {
+            repeat(2) { pass ->
+                val db = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
+                try {
+                    val dao = db.workbench()
+                    val store = ConversationStore(db)
+                    if (pass == 0) {
+                        dao.putDraft(draft)
+                        for (identity in listOf(account, otherHost)) {
+                            store.activate(identity)
+                            assertNotNull(store.save(identity, "thread", null, body))
+                        }
+                        store.savePosition(account, "thread", position)
+                        store.deactivate(profile.id)
+                        store.deactivate(profile.id)
+                    }
+                    assertNull(store.load(offline, "thread"))
+                    assertNull(store.load(account, "thread"))
+                    assertFalse(store.isEmpty(offline, "thread"))
+                    assertNull(store.save(account, "thread", null, body))
+                    store.savePosition(account, "thread", null)
+                    assertNotNull(dao.historyEntry(checkNotNull(account.owner), "thread"))
+                    assertEquals(body, store.load(otherHost, "thread")?.conversation)
+                    assertEquals(draft, dao.draft(profile.id, "thread"))
+                    if (pass == 1) {
+                        store.activate(otherAccount)
+                        assertNull(store.load(offline, "thread"))
+                        assertNull(store.load(otherAccount, "thread"))
+                        store.activate(account)
+                        val recovered = checkNotNull(store.load(offline, "thread"))
+                        assertEquals(body, recovered.conversation)
+                        assertEquals(position, recovered.position)
+                    }
+                } finally { db.close() }
+            }
+        } finally { context.deleteDatabase(name) }
     }
 
     @Test fun evictionRebuildsLostBaselinesAndReadingDoesNotExtendAge() = isolated { db ->
@@ -236,6 +286,60 @@ class HistoryStoreDeviceTest {
         assertTrue(store.isEmpty(offline, "thread"))
         assertNull(store.save(account, "thread", null, body.copy(baselineLoaded = false)))
         assertNull(store.save(account, "wrong-id", null, body))
+    }
+
+    @Test fun aScopeChangeDuringKeyAccessCannotPublishTheOldBodyOrRecreateADeletedHost() = isolated { db ->
+        val master = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val writer = ConversationStore(db, keyProvider = { master })
+        writer.activate(account)
+        assertNotNull(writer.save(account, "thread", null, body))
+
+        // Pause at the Keystore boundary, after reading metadata and outside any Room transaction.
+        suspend fun <T> race(action: suspend (ConversationStore) -> T, change: suspend () -> Unit): T = coroutineScope {
+            val entered = CountDownLatch(1)
+            val ready = CountDownLatch(1)
+            val delayed = ConversationStore(db, keyProvider = {
+                entered.countDown()
+                check(ready.await(15, TimeUnit.SECONDS))
+                master
+            })
+            val result = async(Dispatchers.IO) { action(delayed) }
+            try {
+                assertTrue(entered.await(15, TimeUnit.SECONDS))
+                change()
+            } finally { ready.countDown() }
+            result.await()
+        }
+
+        val other = ConversationScope.forProfile(profile, "other")
+        assertNull(race({ it.load(offline, "thread") }) { assertTrue(writer.activate(other)) })
+        assertTrue(writer.activate(account))
+        assertNull(race({ it.load(offline, "thread") }) { writer.deactivate(profile.id) })
+        writer.activate(account)
+        assertNull(race({ it.save(account, "thread", null, body) }) { writer.deactivate(profile.id) })
+        writer.activate(account)
+        assertEquals(body, writer.load(offline, "thread")?.conversation)
+        val dao = db.workbench()
+        assertNull(race({ it.save(account, "thread", null, body) }) { dao.deleteWorkspace(profile.id) })
+        assertNull(dao.historySource(profile.id))
+        assertTrue(dao.historyBudget().isEmpty())
+        assertFalse(dao.hasConversationRows(checkNotNull(account.owner), "thread"))
+    }
+
+    @Test fun aFullWindowReplacementBindsOnlyDistinctKeysAndRetainsNoOldRows() = isolated { db ->
+        val store = ConversationStore(db)
+        store.activate(account)
+        fun window(prefix: String) = Conversation("thread", (1..MAX_CACHE_ITEMS).map {
+            TimelineItem("$prefix-$it", "turn", "agentMessage", "message-$it", true)
+        })
+        val first = checkNotNull(store.save(account, "thread", null, window("old")))
+        val replacement = window("new")
+        val patch = checkNotNull(store.save(account, "thread", first.snapshot, replacement))
+        assertFalse(patch.reset)
+        assertEquals(MAX_CACHE_ITEMS, patch.removed.size)
+        assertEquals(MAX_CACHE_ITEMS, patch.changed.size)
+        assertEquals(replacement, store.load(offline, "thread")?.conversation)
+        assertBytes(db.workbench(), checkNotNull(account.owner))
     }
 
     @Test fun longManifestAndItemsCrossMultipleAuthenticatedChunks() = isolated { db ->
