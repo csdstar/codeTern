@@ -177,13 +177,16 @@ private fun ansiOutput(source: String): HighlightedCode {
     fun flush() { tone?.let { if (text.length > run && tokens.size < 4_096) tokens.add(CodeToken(run, text.length, it)) }; run = text.length }
     while (i < source.length) {
         val c = source[i++]
-        if (c == '\u001b') {
-            if (i >= source.length) break
-            when (source[i++]) {
+        if (c == '\u001b' || c in '\u0080'..'\u009f') {
+            // ECMA-48 allows both ESC-prefixed and single C1 introducers.
+            val escape = c == '\u001b'
+            val introducer = if (escape) source.getOrNull(i++) ?: break else c - 0x40
+            when (introducer) {
                 '[' -> {
                     val start = i
-                    while (i < source.length && source[i] !in '@'..'~') i++
-                    if (i < source.length && source[i++] == 'm' && i - start <= 256) {
+                    while (i < source.length && source[i] in ' '..'?') i++
+                    if (i >= source.length || source[i] !in '@'..'~') continue
+                    if (source[i++] == 'm' && i - start <= 256) {
                         flush()
                         val codes = source.substring(start, i - 1).split(';').map { it.toIntOrNull() ?: 0 }
                         var n = 0
@@ -206,9 +209,17 @@ private fun ansiOutput(source: String): HighlightedCode {
                         }
                     }
                 }
-                ']' -> {
-                    while (i < source.length && source[i] != '\u0007' && !(source[i] == '\u001b' && source.getOrNull(i + 1) == '\\')) i++
-                    if (i < source.length) i += if (source[i] == '\u0007') 1 else 2
+                ']', 'P', 'X', '^', '_' -> {
+                    // OSC, DCS, SOS, PM and APC payloads are not transcript text.
+                    while (i < source.length) {
+                        val next = source[i++]
+                        if (next == '\u009c' || (next == '\u0007' && introducer == ']')) break
+                        if (next == '\u001b' && source.getOrNull(i) == '\\') { i++; break }
+                    }
+                }
+                in ' '..'/' -> if (escape) {
+                    while (i < source.length && source[i] in ' '..'/') i++
+                    if (i < source.length && source[i] in '0'..'~') i++
                 }
             }
         } else if (c == '\r') {

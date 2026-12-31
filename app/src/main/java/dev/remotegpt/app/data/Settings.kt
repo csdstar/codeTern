@@ -9,6 +9,7 @@ import dev.remotegpt.app.ProjectProfile
 import dev.remotegpt.app.ResultReceipt
 import dev.remotegpt.app.TerminalPreferences
 import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.ThreadSummary
 import dev.remotegpt.client.hopRoutePrefix
 import dev.remotegpt.client.wireJson
 import kotlinx.serialization.encodeToString
@@ -27,8 +28,8 @@ private val Context.settingsStore by preferencesDataStore("settings")
 class Settings(private val context: Context) {
     suspend fun results(host: String): Map<String, ResultReceipt> = context.settingsStore.data.first()[stringPreferencesKey("results:${host}")]
         ?.let { runCatching { wireJson.decodeFromString<Map<String, ResultReceipt>>(it) }.getOrNull() }.orEmpty()
-    suspend fun results(host: String, value: Map<String, ResultReceipt>) {
-        context.settingsStore.edit { it[stringPreferencesKey("results:${host}")] = wireJson.encodeToString(value) }
+    suspend fun clearLegacyResults(host: String) {
+        context.settingsStore.edit { it.remove(stringPreferencesKey("results:${host}")) }
     }
     val theme = context.settingsStore.data.map { it[stringPreferencesKey("theme")] ?: "system" }
     val terminal = context.settingsStore.data.map {
@@ -51,6 +52,16 @@ class Settings(private val context: Context) {
     suspend fun projects(host: String): List<ProjectProfile> = context.settingsStore.data.first()[stringPreferencesKey("projects:${host}")]
         ?.let { runCatching { wireJson.decodeFromString<List<ProjectProfile>>(it) }.getOrNull() }.orEmpty()
     suspend fun projects(host: String, projects: List<ProjectProfile>) { context.settingsStore.edit { it[stringPreferencesKey("projects:${host}")] = wireJson.encodeToString(projects) } }
+    private fun forkProjectsKey(host: String) = stringPreferencesKey("fork_projects:$host")
+    suspend fun forkProjects(host: String): List<ThreadSummary> = context.settingsStore.data.first()[forkProjectsKey(host)]
+        ?.let { runCatching { wireJson.decodeFromString<List<ThreadSummary>>(it) }.getOrNull() }.orEmpty()
+    suspend fun forkProjects(host: String, summaries: List<ThreadSummary>) { context.settingsStore.edit {
+        val key = forkProjectsKey(host)
+        if (summaries.isEmpty()) it.remove(key) else it[key] = wireJson.encodeToString(summaries)
+    } }
+    suspend fun clearForkProjects() { context.settingsStore.edit { prefs ->
+        prefs.asMap().keys.filter { it.name.startsWith("fork_projects:") }.forEach { prefs.remove(it) }
+    } }
     suspend fun hiddenProjects(host: String): Set<String> =
         context.settingsStore.data.first()[stringSetPreferencesKey("hidden_projects:${host}")] ?: emptySet()
     suspend fun projectVisibility(host: String, path: String, hidden: Boolean) { context.settingsStore.edit {
@@ -77,16 +88,31 @@ class Settings(private val context: Context) {
     } }
     private fun hostKey(host: String, port: Int, route: String = "") =
         stringPreferencesKey(hostKeyPreferenceName(host, port, route))
+    private fun hostKeyAlg(host: String, port: Int, route: String = "") =
+        stringPreferencesKey(hostKeyPreferenceName(host, port, route) + ":alg")
     suspend fun fingerprint(host: String, port: Int, route: String = ""): String? =
         context.settingsStore.data.first()[hostKey(host, port, route)]
-    suspend fun trust(host: String, port: Int, fingerprint: String, route: String = "") {
-        context.settingsStore.edit { it[hostKey(host, port, route)] = fingerprint }
+    suspend fun hostKeyAlgorithms(host: String, port: Int, route: String = ""): List<String> {
+        val stored = context.settingsStore.data.first()[hostKeyAlg(host, port, route)] ?: return emptyList()
+        return when (stored.uppercase()) {
+            "EDDSA", "ED25519", "SSH-ED25519" -> listOf("ssh-ed25519")
+            "EC", "ECDSA" -> listOf("ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521")
+            "RSA" -> listOf("rsa-sha2-512", "rsa-sha2-256")
+            else -> listOf(stored)
+        }
+    }
+    suspend fun trust(host: String, port: Int, fingerprint: String, route: String = "", algorithm: String = "") {
+        context.settingsStore.edit {
+            it[hostKey(host, port, route)] = fingerprint
+            if (algorithm.isNotBlank()) it[hostKeyAlg(host, port, route)] = algorithm
+        }
     }
     suspend fun removeHost(host: String, unusedHostKeys: Set<String> = emptySet()) {
         context.settingsStore.edit { prefs ->
             prefs.remove(stringPreferencesKey("results:${host}"))
             prefs.remove(stringPreferencesKey("thread:${host}"))
             prefs.remove(stringPreferencesKey("projects:${host}"))
+            prefs.remove(forkProjectsKey(host))
             prefs.remove(stringPreferencesKey("hidden_projects:${host}"))
             prefs.remove(stringPreferencesKey("project:${host}"))
             if (prefs[stringPreferencesKey("active_host")] == host) {
@@ -94,7 +120,10 @@ class Settings(private val context: Context) {
             }
             val reconnectKey = stringSetPreferencesKey("reconnect_hosts")
             prefs[reconnectKey]?.let { current -> prefs[reconnectKey] = current - host }
-            unusedHostKeys.forEach { name -> prefs.remove(stringPreferencesKey(name)) }
+            unusedHostKeys.forEach { name ->
+                prefs.remove(stringPreferencesKey(name))
+                prefs.remove(stringPreferencesKey("$name:alg"))
+            }
         }
     }
 }

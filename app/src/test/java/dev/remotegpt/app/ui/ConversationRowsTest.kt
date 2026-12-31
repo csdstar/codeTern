@@ -26,6 +26,26 @@ class ConversationRowsTest {
         assertEquals(answer, result.filterIsInstance<ConversationRow.AssistantFallback>().single().item)
     }
 
+    @Test fun largeToolBurstsUseOneStableRowBeforeProgressAndKeepGeneratedImagesSeparate() {
+        val tools = List(10_000) { TimelineItem("$it", "t", "imageView", "", true) }
+        val answer = TimelineItem("text", "t", "agentMessage", "Work in progress", true)
+        val output = TimelineItem("output", "t", "imageGeneration", "", true, imagePaths = listOf("/output.png"))
+        val rows = buildConversationRows(
+            listOf(java.util.AbstractMap.SimpleEntry("t", listOf(tools.first(), answer) + tools.drop(1) + output)),
+            emptyMap(), "t", null, "inProgress",
+        )
+        assertEquals(listOf("execution:t", "assistant:${answer.identityKey}:fallback", "image:${output.identityKey}"),
+            rows.map { it.key })
+        assertEquals(tools, (rows.first() as ConversationRow.Execution).items)
+        assertEquals(output, (rows.last() as ConversationRow.Image).item)
+    }
+
+    @Test fun completedCommandsInActiveHistoryAreNotPresentedAsRunning() {
+        val event = TimelineItem("1", "t", "commandExecution", "", complete = false, executionStatus = "completed")
+        assertTrue(!event.isRunningCommand())
+        assertTrue(event.copy(executionStatus = "inProgress").isRunningCommand())
+    }
+
     @Test fun planBlocksStayVisibleOutsideExecutionSummary() {
         val plan = TimelineItem("plan", "turn", "plan", "Step one", complete = true)
         val tool = TimelineItem("tool", "turn", "commandExecution", "ls", complete = true)

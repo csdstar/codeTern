@@ -325,6 +325,13 @@ public final class TerminalEmulator {
     private boolean ESC_DCS__ESC = false;
 
 
+    /** Disabled by default to prevent untrusted terminal output from invoking native image/sixel decoders. */
+    private boolean mAllowInlineImages = false;
+
+    public void setAllowInlineImages(boolean allow) {
+        mAllowInlineImages = allow;
+    }
+
     /** Whether processing a sixel `DCS q s..s ST` or `DCS P1; P2; P3; q s..s ST` command to create a {@link TerminalSixel}. */
     private boolean ESC_DCS__SIXEL = false;
 
@@ -1352,6 +1359,7 @@ public final class TerminalEmulator {
 
 
     private void startIfSixelDcs() {
+        if (!mAllowInlineImages) return;
         int[] sixelDcsSetupArgs = getSixelDcsSetupArgs(mTerminalControlArgs.toString(), 0);
         if (sixelDcsSetupArgs != null) {
             mIsFastPathDcs = true;
@@ -2710,6 +2718,7 @@ public final class TerminalEmulator {
                         /* `52;Pc;` */ 10;
                     break;
                 case 1337: // iTerm image command sends the base64 encoded image, do not run complex logic for each byte.
+                    if (!mAllowInlineImages) break;
                     mIsFastPathOsc = true;
                     mIgnoreCrLfForOsc = true;
                     // Expect large amount of data for image bytes.
@@ -2892,6 +2901,7 @@ public final class TerminalEmulator {
             case 119: // Reset highlight color.
                 break;
             case 1337: // iTerm image
+                if (!mAllowInlineImages) break;
                 // - https://iterm2.com/documentation-images.html
                 // - https://iterm2.com/documentation-escape-codes.html
                 String controlCommandPrefix = mTerminalControlArgs.substring(5, Math.min(19, argsLength));

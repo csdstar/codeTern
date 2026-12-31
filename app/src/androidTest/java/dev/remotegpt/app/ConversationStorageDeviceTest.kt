@@ -39,7 +39,8 @@ class ConversationStorageDeviceTest {
                 db.execSQL("INSERT INTO conversation_chunks VALUES (?, ?, ?, ?)", arrayOf<Any>("host", "thread", i, json))
             }
         }
-        val database = Room.databaseBuilder(context, AppDatabase::class.java, name).addMigrations(MIGRATION_2_3).build()
+        val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
         try {
             val dao = database.workbench()
             assertEquals(original, decodeStoredConversation(dao.conversationSnapshot("host", "thread")))

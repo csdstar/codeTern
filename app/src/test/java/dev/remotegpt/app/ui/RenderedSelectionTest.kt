@@ -29,6 +29,13 @@ class RenderedSelectionTest {
         assertEquals(code.text, selectionText(runs, TextPoint(10, 0), TextPoint(10, code.text.length)))
     }
 
+    @Test fun overLimitSelectionStopsBeforeBuildingTheFullReply() {
+        val run = RenderedRun(0, 0, "x".repeat(MAX_CLIPBOARD_CHARS * 4))
+        fun copy(end: Int) = selectionText(listOf(run), TextPoint(0, 0), TextPoint(0, end))
+        assertEquals(MAX_CLIPBOARD_CHARS, copy(MAX_CLIPBOARD_CHARS).length)
+        assertEquals(MAX_CLIPBOARD_CHARS + 1, copy(run.text.length).length)
+    }
+
     @Test fun singleVisibleWordUsesRenderedIndicesAndDropsListMarkerOnPartialSelection() {
         val part = RenderedRun(3, 0, "one two three", "1. ")
         assertEquals("two", selectionText(listOf(part), TextPoint(3, 4), TextPoint(3, 7)))

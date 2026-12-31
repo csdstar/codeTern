@@ -22,6 +22,7 @@ interface SshPrompts {
     suspend fun verifyHostKey(host: String, port: Int, algorithm: String, fingerprint: String): Boolean
     suspend fun verifyHostKey(route: String, host: String, port: Int, algorithm: String, fingerprint: String): Boolean =
         verifyHostKey(host, port, algorithm, fingerprint)
+    suspend fun knownHostKeyAlgorithms(route: String, host: String, port: Int): List<String> = emptyList()
     suspend fun keyboard(prompt: KeyboardPrompt): List<String>
 }
 
@@ -43,6 +44,11 @@ fun shellQuote(value: String): String {
     return "'" + value.replace("'", "'\"'\"'") + "'"
 }
 
+internal fun proxyCommand(codexPath: String, socketPath: String): String {
+    val socket = socketPath.takeIf { it.isNotBlank() }?.let { " --sock ${shellQuote(it)}" }.orEmpty()
+    return "exec -- ${shellQuote(codexPath)} app-server proxy$socket"
+}
+
 class SshConnection private constructor(val profile: HostProfile, private val chain: List<SSHClient>) : Closeable {
     val client: SSHClient get() = chain.last()
 
@@ -61,7 +67,7 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
                         throw ClientArgumentException(ClientErrorCode.INVALID_SSH_ENDPOINT, "Invalid SSH host, port, or username")
                     }
                     val route = hopRoutePrefix(profile.jumps, hopIndex)
-                    val ssh = SSHClient()
+                    val ssh = SSHClient(SshCrypto.hardenedConfig())
                     val previous = chain.lastOrNull()
                     chain += ssh
                     ssh.connectTimeout = 20_000
@@ -77,7 +83,12 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
                                 }) throw HostKeyRejected()
                             return true
                         }
-                        override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
+                        override fun findExistingAlgorithms(hostname: String, port: Int): List<String> =
+                            runCatching {
+                                runPromptInterruptibly(callerJob) {
+                                    prompts.knownHostKeyAlgorithms(route, endpoint.host, endpoint.port)
+                                }
+                            }.getOrDefault(emptyList())
                     })
                     val cancelHandle = callerJob?.invokeOnCompletion { cause ->
                         if (cause != null) runCatching { ssh.close() }
@@ -130,33 +141,46 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
         }
     }
 
-    suspend fun command(command: String): String = withContext(Dispatchers.IO) {
+    suspend fun command(command: String): String = runCommand(command, classifySocketFailure = false)
+
+    private suspend fun runCommand(command: String, classifySocketFailure: Boolean): String = withContext(Dispatchers.IO) {
+        val callerJob = currentCoroutineContext()[Job]
         client.startSession().use { session ->
             session.exec(command).use { process ->
-                coroutineScope {
-                    val errors = async { val buffer = ByteArray(4096); while (process.errorStream.read(buffer) >= 0) Unit }
-                    val output = async { readLimited(process.inputStream, 1_048_576) }
-                    withTimeout(30_000) {
-                        process.join(25, TimeUnit.SECONDS)
-                        if (process.exitStatus == null) { process.close(); throw RemoteCommandTimeout() }
-                        val body = output.await().decodeToString()
-                        errors.await()
-                        if (process.exitStatus != 0) throw RemoteCommandFailed()
-                        body
+                val cancelHandle = callerJob?.invokeOnCompletion { cause ->
+                    if (cause != null) runCatching { process.close() }
+                }
+                try {
+                    coroutineScope {
+                        val errors = async { drainSocketDiagnostics(process.errorStream, classifySocketFailure) }
+                        val output = async { readLimited(process.inputStream, 1_048_576) }
+                        withTimeout(30_000) {
+                            process.join(25, TimeUnit.SECONDS)
+                            if (process.exitStatus == null) { process.close(); throw RemoteCommandTimeout() }
+                            val body = output.await()
+                            val socketFailure = errors.await()
+                            if (process.exitStatus != 0) {
+                                val failure = if (classifySocketFailure) socketFailure ?: drainSocketDiagnostics(body.inputStream()) else null
+                                throw failure?.exception() ?: RemoteCommandFailed()
+                            }
+                            body.decodeToString()
+                        }
                     }
+                } finally {
+                    cancelHandle?.dispose()
                 }
             }
         }
     }
 
     suspend fun version(): String = command("${shellQuote(profile.codexPath)} app-server daemon version")
-    suspend fun bootstrap(): String = command("${shellQuote(profile.codexPath)} app-server daemon bootstrap")
+    suspend fun bootstrap(): String =
+        runCommand("${shellQuote(profile.codexPath)} app-server daemon bootstrap", classifySocketFailure = true)
 
     fun proxy(): Session.Command {
         val session = client.startSession()
         return try {
-            val socket = profile.socketPath.takeIf { it.isNotBlank() }?.let { " --sock ${shellQuote(it)}" }.orEmpty()
-            session.exec("exec ${shellQuote(profile.codexPath)} app-server proxy$socket")
+            session.exec(proxyCommand(profile.codexPath, profile.socketPath))
         } catch (e: Throwable) { session.close(); throw e }
     }
 

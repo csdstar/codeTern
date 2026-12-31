@@ -23,7 +23,7 @@ internal fun HostProfile.sameFileTarget(other: HostProfile): Boolean {
 internal fun HostWorkspace.resetFileTarget(): HostWorkspace {
     check(canChangeFileTarget)
     return copy(directoryRequest = null, filePath = selectedProject.orEmpty(), files = emptyList(),
-        projectFiles = emptyMap(), forkSources = emptyMap(), editorRequest = null, editor = null, editorText = "", fileConflict = false)
+        projectFiles = emptyMap(), projectThreads = emptyMap(), editorRequest = null, editor = null, editorText = "", fileConflict = false)
 }
 
 internal fun HostWorkspace.beginListing(request: DirectoryRequest) = copy(

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -110,7 +111,17 @@ internal class ArchiveRevealState {
         )
     }
 
-    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).then(gesture)) {
+    val revealKey = if (direction < 0f) Key.DirectionLeft else Key.DirectionRight
+    val hideKey = if (revealKey == Key.DirectionLeft) Key.DirectionRight else Key.DirectionLeft
+    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).then(gesture)
+        .onPreviewKeyEvent { event ->
+            when {
+                event.type != KeyEventType.KeyDown || !enabled -> false
+                !open && event.key == revealKey -> { state.settle(id, 1f); true }
+                open && (event.key == hideKey || event.key == Key.Escape) -> state.dismiss(id)
+                else -> false
+            }
+        }) {
         if (enabled && fraction > 0f) {
             val ready = open && drag.isNaN() && fraction == 1f
             val action = if (!ready) Modifier.clearAndSetSemantics {} else Modifier
@@ -135,7 +146,7 @@ internal class ArchiveRevealState {
             .background(MaterialTheme.colorScheme.background)
             .clickable(enabled = canOpen) { if (!state.dismiss() && fraction == 0f) onOpen() }
             .semantics {
-                if (enabled) customActions = listOf(CustomAccessibilityAction(tr(if (open) R.string.ui_close else R.string.ui_archive_session)) {
+                if (enabled) customActions = listOf(CustomAccessibilityAction(tr(if (open) R.string.ui_close else R.string.ui_show_archive_action)) {
                     when {
                         !available -> false
                         open -> state.dismiss(id)

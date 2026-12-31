@@ -58,6 +58,76 @@ class WorkbenchInteractionDeviceTest {
         compose.onNodeWithText("Session Project 5").assertIsDisplayed()
     }
 
+    @Test fun swipingASessionRevealsArchiveAndOnlyTappingItArchives() {
+        val project = ProjectProfile("/project", "Project")
+        val threads = listOf(
+            ThreadSummary("first", "First session", project.path, updatedAt = 2),
+            ThreadSummary("second", "Second session", project.path, updatedAt = 1),
+        )
+        var archived by mutableStateOf<List<String>>(emptyList())
+        val opened = mutableListOf<String>()
+        compose.setContent { WorkbenchTheme {
+            val ws = HostWorkspace(connection = ConnectionStatus.ONLINE, projects = listOf(project),
+                selectedProject = project.path, threads = threads.filter { it.id !in archived })
+            Box(Modifier.height(400.dp)) {
+                ProjectsScreen(ws, {}, {}, {}, onContinue = { opened += it }, onArchive = { archived = archived + it })
+            }
+        } }
+        val first = compose.onNodeWithText("First session")
+        val second = compose.onNodeWithText("Second session")
+        val archive = compose.onNodeWithText(context.getString(R.string.ui_archive))
+
+        first.performTouchInput { swipeRight() }
+        archive.assertDoesNotExist()
+        first.performTouchInput { swipeLeft() }
+        first.assertIsDisplayed()
+        archive.assertIsDisplayed()
+        compose.runOnIdle { assertTrue(archived.isEmpty()) }
+
+        first.performTouchInput { swipeRight() }
+        archive.assertDoesNotExist()
+        first.performTouchInput { swipeLeft() }
+        compose.onNode(hasScrollAction()).performTouchInput { click(Offset(center.x, bottom - 4f)) }
+        archive.assertDoesNotExist()
+
+        first.performTouchInput { swipeLeft() }
+        second.performTouchInput { click() }
+        archive.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(opened.isEmpty()); assertTrue(archived.isEmpty()) }
+        second.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf("second"), opened) }
+
+        first.performTouchInput { swipeLeft() }
+        second.performTouchInput { swipeLeft() }
+        archive.assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf("second"), archived) }
+        first.assertIsDisplayed()
+        second.assertDoesNotExist()
+    }
+
+    @Test fun scrollingTheProjectsListClosesTheArchiveActionWithoutArchiving() {
+        val project = ProjectProfile("/project", "Project")
+        val projects = listOf(project) + (1..12).map { ProjectProfile("/other/$it", "Other $it") }
+        val thread = ThreadSummary("first", "First session", project.path)
+        val archived = mutableListOf<String>()
+        compose.setContent { WorkbenchTheme {
+            val ws = HostWorkspace(connection = ConnectionStatus.ONLINE, projects = projects,
+                selectedProject = project.path, threads = listOf(thread))
+            Box(Modifier.height(400.dp)) { ProjectsScreen(ws, {}, {}, {}, onArchive = { archived += it }) }
+        } }
+        val list = compose.onNode(hasScrollAction())
+        val first = compose.onNodeWithText(thread.title)
+        val archive = compose.onNodeWithText(context.getString(R.string.ui_archive))
+        list.performScrollToKey("project:${project.path}")
+        first.performTouchInput { swipeLeft() }
+        archive.assertIsDisplayed()
+        list.performTouchInput { swipeUp() }
+        list.performScrollToKey("project:${project.path}")
+        first.assertIsDisplayed()
+        archive.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(archived.isEmpty()) }
+    }
+
     @Test fun multilineInputLeavesAllActionsBelowTextAtLargeFont() {
         var draft by mutableStateOf(Draft())
         compose.setContent { WorkbenchTheme {

@@ -1,10 +1,12 @@
 package dev.remotegpt.client
 
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class SshIntegrationTest {
@@ -31,6 +33,55 @@ class SshIntegrationTest {
                     assertNotNull(rpc.request("thread/loaded/list")["data"])
                 }
             }
+        }
+    }
+
+    @Test fun `missing custom control socket remains distinguishable after SSH proxy exits`() = runBlocking {
+        val (profile, prompts) = fixture()
+        val socketPath = File(System.getenv("SSH_FIXTURE_ROOT"), "missing ' control.sock").path
+        SshConnection.connect(profile.copy(socketPath = socketPath), prompts).use { ssh ->
+            RpcClient(ProxyTransport(ssh)).use { rpc ->
+                assertFailsWith<SharedSocketUnavailable> { rpc.connect() }
+            }
+        }
+        Unit
+    }
+
+    @Test fun `default socket setup probes through SSH without repeating bootstrap`() = runBlocking {
+        val (profile, prompts) = fixture()
+        val root = File(System.getenv("SSH_FIXTURE_ROOT")).toPath()
+        val directory = createTempDirectory(root, "shared-control-").toFile()
+        try {
+            for (occupied in listOf(false, true)) {
+                val calls = directory.resolve("bootstrap-$occupied")
+                val missing = directory.resolve("absent socket")
+                val wrapper = directory.resolve("codex-$occupied").apply {
+                    writeText("""#!/bin/sh
+                        |if [ "${'$'}*" = 'app-server daemon bootstrap' ]; then
+                        |    printf '%s\n' bootstrap >> ${shellQuote(calls.path)}
+                        |    ${if (occupied) "printf '%s\\n' 'app-server control socket is already in use' >&2; exit 1" else "exit 0"}
+                        |fi
+                        |if [ "${'$'}*" = 'app-server proxy' ] && [ ! -f ${shellQuote(calls.path)} ]; then
+                        |    exec ${shellQuote(profile.codexPath)} app-server proxy --sock ${shellQuote(missing.path)}
+                        |fi
+                        |exec ${shellQuote(profile.codexPath)} "${'$'}@"
+                        |""".trimMargin())
+                    assertTrue(setExecutable(true))
+                }
+                SshConnection.connect(profile.copy(codexPath = wrapper.path), prompts).use { ssh ->
+                    suspend fun connect(allowBootstrap: Boolean): JsonObject = connectSharedSocket(
+                        customSocket = false, allowBootstrap = allowBootstrap,
+                        probe = { RpcClient(ProxyTransport(ssh)).use { rpc -> rpc.connect(); rpc.request("thread/loaded/list") } },
+                        bootstrap = { ssh.bootstrap() },
+                    )
+                    assertFailsWith<DaemonNotRunning> { connect(false) }
+                    assertFalse(calls.exists())
+                    assertNotNull(connect(true)["data"])
+                    assertEquals(listOf("bootstrap"), calls.readLines())
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
         }
     }
 

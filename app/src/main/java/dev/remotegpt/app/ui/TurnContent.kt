@@ -5,7 +5,10 @@ import dev.remotegpt.app.tr
 import dev.remotegpt.app.trq
 import dev.remotegpt.app.R
 
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,11 +20,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.remotegpt.client.*
+import kotlinx.coroutines.flow.first
 
 /** One compact turn: prompt, process disclosure, final response, file summary. */
 @Composable fun TurnContent(
@@ -62,6 +68,7 @@ import dev.remotegpt.client.*
     revision: MessageRevisionActions?,
     onExpand: () -> Unit = {},
     selection: ChatSelection? = null,
+    executionFocus: String? = null,
 ) {
     when (row) {
         is ConversationRow.User -> Column {
@@ -95,8 +102,8 @@ import dev.remotegpt.client.*
         )
         is ConversationRow.Question -> TimelineCard(row.item, preview)
         is ConversationRow.Execution -> ExecutionSummary(
-            row.items, row.active, row.fileCount, row.imageCount, syncing, connected,
-            preview, turnStatus, imagePreviews, imageLoading, onLoadImage, onExpand,
+            row.items, row.active, row.imageCount, syncing, connected,
+            preview, turnStatus, imagePreviews, imageLoading, onLoadImage, onExpand, executionFocus,
         )
         is ConversationRow.Image -> TimelineCard(row.item, preview, imagePreviews = imagePreviews,
             imageLoading = imageLoading, onLoadImage = onLoadImage)
@@ -105,14 +112,15 @@ import dev.remotegpt.client.*
     }
 }
 
+private const val EXECUTION_PAGE_SIZE = 20
+
 // History marks a whole active turn incomplete, even when individual commands have finished.
 internal fun TimelineItem.isRunningCommand(): Boolean =
     kind == "commandExecution" && itemTaskStatus(this) == TaskStatus.RUNNING
 
-@Composable internal fun ExecutionSummary(
+@Composable private fun ExecutionSummary(
     steps: List<TimelineItem>,
     active: Boolean,
-    fileCount: Int,
     imageCount: Int,
     syncing: Boolean,
     connected: Boolean,
@@ -121,31 +129,42 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
     imagePreviews: Map<String, String>,
     imageLoading: Set<String>,
     onLoadImage: (String) -> Unit,
-    onExpand: () -> Unit = {},
+    onExpand: () -> Unit,
+    executionFocus: String?,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val commands = steps.count { it.kind == "commandExecution" }
     var page by rememberSaveable { mutableIntStateOf(0) }
-    val lastPage = (steps.size - 1).coerceAtLeast(0) / 20
+    if (executionFocus != null) LaunchedEffect(executionFocus) {
+        val index = steps.indexOfFirst { it.identityKey == executionFocus }
+        if (index >= 0) {
+            page = index / EXECUTION_PAGE_SIZE
+            expanded = true
+        }
+    }
+    val lastPage = (steps.size - 1).coerceAtLeast(0) / EXECUTION_PAGE_SIZE
     val currentPage = page.coerceAtMost(lastPage)
+    val commands = steps.count { it.kind == "commandExecution" }
     val unknown = steps.any { it.kind !in knownTimelineKinds }
-    val failures = steps.filter { it.failed }
+    val failures = steps.count { it.failed }
     val status = when {
         active -> TaskStatus.RUNNING
-        failures.isNotEmpty() -> TaskStatus.FAILED
-        turnStatus == "unknown" -> TaskStatus.UNKNOWN
+        failures > 0 || turnStatus == "failed" -> TaskStatus.FAILED
         turnStatus == "interrupted" -> TaskStatus.INTERRUPTED
+        turnStatus == "unknown" -> TaskStatus.UNKNOWN
         steps.all { itemTaskStatus(it) == TaskStatus.COMPLETED } -> TaskStatus.COMPLETED
         else -> TaskStatus.UNKNOWN
     }
     val summary = when {
-        failures.isNotEmpty() -> tr(R.string.ui_failed_operations_view_details, failures.size)
+        failures > 0 -> trq(R.plurals.ui_failed_operations_count, failures)
         active -> tr(R.string.ui_output_receiving)
-        turnStatus == "unknown" -> tr(R.string.chat_execution_details)
-        imageCount > 0 -> tr(R.string.chat_execution_details)
         unknown -> tr(R.string.ui_execution_details_includes_unsupported_types)
-        commands > 0 -> tr(R.string.ui_commands_run_view_details, commands)
-        else -> tr(R.string.ui_events_view_details, steps.size)
+        imageCount > 0 -> listOfNotNull(
+            trq(R.plurals.chat_viewed_images, imageCount),
+            if (commands > 0) trq(R.plurals.chat_command_count, commands) else null,
+            if (steps.size > imageCount + commands) trq(R.plurals.chat_other_count, steps.size - commands - imageCount) else null,
+        ).joinToString(" · ")
+        commands > 0 -> trq(R.plurals.ui_commands_run_count, commands)
+        else -> trq(R.plurals.ui_events_count, steps.size)
     }
     // While a turn runs, the command in flight says more than event counts do.
     val runningCommand = if (!active) null else steps.lastOrNull { it.isRunningCommand() }
@@ -158,7 +177,11 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
         Column {
             Row(
                 Modifier.fillMaxWidth()
-                    .clickable(role = Role.Button, onClickLabel = if (expanded) tr(R.string.ui_collapse_execution_details) else tr(R.string.ui_view_execution_details)) { if (!expanded) onExpand(); expanded = !expanded }
+                    .semantics { stateDescription = if (expanded) tr(R.string.ui_expanded) else tr(R.string.ui_collapsed) }
+                    .clickable(role = Role.Button, onClickLabel = if (expanded) tr(R.string.ui_collapse_execution_details) else tr(R.string.ui_view_execution_details)) {
+                        if (!expanded) onExpand()
+                        expanded = !expanded
+                    }
                     .heightIn(min = 52.dp)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -167,16 +190,7 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
                 TaskStatusIcon(status)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(summary, style = MaterialTheme.typography.bodySmall,
-                        color = if (failures.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                    if (imageCount > 0 || active && commands > 0) {
-                        val counts = listOfNotNull(
-                            if (imageCount > 0) tr(R.string.chat_viewed_images, imageCount) else null,
-                            if (commands > 0) tr(R.string.chat_command_count, commands) else null,
-                            if (steps.size > imageCount + commands) tr(R.string.chat_other_count, steps.size - commands - imageCount) else null,
-                        )
-                        Text(counts.joinToString(" · "), style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                        color = if (failures > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                     runningCommand?.let {
                         Text("\$ $it", style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = sessionColors().path, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
@@ -184,10 +198,12 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
                 }
                 // "Synced" is the quiet default, and a live turn already shows its spinner.
                 if (syncing || !connected) OutputSyncBadge(active = active, syncing = syncing, connected = connected)
-                DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, if (expanded) tr(R.string.ui_collapse) else tr(R.string.ui_expand),
+                DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, null,
                     MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Disclosure(expanded) {
+            val visibility = remember { MutableTransitionState(expanded) }
+            visibility.targetState = expanded
+            Disclosure(visibility) {
                 Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Bound composition even for a turn with hundreds of images.
@@ -197,9 +213,23 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
                         Text("${currentPage + 1} / ${lastPage + 1}", style = MaterialTheme.typography.labelMedium)
                         TextButton(onClick = { page = currentPage + 1 }, enabled = currentPage < lastPage) { Text(tr(R.string.chat_next)) }
                     }
-                    steps.subList(currentPage * 20, minOf(steps.size, (currentPage + 1) * 20)).forEach { item ->
+                    steps.subList(currentPage * EXECUTION_PAGE_SIZE, minOf(steps.size, (currentPage + 1) * EXECUTION_PAGE_SIZE)).forEach { item ->
                         key(item.identityKey) {
-                            TimelineCard(item, preview, imagePreviews = imagePreviews, imageLoading = imageLoading, onLoadImage = onLoadImage)
+                            val focused = item.identityKey == executionFocus
+                            val highlight = if (!focused) Modifier else {
+                                val reveal = remember { BringIntoViewRequester() }
+                                LaunchedEffect(reveal) {
+                                    snapshotFlow { visibility.isIdle && visibility.currentState }.first { it }
+                                    withFrameNanos { }
+                                    reveal.bringIntoView()
+                                }
+                                Modifier.bringIntoViewRequester(reveal)
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f))
+                            }
+                            Box(highlight) {
+                                TimelineCard(item, preview, imagePreviews = imagePreviews, imageLoading = imageLoading,
+                                    onLoadImage = onLoadImage, revealForSearch = focused)
+                            }
                         }
                     }
                 }
@@ -261,7 +291,8 @@ internal class FileChangeSummary(items: List<TimelineItem>) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))) {
         Column {
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .clickable(role = Role.Button) { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) tr(R.string.ui_expanded) else tr(R.string.ui_collapsed) }
+                .clickable(role = Role.Button, onClickLabel = if (expanded) tr(R.string.ui_collapse_details) else tr(R.string.ui_expand_details)) { expanded = !expanded }
                 .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (summary.issue != null) TaskStatusIcon(summary.issue)
@@ -277,7 +308,7 @@ internal class FileChangeSummary(items: List<TimelineItem>) {
                     if (!allFailed && summary.failures > 0) Text(tr(R.string.task_failed_count, summary.failures),
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                 }
-                DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, if (expanded) tr(R.string.ui_collapse) else tr(R.string.ui_expand),
+                DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, null,
                     MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Disclosure(expanded) {

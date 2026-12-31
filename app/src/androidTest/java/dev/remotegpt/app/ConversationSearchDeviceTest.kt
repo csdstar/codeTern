@@ -1,6 +1,10 @@
 package dev.remotegpt.app
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,6 +18,30 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ConversationSearchDeviceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun searchOpensTheMatchedExecutionPageAndKeepsItAfterTheHighlightExpires() {
+        val events = List(23) { TimelineItem("i$it", "turn", "imageView", "", true, listOf("/frame-$it.png")) }
+        val row = ConversationRow.Execution("turn", events, false)
+        var searching by mutableStateOf(true)
+        var target by mutableStateOf<String?>(null)
+        compose.setContent { WorkbenchTheme {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                ConversationRowContent(row, {}, "completed", false, true, emptyMap(), emptySet(), {}, null,
+                    executionFocus = target)
+            }
+            if (searching) ConversationSearchSheet(listOf(row), "frame-22", {}, loading = false, onEarlier = null,
+                onDismiss = {}, onJump = { target = it.executionItem; searching = false })
+        } }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("frame-22.png", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("frame-22.png", substring = true).performClick()
+        compose.onNodeWithText("frame-22.png").assertIsDisplayed()
+        compose.runOnIdle { target = null }
+        compose.onNodeWithText("2 / 2").assertExists()
+        compose.onNodeWithText("frame-22.png").assertExists()
+        compose.onNodeWithText("frame-0.png").assertDoesNotExist()
+    }
 
     @Test fun searchStaysLocalAndSelectsTheMatchingBlockAfterPrependingHistory() {
         var query by mutableStateOf("")

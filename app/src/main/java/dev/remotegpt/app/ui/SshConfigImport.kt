@@ -1,6 +1,7 @@
 package dev.remotegpt.app.ui
 
-import android.content.Context
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -23,50 +24,57 @@ import dev.remotegpt.app.R
 import dev.remotegpt.app.WorkbenchViewModel
 import dev.remotegpt.app.data.OpenSshConfig
 import dev.remotegpt.app.data.identityFileName
+import dev.remotegpt.app.data.readPrivateKey
 import dev.remotegpt.app.tr
-import dev.remotegpt.client.*
+import dev.remotegpt.app.trq
+import dev.remotegpt.client.Credential
+import dev.remotegpt.client.readLimited
 import kotlinx.coroutines.*
 
-internal suspend fun readPrivateKeyDocument(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { readLimited(it, 65536) }
-        ?: error("Cannot read document")
-    try {
-        val key = bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF").trim()
-        val header = key.substringBefore('\n').trimEnd()
-        require(header.startsWith("-----BEGIN ") && header.endsWith("PRIVATE KEY-----") &&
-            key.endsWith(header.replaceFirst("BEGIN", "END")))
-        key.replace("\r\n", "\n") + "\n"
-    } finally { bytes.fill(0) }
+internal suspend fun readPrivateKeyDocument(resolver: ContentResolver, uri: Uri): String = withContext(Dispatchers.IO) {
+    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+    resolver.openInputStream(uri)?.use(::readPrivateKey) ?: error("Cannot read document")
 }
 
 internal suspend fun linkIdentityFiles(
-    context: Context, folder: Uri, paths: List<String>,
+    resolver: ContentResolver, folder: Uri, paths: List<String>,
 ): Map<String, Credential> = withContext(Dispatchers.IO) {
-    val requested = paths.mapNotNull { path -> identityFileName(path)?.let { path to it } }.toMap()
+    val candidates = paths.mapNotNull { path -> identityFileName(path)?.let { path to it } }.toMap()
+    // Distinct spellings that normalize to a single name require an explicit choice.
+    val counts = candidates.values.groupingBy { it }.eachCount()
+    val requested = candidates.filterValues { counts[it] == 1 }
     if (requested.isEmpty()) return@withContext emptyMap()
     val names = requested.values.toSet()
+    require(folder.scheme == ContentResolver.SCHEME_CONTENT && DocumentsContract.isTreeUri(folder))
     val root = DocumentsContract.getTreeDocumentId(folder)
     val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, root)
     val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
     val files = mutableMapOf<String, Uri?>()
-    context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+    resolver.query(children, projection, null, null, null)?.use { cursor ->
         require(cursor.count <= 4096)
+        val nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
+        val typeColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
+        val idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
         while (cursor.moveToNext()) {
-            val name = cursor.getString(1) ?: continue
-            if (name !in names || cursor.getString(2) == Document.MIME_TYPE_DIR) continue
-            val id = cursor.getString(0) ?: continue
-            // Providers can expose two different documents with the same display name.
-            files[name] = if (name in files) null else DocumentsContract.buildDocumentUriUsingTree(folder, id)
+            val name = cursor.getString(nameColumn) ?: continue
+            if (name !in names) continue
+            val id = cursor.getString(idColumn)
+            // Treat duplicate names (including directories) and missing IDs as ambiguous.
+            files[name] = if (name in files || id.isNullOrBlank() || cursor.getString(typeColumn) == Document.MIME_TYPE_DIR)
+                null else DocumentsContract.buildDocumentUriUsingTree(folder, id)
         }
     } ?: error("Cannot list folder")
     val linked = mutableMapOf<String, Credential>()
+    var remaining = OpenSshConfig.MAX_KEY_CHARS
     for ((name, uri) in files) {
         if (uri == null) continue
         ensureActive()
-        try {
-            linked[name] = Credential(privateKey = readPrivateKeyDocument(context, uri))
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { /* Keep individual selection available for unreadable keys. */ }
+        val key = try { readPrivateKeyDocument(resolver, uri) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { continue } // Still offer individual selection for unreadable keys.
+        remaining -= key.length
+        require(remaining >= 0)
+        linked[name] = Credential(privateKey = key)
     }
     requested.mapNotNull { (path, name) -> linked[name]?.let { path to it } }.toMap()
 }
@@ -79,9 +87,11 @@ internal suspend fun linkIdentityFiles(
         if (uri != null) scope.launch {
             try {
                 config = withContext(Dispatchers.IO) {
+                    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
                     val bytes = context.contentResolver.openInputStream(uri)?.use { readLimited(it, OpenSshConfig.MAX_BYTES) }
                         ?: error("Cannot read document")
-                    OpenSshConfig.parse(bytes.decodeToString(throwOnInvalidSequence = true))
+                    try { OpenSshConfig.parse(bytes.decodeToString(throwOnInvalidSequence = true)) }
+                    finally { bytes.fill(0) }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { vm.message(tr(R.string.ssh_config_failed)) }
@@ -95,14 +105,17 @@ internal suspend fun linkIdentityFiles(
             }
         }
     }
-    return { picker.launch(arrayOf("*/*")) }
+    return {
+        try { picker.launch(arrayOf("*/*")) }
+        catch (_: ActivityNotFoundException) { vm.message(tr(R.string.ssh_config_failed)) }
+    }
 }
 
 @Composable internal fun SshConfigDialog(
     config: OpenSshConfig, dismiss: () -> Unit,
+    resolver: ContentResolver = LocalContext.current.contentResolver,
     submit: (Set<String>, Map<String, Credential>, String) -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val all = remember(config) { config.entries.mapTo(linkedSetOf()) { it.profile.name } }
     var selected by remember { mutableStateOf<Set<String>>(if (all.size == 1) all else emptySet()) }
@@ -127,15 +140,23 @@ internal suspend fun linkIdentityFiles(
     val linking = pendingFolderPaths != null
     var linkResult by remember { mutableStateOf<String?>(null) }
     val unlinked = paths.filter { it !in credentials && identityFileName(it) != null }
+    fun link(matches: Map<String, Credential>): Boolean {
+        val updated = credentials + matches
+        if (!config.fitsCredentialBudget(selected, updated, username)) {
+            error = tr(R.string.ssh_config_key_limit)
+            return false
+        }
+        credentials = updated
+        error = null
+        return true
+    }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val requested = pendingFolderPaths
         if (uri == null || requested == null) pendingFolderPaths = null
         else scope.launch {
             try {
-                val matches = linkIdentityFiles(context, uri, requested)
-                credentials = credentials + matches
-                linkResult = tr(R.string.ssh_link_result, matches.size, requested.size)
-                error = null
+                val matches = linkIdentityFiles(resolver, uri, requested)
+                if (link(matches)) linkResult = tr(R.string.ssh_link_result, matches.size, requested.size)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = tr(R.string.ssh_link_failed) }
             finally { pendingFolderPaths = null }
@@ -146,9 +167,8 @@ internal suspend fun linkIdentityFiles(
         if (path == null || uri == null) pending = null
         else scope.launch {
             try {
-                val key = readPrivateKeyDocument(context, uri)
-                credentials = credentials + (path to Credential(privateKey = key))
-                error = null
+                val key = readPrivateKeyDocument(resolver, uri)
+                link(mapOf(path to Credential(privateKey = key)))
             } catch (e: CancellationException) { throw e }
             catch (_: IllegalArgumentException) { error = tr(R.string.ui_select_a_private_key_not_a_pub) }
             catch (_: Exception) { error = tr(R.string.ui_cannot_read_private_key) }
@@ -157,7 +177,13 @@ internal suspend fun linkIdentityFiles(
     }
     fun back() {
         if (linking || pending != null) return
-        if (reviewing) { reviewing = false; error = null; linkResult = null } else dismiss()
+        if (reviewing) {
+            // A different selection needs an explicit review of every key association.
+            reviewing = false
+            credentials = emptyMap()
+            error = null
+            linkResult = null
+        } else dismiss()
     }
     AlertDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
@@ -168,16 +194,16 @@ internal suspend fun linkIdentityFiles(
                 if (!reviewing) {
                     item {
                         Text(tr(R.string.ssh_config_choose, selected.size, all.size), style = MaterialTheme.typography.bodyMedium)
-                        if (config.partial || config.skipped > 0) Text(tr(R.string.ssh_config_partial, config.skipped),
+                        if (config.partial || config.skipped > 0) Text(trq(R.plurals.ssh_config_partial, config.skipped),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = { selected = if (selected == all) emptySet() else all }) {
-                            Text(tr(if (selected == all) R.string.ssh_config_clear else R.string.chat_select_all))
+                            Text(tr(if (selected == all) R.string.ssh_config_clear else R.string.ssh_config_select_all))
                         }
                     }
                     items(config.entries, key = { it.profile.name }) { entry ->
                         val alias = entry.profile.name
                         val checked = alias in selected
-                        Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox) {
                             selected = if (it) selected + alias else selected - alias
                         }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked, onCheckedChange = null)
@@ -192,8 +218,9 @@ internal suspend fun linkIdentityFiles(
                     }
                 } else {
                     item {
-                        Text(tr(R.string.ssh_config_confirm, chosen.size), style = MaterialTheme.typography.bodyMedium)
+                        Text(trq(R.plurals.ssh_config_confirm, chosen.size), style = MaterialTheme.typography.bodyMedium)
                         if (missingUser) OutlinedTextField(username, { value ->
+                            if (value.length > 255) return@OutlinedTextField
                             if (value.trim() != username.trim()) {
                                 // Keep explicit paths, discard links made with a previous %r expansion.
                                 if (credentials.isNotEmpty()) {
@@ -212,7 +239,7 @@ internal suspend fun linkIdentityFiles(
                             pendingFolderPaths = unlinked
                             linkResult = null
                             try { folderPicker.launch(null) }
-                            catch (_: android.content.ActivityNotFoundException) {
+                            catch (_: ActivityNotFoundException) {
                                 error = tr(R.string.ssh_link_failed)
                                 pendingFolderPaths = null
                             }
@@ -230,7 +257,7 @@ internal suspend fun linkIdentityFiles(
                             OutlinedButton(enabled = !linking && pending == null, onClick = {
                                 pending = path
                                 try { selectKey.launch(arrayOf("*/*")) }
-                                catch (_: android.content.ActivityNotFoundException) {
+                                catch (_: ActivityNotFoundException) {
                                     error = tr(R.string.ui_cannot_read_private_key)
                                     pending = null
                                 }
@@ -250,8 +277,9 @@ internal suspend fun linkIdentityFiles(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 TextButton(enabled = !linking && pending == null && selected.isNotEmpty() &&
                     (!reviewing || !missingUser || username.isNotBlank()), onClick = {
-                    if (reviewing) submit(selected, credentials.filterKeys { it in paths }, username.trim())
-                    else reviewing = true
+                    if (!reviewing) reviewing = true
+                    else if (!config.fitsCredentialBudget(selected, credentials, username)) error = tr(R.string.ssh_config_key_limit)
+                    else submit(selected, credentials.filterKeys { it in paths }, username.trim())
                 }) { Text(tr(if (reviewing) R.string.ssh_config_save else R.string.ssh_config_next)) }
             }
         },

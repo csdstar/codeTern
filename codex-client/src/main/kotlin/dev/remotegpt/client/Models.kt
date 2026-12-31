@@ -29,7 +29,7 @@ data class HostProfile(
 )
 
 data class Credential(val privateKey: String = "", val password: String = "", val passphrase: String = "")
-data class HostKeyChallenge(val host: String, val port: Int, val algorithm: String, val fingerprint: String, val previous: String?)
+data class HostKeyChallenge(val host: String, val port: Int, val algorithm: String, val fingerprint: String, val previous: String?, val route: String = "")
 data class KeyboardPrompt(val name: String, val instruction: String, val prompts: List<Pair<String, Boolean>>)
 
 @Serializable
@@ -39,11 +39,36 @@ data class ThreadSummary(
     // Local lifecycle marker; thread/start has not yet materialized history.
     val awaitingFirstMessage: Boolean = false,
     val model: String? = null, val reasoningEffort: String? = null,
+    val approvalPolicy: String? = null, val sandboxPolicy: String? = null,
     val forkedFromId: String? = null,
 )
 
 data class ModelOption(val id: String, val name: String, val efforts: List<String>,
     val defaultEffort: String?, val isDefault: Boolean)
+
+internal fun parseApprovalPolicy(raw: JsonObject): String? {
+    val direct = raw.string("approvalPolicy") ?: raw.obj("approvalPolicy").string("type")
+    return when (direct) {
+        "untrusted", "on-request", "never" -> direct
+        "onRequest" -> "on-request"
+        else -> null
+    }
+}
+
+internal fun parseSandboxPolicy(raw: JsonObject): String? {
+    val value = raw["sandboxPolicy"] ?: raw["sandbox"]
+    val name = when (value) {
+        is JsonPrimitive -> value.contentOrNull
+        is JsonObject -> value.string("type") ?: value.string("mode")
+        else -> null
+    }
+    return when (name) {
+        "read-only", "readOnly" -> "read-only"
+        "workspace-write", "workspaceWrite" -> "workspace-write"
+        "danger-full-access", "dangerFullAccess" -> "danger-full-access"
+        else -> null
+    }
+}
 
 fun threadSummary(raw: JsonObject, archived: Boolean = false): ThreadSummary = ThreadSummary(
     id = raw.string("id") ?: error("Missing thread ID"),
@@ -51,6 +76,7 @@ fun threadSummary(raw: JsonObject, archived: Boolean = false): ThreadSummary = T
     cwd = raw.string("cwd").orEmpty(), status = raw.obj("status").string("type") ?: "notLoaded",
     updatedAt = (raw["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0, archived = archived,
     model = raw.string("model"), reasoningEffort = raw.string("reasoningEffort"),
+    approvalPolicy = parseApprovalPolicy(raw), sandboxPolicy = parseSandboxPolicy(raw),
     forkedFromId = (raw["forkedFromId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { id ->
         id != raw.string("id") && id.length in 1..256 && id.none { it.isWhitespace() || it.isISOControl() }
     },
@@ -99,8 +125,11 @@ data class DynamicToolCallDetails(
     val success: Boolean? = null,
     val durationMs: Long? = null,
 ) {
-    val displayName get() = listOfNotNull(namespace?.takeIf { it.isNotBlank() }, tool).joinToString(".")
+    val displayName get() = qualifiedToolName(tool, namespace)
 }
+
+private fun qualifiedToolName(tool: String, namespace: String?): String =
+    listOfNotNull(namespace?.takeIf { it.isNotBlank() }, tool).joinToString(".")
 
 @Serializable
 data class TimelineItem(
@@ -118,8 +147,6 @@ data class TimelineItem(
     // Identity within a conversation. Length-prefixing avoids delimiter collisions.
     // Computed, so existing serialized caches remain compatible.
     val identityKey: String get() = "${turnId.length}:$turnId$id"
-    // Tracks the active summary part index across live deltas without changing equality or cache JSON.
-    @kotlinx.serialization.Transient internal var streamingSummaryIndex: Int? = null
 }
 
 @Serializable
@@ -132,21 +159,24 @@ data class Conversation(
     @kotlinx.serialization.Transient val baselineLoaded: Boolean = true,
     // Detect even idle -> active -> idle transitions while a history read is in flight.
     @kotlinx.serialization.Transient val stateRevision: Long = 0,
+    // Immutable per-item active summary part index across live reasoning deltas.
+    @kotlinx.serialization.Transient internal val streamingSummaryIndices: Map<String, Int> = emptyMap(),
 )
 
 data class ServerRequest(val epoch: String, val id: JsonElement, val method: String, val params: JsonObject) {
     val key get() = "$epoch:$id"
     val threadId get() = params.string("threadId").orEmpty()
-    // Cross-client tools are unavailable here. Keep arguments and arbitrary payloads out of the notice.
-    val unavailableToolLabel: String? get() {
-        if (method != "item/tool/call") return null
-        fun identifier(key: String) = (params[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { value -> value.length in 1..96 && value.all { it.isLetterOrDigit() || it in "_.-:" } }
-        val tool = identifier("tool") ?: return method
-        return identifier("namespace")?.let { "$it.$tool" } ?: tool
-    }
     val supportedApproval get() = method in setOf("item/commandExecution/requestApproval", "item/fileChange/requestApproval")
     val userQuestions get() = if (method == "item/tool/requestUserInput") UserQuestions.parseRequest(params) else null
+    val isDynamicToolCall get() = method == "item/tool/call"
+    // Keep arguments, results and unbounded text out of cross-client notices.
+    val dynamicToolName: String? get() {
+        if (!isDynamicToolCall) return null
+        fun identifier(key: String) = (params[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { value -> value.length in 1..96 && value.all { it.isLetterOrDigit() || it in "_.-:" } }
+        return qualifiedToolName(identifier("tool") ?: return null, identifier("namespace"))
+    }
+    val unavailableToolLabel: String? get() = if (isDynamicToolCall) dynamicToolName ?: method else null
     val isBlocking get() = (params["isBlocking"] as? JsonPrimitive)?.booleanOrNull ?: true
     val command get() = params.string("command")
     val reason get() = params.string("reason")
@@ -166,9 +196,9 @@ sealed interface RpcEvent {
 data class Page<T>(val items: List<T>, val nextCursor: String?)
 data class RemoteFile(val name: String, val path: String, val directory: Boolean, val size: Long, val modified: Long)
 data class TextFile(val path: String, val text: String, val sha256: String)
-class FileConflict : Exception("远端文件已修改，请重新加载，或确认覆盖。")
+class FileConflict : Exception("Remote file changed since it was opened; reload or overwrite.")
 class UnsupportedServer(message: String) : Exception(message)
 class RpcException(val code: Int, message: String, val method: String? = null) : Exception(message)
 class ThreadUnavailable(val threadId: String, cause: Throwable) : Exception(
-    "远端找不到此会话，可能创建未完成或记录已失效。手机上的草稿和缓存仍保留。", cause)
-class UncertainDelivery(val method: String, cause: Throwable) : Exception("发送状态待确认：请刷新会话核对结果，不要重复发送。", cause)
+    "Session not found on remote host; local draft and cache remain intact.", cause)
+class UncertainDelivery(val method: String, cause: Throwable) : Exception("Delivery status uncertain; refresh the session before retrying.", cause)

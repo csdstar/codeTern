@@ -6,7 +6,7 @@ import org.junit.Test
 class SessionPollScheduleTest {
     @Test fun selectedUnsubscribedHistoryDoesNotWaitAnIdleMinute() {
         val schedule = SessionPollSchedule()
-        val target = SessionPollSchedule.Target("other-writer", selected = true, readOnly = true)
+        val target = SessionPollSchedule.Target("other-writer", selected = true, observing = true)
         schedule.pushed(target.id, 0)
         assertTrue(schedule.targets(listOf(target), 4_999, true).isEmpty())
         assertEquals(listOf(target), schedule.targets(listOf(target), 6_000, true))

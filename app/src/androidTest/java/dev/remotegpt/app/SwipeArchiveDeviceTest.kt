@@ -81,7 +81,7 @@ class SwipeArchiveDeviceTest {
         compose.onNodeWithText(archive).assertIsDisplayed()
         compose.runOnIdle {
             assertTrue(archived.isEmpty())
-            workspace.value = workspace.value.copy(threadProblems = mapOf("a" to ThreadProblem("busy", readOnly = true)))
+            workspace.value = workspace.value.copy(threadProblems = mapOf("a" to ThreadProblem("busy", writerConflict = true)))
         }
         compose.onNodeWithText(archive).assertDoesNotExist()
         assertFalse(row.fetchSemanticsNode().config.contains(SemanticsActions.CustomActions))

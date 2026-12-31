@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class RateLimitsTest {
-    private fun parse(json: String) = parseRateLimits(wireJson.parseToJsonElement(json).jsonObject)
+    private fun parse(json: String) = parseAccountRateLimits(wireJson.parseToJsonElement(json).jsonObject)
 
     @Test fun keyedBucketsOverrideLegacyAndListCodexFirst() {
         val result = parse("""
@@ -21,16 +21,16 @@ class RateLimitsTest {
               "rateLimits": {"primary":{"usedPercent":79}}
             }
         """)
-        assertEquals(listOf(
-            UsageWindow("codex", false, 0, 300, 1770000000L),
-            UsageWindow("codex", true, 100, 10080, 3000000000L),
-            UsageWindow("reviews", false, 41, null, null),
+        assertEquals(AccountRateLimits(
+            RateLimitWindow(0, 300, 1770000000L),
+            RateLimitWindow(100, 10080, 3000000000L),
+            additionalBuckets = listOf(AccountRateLimitBucket("other", null, RateLimitWindow(41, null, null), null)),
         ), result)
     }
 
     @Test fun legacySnapshotWorksOnItsOwnOrAfterAnUnusableMap() {
         val legacy = parse("""{"rateLimits":{"secondary":{"usedPercent":8}}}""")
-        assertEquals(listOf(UsageWindow("codex", true, 8, null, null)), legacy)
+        assertEquals(AccountRateLimits(null, RateLimitWindow(8, null, null)), legacy)
         for (map in listOf("null", "[]", "{}", """{"broken":{"primary":{}}}""")) {
             val result = parse("""
                 {
@@ -38,7 +38,9 @@ class RateLimitsTest {
                   "rateLimits": {"limitId":"reviews", "primary":{"usedPercent":34}}
                 }
             """)
-            assertEquals(listOf(UsageWindow("reviews", false, 34, null, null)), result)
+            assertEquals(AccountRateLimits(null, null, additionalBuckets = listOf(
+                AccountRateLimitBucket("reviews", null, RateLimitWindow(34, null, null), null),
+            )), result)
         }
     }
 
@@ -53,7 +55,7 @@ class RateLimitsTest {
                   }
                 }}
             """)
-            assertEquals(listOf(UsageWindow("codex", true, 19, null, null)), result)
+            assertEquals(AccountRateLimits(null, RateLimitWindow(19, null, null)), result)
         }
     }
 
@@ -64,21 +66,18 @@ class RateLimitsTest {
               "secondary":{"usedPercent":12,"windowDurationMins":3000000000,"resetsAt":9223372036854775807}
             }}
         """)
-        assertEquals(listOf(
-            UsageWindow("codex", false, 12, null, null),
-            UsageWindow("codex", true, 12, null, null),
-        ), result)
+        assertEquals(AccountRateLimits(RateLimitWindow(12, null, null), RateLimitWindow(12, null, null)), result)
     }
 
     @Test fun missingSnapshotsAndUnrelatedAccountFieldsYieldNoWindows() {
-        assertTrue(parse("{}").isEmpty())
-        assertTrue(parse("""{"rateLimits":null,"rateLimitsByLimitId":false}""").isEmpty())
-        assertTrue(parse("""
+        assertNull(parse("{}"))
+        assertNull(parse("""{"rateLimits":null,"rateLimitsByLimitId":false}"""))
+        assertNull(parse("""
             {
               "account":{"primary":{"usedPercent":29}},
               "rateLimits":{"primary":{},"secondary":null,"credits":{"usedPercent":27}},
               "rateLimitsByLimitId":{" ":{"primary":{"usedPercent":40}}}
             }
-        """).isEmpty())
+        """))
     }
 }

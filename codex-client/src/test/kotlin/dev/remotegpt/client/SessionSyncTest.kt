@@ -68,7 +68,9 @@ class SessionSyncTest {
         sync.dirty("a")
         var staleReads = 0
         sync.history("a") {
+            val version = sync.subscriptionVersion("a")
             if (++staleReads == 1) sync.closed("a")
+            assertNotEquals(version, sync.subscriptionVersion("a"))
             true
         }
         sync.subscribe("a") { true }

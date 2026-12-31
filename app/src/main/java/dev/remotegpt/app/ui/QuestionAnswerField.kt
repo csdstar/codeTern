@@ -36,6 +36,8 @@ import dev.remotegpt.app.tr
     }
     var unavailable by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
+    // The parent keys this field by request and question. Never save a revealed answer.
+    var secretVisible by remember(secret, enabled) { mutableStateOf(false) }
     val editingChanged by rememberUpdatedState(onEditing)
     DisposableEffect(Unit) { onDispose { if (focused) editingChanged(false) } }
     Column(modifier) {
@@ -54,7 +56,7 @@ import dev.remotegpt.app.tr
                 cursorBrush = SolidColor(colors.primary),
                 keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
                     else KeyboardOptions.Default,
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                visualTransformation = if (secret && !secretVisible) PasswordVisualTransformation() else VisualTransformation.None,
                 decorationBox = { input ->
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
                         contentAlignment = Alignment.CenterStart) {
@@ -63,7 +65,10 @@ import dev.remotegpt.app.tr
                     }
                 },
             )
-            if (canDictate) QuestionDictation(enabled, onResult = { text ->
+            if (secret) TextButton(onClick = { secretVisible = !secretVisible }, enabled = enabled) {
+                Text(tr(if (secretVisible) R.string.ui_hide_secret else R.string.ui_show_secret),
+                    style = MaterialTheme.typography.labelSmall)
+            } else if (canDictate) QuestionDictation(enabled, onResult = { text ->
                 unavailable = false
                 onChange(if (value.isBlank()) text else "$value $text")
             }, onUnavailable = { unavailable = true })

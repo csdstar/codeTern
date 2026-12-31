@@ -51,9 +51,9 @@ import dev.remotegpt.app.WorkspaceTab
         onArchive?.let { HeaderToggleAction(archived, it, WorkbenchIcons.Archive, archiveLabel) }
         if (onSelectTab != null && workspaceTab != null) {
             if (wideBar) {
-                if (workspaceTab != WorkspaceTab.SESSIONS) {
+                if (workspaceTab != WorkspaceTab.SESSIONS && hasConversation) {
                     IconButton(onClick = { onSelectTab(WorkspaceTab.SESSIONS) }) {
-                        Icon(WorkbenchIcons.ChatBubbleOutline, tr(if (hasConversation) R.string.ui_return_to_current_session else R.string.ui_sessions), Modifier.size(20.dp))
+                        Icon(WorkbenchIcons.ChatBubbleOutline, tr(R.string.ui_return_to_current_session), Modifier.size(20.dp))
                     }
                 }
                 if (workspaceTab != WorkspaceTab.FILES) {

@@ -208,7 +208,7 @@ import kotlin.math.roundToInt
                     }
                     if (minimalInput) Surface(Modifier.widthIn(min = 48.dp).fillMaxHeight()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (modifiers.ctrl.active) ModifierKey("Ctrl", modifiers.ctrl, inputEnabled, Modifier.widthIn(min = 48.dp),
+                            ModifierKey("Ctrl", modifiers.ctrl, inputEnabled, Modifier.widthIn(min = 48.dp),
                                 { modifiers.ctrl = modifiers.ctrl.tap() }, { modifiers.ctrl = modifiers.ctrl.lock() })
                             if (modifiers.alt.active) ModifierKey("Alt", modifiers.alt, inputEnabled, Modifier.widthIn(min = 48.dp),
                                 { modifiers.alt = modifiers.alt.tap() }, { modifiers.alt = modifiers.alt.lock() })
@@ -222,6 +222,9 @@ import kotlin.math.roundToInt
                 else Column(Modifier.fillMaxWidth().onSizeChanged { controlsHeight = it.height }.background(MaterialTheme.colorScheme.surface)) {
                     if (!running) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr(R.string.terminal_ended), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { onClose(selected.id) }) {
+                            Text(tr(R.string.ui_close))
+                        }
                         TextButton(onClick = if (connection == ConnectionStatus.ONLINE) onNew else onConnect, enabled = !opening && !connection.busy) {
                             Text(tr(if (connection == ConnectionStatus.ONLINE) R.string.ui_new_terminal else R.string.ui_connect))
                         }
@@ -271,17 +274,22 @@ import kotlin.math.roundToInt
             SheetAction(tr(R.string.ui_workspace), WorkbenchIcons.Menu) { options = false; onWorkspace() }
         }
     }
+    LaunchedEffect(terminals.isEmpty()) { if (terminals.isEmpty()) switching = false }
     if (switching) WorkbenchBottomSheet(onDismissRequest = { switching = false }) {
         Text(tr(R.string.terminal_sessions), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
         Text(project, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
         Text(projectPath, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
         LazyColumn(Modifier.weight(1f, fill = false)) {
             items(terminals, key = { it.id }) { tab ->
-                ListItem(headlineContent = { Text(tab.name) }, supportingContent = { if (!tab.session.isRunning()) Text(tr(R.string.terminal_ended)) },
+                ListItem(
+                    headlineContent = { Text(tab.name) },
+                    supportingContent = { if (!tab.session.isRunning()) Text(tr(R.string.terminal_ended)) },
                     leadingContent = { Icon(if (tab.id == selected?.id) WorkbenchIcons.Check else WorkbenchIcons.Terminal, null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingContent = { IconButton(onClick = { closing = tab.id }) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close_330, tab.name), Modifier.size(20.dp)) } },
-                    modifier = Modifier.clickable { onSelect(tab.id); switching = false }.semantics { this.selected = tab.id == selected?.id })
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { onSelect(tab.id); switching = false }.semantics { this.selected = tab.id == selected?.id },
+                )
             }
         }
         TextButton(onClick = { switching = false; onNew() }, enabled = canCreate, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
@@ -299,7 +307,12 @@ import kotlin.math.roundToInt
         dismissButton = { TextButton(onClick = { fontSize = 14f }) { Text(tr(R.string.terminal_reset_font)) } })
     closing?.let { id -> AlertDialog(onDismissRequest = { closing = null }, title = { Text(tr(R.string.ui_close_terminal)) },
         text = { Text(tr(R.string.ui_programs_in_a_regular_shell_may_stop)) },
-        confirmButton = { TextButton(onClick = { onClose(id); closing = null }) { Text(tr(R.string.ui_close_terminal_339)) } },
+        confirmButton = {
+            TextButton(
+                onClick = { onClose(id); closing = null },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr(R.string.ui_close_terminal_339)) }
+        },
         dismissButton = { TextButton(onClick = { closing = null }) { Text(tr(R.string.ui_cancel)) } }) }
 }
 
@@ -364,7 +377,7 @@ private fun controlCodePoint(codePoint: Int): Int = when {
     val haptic = rememberHaptic()
     TextButton(onClick = { haptic(false); onClick() }, enabled = enabled, modifier = modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
         .semantics { contentDescription = description }, shape = MaterialTheme.shapes.extraSmall, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
     }
 }
 
@@ -380,7 +393,7 @@ private fun controlCodePoint(codePoint: Int): Int = when {
         .semantics { contentDescription = label; stateDescription = description; selected = state.active }
         .padding(horizontal = 6.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = if (!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false, color = if (!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
                 else if (state.active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary)
             if (state == TerminalModifier.LOCKED) Icon(WorkbenchIcons.Key, null, Modifier.size(12.dp))
         }

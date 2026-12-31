@@ -3,6 +3,7 @@ package dev.remotegpt.client
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import net.schmizz.sshj.sftp.FileAttributes
 import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.RenameFlags
@@ -94,9 +95,17 @@ class RemoteFiles(private val ssh: SshConnection) {
             throw ClientArgumentException(ClientErrorCode.INVALID_REMOTE_DIRECTORY, "Choose a remote working directory")
         }
         val safeName = filename.substringAfterLast('/').replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(120).ifBlank { "attachment" }
-        val directory = cwd.trimEnd('/') + "/.remote-gpt/attachments"
+        val root = cwd.trimEnd('/') + "/.remote-gpt"
+        val directory = "$root/attachments"
         val target = "$directory/${UUID.randomUUID()}-$safeName"
-        ssh.client.newSFTPClient().use { sftp -> sftp.mkdirs(directory); atomicWrite(sftp, target, source) }
+        ssh.client.newSFTPClient().use { sftp ->
+            val rootExisted = sftp.statExistence(root) != null
+            val dirExisted = sftp.statExistence(directory) != null
+            sftp.mkdirs(directory)
+            if (!rootExisted) runCatching { sftp.chmod(root, 0x1c0) }
+            if (!dirExisted) runCatching { sftp.chmod(directory, 0x1c0) }
+            atomicWrite(sftp, target, source)
+        }
         target
     }
 
@@ -136,15 +145,18 @@ class RemoteFiles(private val ssh: SshConnection) {
 
     private suspend fun atomicWrite(sftp: SFTPClient, path: String, source: InputStream) {
         val temp = "$path.upload-${UUID.randomUUID()}"
+        var renamed = false
         try {
             val permissions = sftp.statExistence(path)?.mode?.mask?.and(0x1ff) ?: 0x180
-            sftp.open(temp, setOf(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)).use { remote ->
+            val privateAttrs = FileAttributes.Builder().withPermissions(0x180).build()
+            sftp.open(temp, setOf(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL), privateAttrs).use { remote ->
                 val buffer = ByteArray(32768); var offset = 0L
                 while (true) { coroutineContext.ensureActive(); val n = source.read(buffer); if (n < 0) break; remote.write(offset, buffer, 0, n); offset += n }
             }
-            sftp.chmod(temp, permissions)
+            if (permissions != 0x180) sftp.chmod(temp, permissions)
             sftp.rename(temp, path, setOf(RenameFlags.OVERWRITE, RenameFlags.ATOMIC))
-        } finally { runCatching { sftp.rm(temp) } }
+            renamed = true
+        } finally { if (!renamed) runCatching { sftp.rm(temp) } }
     }
 
     private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

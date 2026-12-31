@@ -3,10 +3,13 @@ package dev.remotegpt.app
 import android.graphics.Bitmap
 import org.junit.runners.MethodSorters
 import java.io.FileOutputStream
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.AnnotatedString
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.remotegpt.app.data.HostProfileBackup
 import dev.remotegpt.client.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -21,17 +24,50 @@ class WorkbenchDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun emptyWorkspaceOffersHostSetupAndAccessibleEditor() {
-        compose.onNodeWithText(tr(R.string.ui_open_settings)).assertIsDisplayed().performClick()
-        compose.onAllNodesWithText(tr(R.string.ui_servers)).onLast().assertIsDisplayed().performClick()
         compose.onNodeWithText(tr(R.string.ui_add_server)).assertIsDisplayed().performClick()
         compose.onNodeWithText(tr(R.string.ui_connection_name)).assertIsDisplayed()
         compose.onNodeWithText(tr(R.string.ui_host_address)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(tr(R.string.ui_username)).performScrollTo().assertIsDisplayed()
         compose.waitUntil { compose.onAllNodes(hasText(tr(R.string.ui_save_connection)) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription(tr(R.string.ui_back_to_servers)).performClick()
-        compose.onNodeWithContentDescription(tr(R.string.ui_back)).performClick()
-        compose.onNodeWithContentDescription(tr(R.string.ui_back)).performClick()
         compose.onNodeWithText(tr(R.string.ui_connect_your_development_machine)).assertIsDisplayed()
+    }
+
+    @Test fun staleEditorCannotSaveOrDeleteRestoredConnection() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as RemoteApplication
+        val vm = compose.runOnIdle { app.workbench() }
+        val original = HostProfile(name = "Offline fixture", endpoint = SshEndpoint(
+            host = "offline.invalid", username = "demo", auth = AuthKind.INTERACTIVE))
+        suspend fun saved() = app.database.workbench().savedHosts().firstOrNull { it.id == original.id }
+            ?.let { wireJson.decodeFromString<HostProfile>(it.json) }
+        try {
+            compose.runOnIdle { vm.saveProfile(original, emptyMap()) }.join()
+            compose.waitUntil { vm.state.value.profiles.contains(original) }
+            compose.onNodeWithContentDescription(tr(R.string.ui_settings)).performClick()
+            compose.onNodeWithText(tr(R.string.ui_servers)).performClick()
+            compose.onNodeWithText(original.name).performClick()
+            compose.onNodeWithText(tr(R.string.ui_connection_overview)).performClick()
+            compose.onNodeWithText(tr(R.string.ui_save_connection)).assertIsDisplayed()
+
+            // A restore can finish after the editor opens. Interactive auth needs no secrets.
+            val file = HostProfileBackup.encode(listOf(original.copy(defaultCwd = "/workspace/test")))
+            compose.runOnIdle { vm.importServerBackup(file, null, overwrite = true) }.join()
+            val restored = requireNotNull(saved())
+            assertEquals("/workspace/test", restored.defaultCwd)
+            assertNotEquals(original.endpoint.credentialId, restored.endpoint.credentialId)
+            compose.onNodeWithText(tr(R.string.ssh_edit_outdated)).assertIsDisplayed()
+            compose.onNodeWithText(tr(R.string.ui_save_connection)).assertDoesNotExist()
+            compose.onNodeWithText(tr(R.string.ui_delete_server_connection)).performScrollTo().assertIsNotEnabled()
+
+            var success: Boolean? = null
+            compose.runOnIdle { vm.saveProfile(original.copy(name = "Late edit"), emptyMap(), opened = original) { success = it } }.join()
+            assertEquals(false, success)
+            compose.runOnIdle { vm.deleteProfile(original) }.join()
+            assertEquals(restored, saved())
+        } finally {
+            saved()?.let { current -> compose.runOnIdle { vm.deleteProfile(current) }.join() }
+        }
+        Unit
     }
 
     @Test fun serverSettingsPreserveTheActiveWorkspaceAcrossEditAndDelete() = runBlocking {
@@ -71,21 +107,30 @@ class WorkbenchDeviceTest {
             compose.onNodeWithText(tr(R.string.ui_remote_codex)).performScrollTo().performClick()
             compose.onNodeWithContentDescription(tr(R.string.ui_back_to_server_settings)).performClick()
             compose.onNodeWithText(tr(R.string.ui_connection_overview)).assertIsDisplayed()
-            compose.onNodeWithText(tr(R.string.ui_connection_overview)).performClick()
-            compose.onNodeWithText(tr(R.string.ui_connection_name)).performTextReplacement("Renamed secondary")
+            val overview = hasText(tr(R.string.ui_connection_overview)) and hasClickAction()
+            compose.onNode(overview).performClick()
+            // Edit through the text field without starting a system keyboard animation.
+            compose.onNode(hasText(tr(R.string.ui_connection_name)) and hasSetTextAction())
+                .performSemanticsAction(SemanticsActions.SetText) { setText -> assertTrue(setText(AnnotatedString("Renamed secondary"))) }
             compose.waitUntil { compose.onAllNodes(hasText(tr(R.string.ui_save_connection)) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(tr(R.string.ui_save_connection)).performClick()
             compose.waitUntil { vm.state.value.profiles.any { it.id == secondary.id && it.name == "Renamed secondary" } }
-            compose.onNodeWithText(tr(R.string.ui_connection_overview)).assertIsDisplayed()
+            // The editor has the same heading as this settings row. Wait for the row.
+            compose.waitUntil(5_000) { compose.onAllNodes(overview).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(overview).assertIsDisplayed()
             assertEquals(primary.id, vm.state.value.activeHost)
             assertEquals("/workspace/primary", vm.state.value.workspace.selectedProject)
 
             // The save snackbar can cover the last row while this test immediately
             // opens the editor again. Clear it before testing the delete action.
             compose.runOnIdle { vm.message(null) }
-            compose.onNodeWithText(tr(R.string.ui_connection_overview)).performClick()
-            compose.onNodeWithText(tr(R.string.ui_delete_server_connection)).performScrollTo().assertIsDisplayed().performClick()
-            compose.onNodeWithText(tr(R.string.ui_delete)).performClick()
+            val savedNotice = tr(R.string.ui_connection_saved)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(savedNotice).fetchSemanticsNodes().isEmpty() }
+            compose.onNode(overview).performClick()
+            compose.onNodeWithText(tr(R.string.ui_delete_server_connection)).performScrollTo().assertIsDisplayed()
+                .assertIsEnabled().performClick()
+            compose.onNodeWithText(tr(R.string.ui_delete_server_connection_160)).assertIsDisplayed()
+            compose.onNodeWithText(tr(R.string.ui_delete)).assertIsDisplayed().performClick()
             compose.waitUntil { vm.state.value.profiles.none { it.id == secondary.id } }
             compose.onNodeWithText(tr(R.string.ui_add_server)).assertIsDisplayed()
             compose.onNodeWithText(primary.name).assertIsDisplayed()
@@ -203,8 +248,10 @@ class WorkbenchDeviceTest {
             compose.waitUntil(10_000) { terminal.getEmulator()?.screen?.transcriptText?.contains("\nFIXTURE>") == true }
             compose.runOnIdle { terminal.write("printf '手机%s OK\\n' '终端'\r") }
             compose.waitUntil(15_000) { terminal.getEmulator()?.screen?.transcriptText?.contains("手机终端 OK") == true }
-            compose.runOnIdle { save = vm.saveProfile(profile.copy(name = "Renamed fixture"),
-                mapOf(endpoint.credentialId to Credential(privateKey = key, passphrase = args.getString("keyPassphrase").orEmpty()))) }
+            val renamed = profile.copy(name = "Renamed fixture")
+            compose.runOnIdle { save = vm.saveProfile(renamed,
+                mapOf(endpoint.credentialId to Credential(privateKey = key, passphrase = args.getString("keyPassphrase").orEmpty())),
+                opened = profile) }
             save.join()
             compose.runOnIdle {
                 assertEquals(ConnectionStatus.ONLINE, vm.state.value.workspace.connection)
@@ -297,7 +344,7 @@ class WorkbenchDeviceTest {
             compose.runOnIdle { vm.selectTab(WorkspaceTab.SESSIONS) }
             assertEquals("可继续编辑的草稿", vm.state.value.draft.text)
             android.util.Log.i("WorkbenchCheck", "background release and foreground reconnect passed")
-            compose.runOnIdle { save = vm.saveProfile(profile.copy(socketPath = "/tmp/changed-fixture.sock"), emptyMap()) }
+            compose.runOnIdle { save = vm.saveProfile(renamed.copy(socketPath = "/tmp/changed-fixture.sock"), emptyMap(), opened = renamed) }
             save.join()
             compose.runOnIdle {
                 assertEquals(ConnectionStatus.OFFLINE, vm.state.value.workspace.connection)
@@ -316,7 +363,8 @@ class WorkbenchDeviceTest {
         } finally {
             noticesJob.cancel()
             lateinit var remove: kotlinx.coroutines.Job
-            compose.runOnIdle { remove = vm.deleteProfile(profile) }
+            // The test changed the socket above. Delete the current version of this fixture.
+            compose.runOnIdle { remove = vm.deleteProfile(vm.state.value.profiles.firstOrNull { it.id == profile.id } ?: profile) }
             remove.join()
         }
         Unit

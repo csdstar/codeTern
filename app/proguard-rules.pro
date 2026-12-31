@@ -1,5 +1,14 @@
 # JCA resolves algorithm providers by class name and constructs them reflectively.
--keep class org.bouncycastle.** { *; }
+# Keep provider, crypto, ASN.1, OpenSSL PEM/PKCS, and math packages needed by SSHJ/BouncyCastle
+# while allowing R8 to strip unreachable BouncyCastle sub-protocols (CMS, TSP, EST, DVCS, etc.).
+-keep class org.bouncycastle.jce.provider.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+-keep class org.bouncycastle.crypto.** { *; }
+-keep class org.bouncycastle.asn1.** { *; }
+-keep class org.bouncycastle.openssl.** { *; }
+-keep class org.bouncycastle.pkcs.** { *; }
+-keep class org.bouncycastle.math.** { *; }
+-keep class org.bouncycastle.util.** { *; }
 # SSHJ loads optional crypto implementations through SecurityUtils reflection.
 -keep class net.schmizz.sshj.** { *; }
 -keep class com.hierynomus.sshj.** { *; }

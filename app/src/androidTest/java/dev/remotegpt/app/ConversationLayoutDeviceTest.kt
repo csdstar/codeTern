@@ -87,6 +87,22 @@ class ConversationLayoutDeviceTest {
         compose.onNodeWithText(context.getString(R.string.ui_message_options)).assertDoesNotExist()
     }
 
+    @Test fun aStoppingTurnDisablesBothSteeringAndQueueing() {
+        var stopping by mutableStateOf(false)
+        compose.setContent { WorkbenchTheme {
+            MessageComposer(Draft(text = "follow-up"), emptyList(), null, true, false,
+                onText = {}, onRemoveAttachment = {}, onModel = {}, onImage = {}, onFile = {}, onCamera = {},
+                onSend = {}, running = true, stopping = stopping, modifier = Modifier.width(320.dp))
+        } }
+        val steer = compose.onNodeWithContentDescription(context.getString(R.string.ui_steer_task))
+        val queue = compose.onNodeWithContentDescription(context.getString(R.string.ui_queue_message))
+        steer.assertIsEnabled()
+        queue.assertIsEnabled()
+        compose.runOnIdle { stopping = true }
+        steer.assertIsNotEnabled()
+        queue.assertIsNotEnabled()
+    }
+
     @Test fun compactComposerKeepsModelEffortUploadAndStopControls() {
         var draft by mutableStateOf(Draft())
         var running by mutableStateOf(false)

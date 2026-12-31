@@ -1,13 +1,18 @@
 package dev.remotegpt.app
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.appcompat.app.AppCompatDelegate
@@ -22,6 +27,13 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         setContent {
             val state by vm.uiState.collectAsStateWithLifecycle()
+            val secureCount = remember { mutableIntStateOf(0) }
+            LaunchedEffect(secureCount.intValue) {
+                val secure = secureCount.intValue > 0
+                if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!secure)
+            }
             LaunchedEffect(state.theme) {
                 delegate.localNightMode = when (state.theme) {
                     "dark" -> AppCompatDelegate.MODE_NIGHT_YES
@@ -29,15 +41,19 @@ class MainActivity : AppCompatActivity() {
                     else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
                 }
             }
-            WorkbenchTheme(state.theme) {
-                val dark = LocalWorkbenchDarkTheme.current
-                DisposableEffect(dark) {
-                    val bars = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                        else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
-                    enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-                    onDispose {}
+            CompositionLocalProvider(LocalSecureScreen provides { enabled ->
+                secureCount.intValue = (secureCount.intValue + if (enabled) 1 else -1).coerceAtLeast(0)
+            }) {
+                WorkbenchTheme(state.theme) {
+                    val dark = LocalWorkbenchDarkTheme.current
+                    DisposableEffect(dark) {
+                        val bars = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+                        onDispose {}
+                    }
+                    Workbench(vm, state)
                 }
-                Workbench(vm, state)
             }
         }
         // Recreation (rotation, theme) must not reopen a conversation the user has since left.
@@ -50,11 +66,15 @@ class MainActivity : AppCompatActivity() {
     }
     private fun openFromNotification(intent: Intent?) {
         if (intent == null) return
-        val host = intent.getStringExtra(TaskNotifier.EXTRA_HOST) ?: return
-        val thread = intent.getStringExtra(TaskNotifier.EXTRA_THREAD) ?: return
-        vm.openFromNotification(host, thread)
-        // Consume once so a later recreation from history does not repeat the navigation.
+        val nonce = intent.getStringExtra(TaskNotifier.EXTRA_NONCE)
+        val host = intent.getStringExtra(TaskNotifier.EXTRA_HOST)
+        val thread = intent.getStringExtra(TaskNotifier.EXTRA_THREAD)
+        // Consume extras unconditionally so a later recreation never replays navigation.
         intent.removeExtra(TaskNotifier.EXTRA_HOST)
+        intent.removeExtra(TaskNotifier.EXTRA_THREAD)
+        intent.removeExtra(TaskNotifier.EXTRA_NONCE)
+        if (nonce != TaskNotifier.launchNonce || host == null || thread == null) return
+        vm.openFromNotification(host, thread)
     }
     override fun onStart() {
         super.onStart()

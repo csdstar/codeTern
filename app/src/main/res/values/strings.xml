@@ -44,13 +44,12 @@
     <string name="ui_save_failed" formatted="false">Save failed</string>
     <string name="ui_unknown" formatted="false">Unknown</string>
     <string name="ui_unsupported_cli_version_the_minimum_is_the">Unsupported CLI version: %1$s. The minimum is %2$s. The remote installation will not be changed.</string>
-    <string name="ui_app_server_did_not_report_a_version">App Server did not report a version. The minimum is %1$s. The remote installation will not be changed.</string>
-    <string name="ui_unsupported_app_server_version_the_minimum_is">Unsupported App Server version: %1$s. The minimum is %2$s. The remote installation will not be changed.</string>
     <string name="ui_the_socket_did_not_report_a_supported">The socket did not report a supported App Server version: %1$s. The minimum is %2$s.</string>
     <string name="ui_custom_model_provider" formatted="false">Custom model provider</string>
     <string name="ui_run_codex_login_on_the_server_first" formatted="false">Run codex login on the server first</string>
     <string name="ui_the_server_is_connected_but_session_sync" formatted="false">The server is connected, but session sync was rejected. Open another session or retry.</string>
     <string name="ui_this_client_cannot_handle_no_permission_was">This client cannot handle %1$s. No permission was granted. Handle the request in the CLI.</string>
+    <string name="ui_dynamic_tool_unavailable">CodeTern cannot run %1$s. Continue or retry in the client that provides it, such as ChatGPT Desktop. To end the turn, select %2$s.</string>
     <string name="ui_output_processing_is_behind_restoring_the_session" formatted="false">Output processing is behind. Restoring the session.</string>
     <string name="ui_connection_heartbeat_timed_out_reconnecting" formatted="false">Connection heartbeat timed out. Reconnecting.</string>
     <string name="ui_the_remote_proxy_closed_reconnecting" formatted="false">The remote proxy closed. Reconnecting.</string>
@@ -86,9 +85,9 @@
     <string name="ui_slash_plan_description" formatted="false">Use plan mode for the next message</string>
     <string name="ui_slash_goal_description" formatted="false">Edit this session\'s goal</string>
     <string name="ui_run_slash_command" formatted="false">Run slash command</string>
-    <string name="ui_queue_count" formatted="false">%1$d queued</string>
+    <string name="ui_queue_count">%1$d queued</string>
     <string name="ui_queue_waiting" formatted="false">Messages send in order after the current task finishes.</string>
-    <string name="ui_queue_attachments" formatted="false">%1$d attachments</string>
+    <string name="ui_queue_attachments">%1$d attachments</string>
     <string name="ui_queue_short" formatted="false">Queue</string>
     <string name="ui_steer_short" formatted="false">Guide</string>
     <string name="ui_queue_message" formatted="false">Queue message</string>
@@ -188,7 +187,7 @@
     <string name="ui_executable_path" formatted="false">Executable path</string>
     <string name="ui_default_working_directory" formatted="false">Default working directory</string>
     <string name="ui_service_socket_path_optional" formatted="false">Service socket path (optional)</string>
-    <string name="ui_leave_empty_to_use_the_default_shared" formatted="false">Leave empty to use the default shared service.</string>
+    <string name="ui_leave_empty_to_use_the_default_shared" formatted="false">Leave blank to use the default shared socket. ChatGPT Desktop and the Codex daemon use the same ~/.codex directory for the same remote user.</string>
     <string name="ui_credentials_are_encrypted_on_this_device_host" formatted="false">Credentials are encrypted on this device. Host fingerprints are verified when connecting.</string>
     <string name="ui_delete_server_connection" formatted="false">Delete server connection</string>
     <string name="ui_delete_server_connection_160" formatted="false">Delete server connection?</string>
@@ -222,7 +221,7 @@
     <string name="ui_connection_overview" formatted="false">Connection overview</string>
     <string name="ui_servers" formatted="false">Servers</string>
     <string name="ui_server_backup_actions">SSH backup options</string>
-    <string name="ui_export_server_backup">Export settings only (JSON)</string>
+    <string name="ui_export_server_backup">Export SSH settings (no credentials)</string>
     <string name="ui_import_server_backup">Restore SSH backup</string>
     <string name="ui_server_backup_exported">SSH backup saved without passwords, private keys or passphrases.</string>
     <string name="ui_server_backup_export_failed">Could not save the SSH backup.</string>
@@ -275,6 +274,17 @@
     <string name="ui_direct_connection" formatted="false">Direct connection</string>
     <string name="ui_hops">%1$s hops</string>
     <string name="ui_remote_environment" formatted="false">Remote environment</string>
+    <string name="ui_codex_pro_plan" translatable="false">ChatGPT Pro</string>
+    <string name="ui_codex_usage_limits">Codex main quota</string>
+    <string name="ui_independent_model_limits">Separate model quotas</string>
+    <string name="ui_loading_usage_limits">Loading usage limits…</string>
+    <string name="ui_usage_limits_unavailable">Unavailable</string>
+    <string name="ui_primary_usage_window">Primary window</string>
+    <string name="ui_secondary_usage_window">Secondary window</string>
+    <string name="ui_usage_window_used">%1$s used</string>
+    <string name="ui_usage_window_remaining">%1$s remaining</string>
+    <string name="ui_usage_window_reset">Resets %1$s</string>
+    <string name="ui_usage_window_reset_unavailable">Reset time unavailable</string>
     <string name="ui_available_after_connecting" formatted="false">Available after connecting</string>
     <string name="ui_not_loaded" formatted="false">Not loaded</string>
     <string name="ui_app_server" formatted="false">App Server</string>
@@ -299,6 +309,8 @@
     <string name="ui_reasoning_level" formatted="false">Reasoning level</string>
     <string name="ui_this_model_does_not_offer_adjustable_reasoning" formatted="false">This model does not offer adjustable reasoning levels.</string>
     <string name="ui_archived_sessions" formatted="false">Archived sessions</string>
+    <string name="ui_forked_session">Forked session</string>
+    <string name="ui_forked_from">Forked from %1$s</string>
     <string name="ui_projects" formatted="false">Projects</string>
     <string name="ui_back_to_recent" formatted="false">Back to recent</string>
     <string name="ui_archived" formatted="false">Archived</string>
@@ -410,7 +422,7 @@
     <string name="ui_rename_project" formatted="false">Rename project</string>
     <string name="ui_project_name" formatted="false">Project name</string>
     <string name="ui_set_up_the_official_daemon" formatted="false">Set up the official daemon</string>
-    <string name="ui_this_runs_codex_app_server_daemon_bootstrap" formatted="false">This runs codex app-server daemon bootstrap on the current host to install the official service configuration. It does not upgrade Codex or stop existing tasks.</string>
+    <string name="ui_this_runs_codex_app_server_daemon_bootstrap" formatted="false">CodeTern will check the default shared socket again. If no App Server is listening, it will run codex app-server daemon bootstrap and then reconnect.</string>
     <string name="ui_set_up_and_connect" formatted="false">Set up and connect</string>
     <string name="ui_image_preview" formatted="false">Image preview</string>
     <string name="ui_remote_image_preview" formatted="false">Remote image preview</string>
@@ -429,8 +441,12 @@
     <string name="ui_disconnected" formatted="false">Disconnected</string>
     <string name="ui_language">Language</string>
     <string name="ui_archive_session">Archive session</string>
+    <string name="ui_show_archive_action">Show archive action</string>
+    <string name="ui_model_default">Model default</string>
     <string name="ui_uncertain_delivery">Delivery is unconfirmed. Check the session history before sending again.</string>
     <string name="ui_thread_unavailable_detail">This session was not found on the server. It may not have been created successfully. Local drafts and cached messages are preserved.</string>
+    <string name="ui_session_active_on_another_client">Session in use by another client</string>
+    <string name="ui_thread_active_writer">Another client has write access. You can still read saved messages.</string>
     <string name="task_running">Running</string>
     <string name="task_completed">Completed</string>
     <string name="task_failed">Failed</string>
@@ -626,7 +642,11 @@
     <string name="ui_copy_too_long">This content is too long for the clipboard.</string>
     <string name="ui_unsupported_timeline_item">Unsupported item type: %1$s</string>
     <string name="ui_host_key_rejected_error">Host fingerprint was not confirmed. Verify it and reconnect manually.</string>
-    <string name="ui_daemon_not_running_error">The official App Server is not running. Set up the background service in server settings.</string>
+    <string name="ui_daemon_not_running_error">No App Server is listening on the default shared socket. Set up the background service to connect.</string>
+    <string name="ui_shared_socket_unavailable">CodeTern could not reach the configured App Server socket. Check the socket path and make sure its App Server is running, then retry.</string>
+    <string name="ui_shared_socket_in_use">Another App Server already owns the shared socket, and CodeTern could not connect to it. Wait for that service to become ready, then retry.</string>
+    <string name="ui_shared_socket_access_denied">The SSH user cannot access the App Server socket. Check its path and permissions, then retry.</string>
+    <string name="ui_shared_socket_not_ready">Setup finished, but the default shared socket is still unreachable. Check whether App Server is running, then retry.</string>
     <string name="ui_remote_command_failed_error">Remote command failed. Check the Codex executable path and service status.</string>
     <string name="ui_remote_command_timeout_error">Remote command timed out. Checking connection.</string>
     <string name="ui_proxy_connect_failed_error">Could not connect to the App Server proxy. Check service status and version.</string>
@@ -653,51 +673,9 @@
     <string name="session_unknown">Could not restore this session. Check the details and retry. Your local draft is preserved.</string>
     <string name="session_error_details">Technical details</string>
     <string name="chat_execution_details">Execution details</string>
-    <string name="chat_viewed_images">Images viewed · %1$d</string>
-    <string name="chat_command_count">Commands · %1$d</string>
-    <string name="chat_other_count">Other events · %1$d</string>
-    <string name="chat_prev">Previous</string>
-    <string name="chat_next">Next</string>
-    <string name="chat_generated_image">Generated image</string>
-    <string name="chat_select_reply">Select Markdown source</string>
-    <string name="chat_copy_selection">Copy</string>
-    <string name="chat_select_hint">Press and hold, then drag to the edge to scroll.</string>
-    <string name="chat_select_all">Select all</string>
-    <string name="backup_full">Encrypted full backup</string>
-    <string name="backup_password">Backup password</string>
-    <string name="backup_repeat">Repeat password</string>
-    <string name="backup_secret_hint">Includes stored passwords, private keys and passphrases. Use a separate password of 10 or more characters. It cannot be recovered.</string>
-    <string name="backup_encrypted_hint">Enter the independent backup password to restore settings and saved credentials.</string>
-    <string name="backup_plain_hint">Settings only. Check the source and remote executable before connecting.</string>
-    <string name="backup_overwrite">Overwrite matching connections</string>
-    <string name="backup_overwrite_hint">Updates offline connections with the same name, endpoint, user, authentication and jump route. Included credentials replace existing ones. Missing credentials are kept.</string>
-    <string name="backup_merge_hint">Merge and skip identical settings. Choose overwrite to restore credentials for existing connections.</string>
-    <string name="backup_full_saved">Saved encrypted backup. Keep the password separately.</string>
-    <string name="backup_busy">A backup or restore is in progress.</string>
-    <string name="backup_bad_password">Incorrect password or damaged backup. No changes made.</string>
-    <string name="backup_disconnect">Disconnect matching servers before overwriting, or merge instead.</string>
-    <string name="backup_import_plain">Added %1$d, updated %2$d, skipped %3$d. Supply missing credentials before connecting.</string>
-    <string name="backup_import_full">Added %1$d, updated %2$d, skipped %3$d. Restored available credentials.</string>
     <string name="ssh_handshake_reset">The SSH connection was reset before host verification. Check the network, port, VPN or forwarding service, then retry.</string>
     <string name="ssh_transport_failure">SSH transport failed. Check the network, port and jump hosts, then retry.</string>
-    <string name="ssh_config_import">Import SSH config</string>
-    <string name="ssh_config_review">Review connections</string>
-    <string name="ssh_config_choose">Selected %1$d of %2$d. Review the addresses and jump hosts before continuing.</string>
-    <string name="ssh_config_partial">Skipped %1$d entries. Only common connection settings and the first identity file are supported. Includes, commands and agent forwarding are not run.</string>
-    <string name="ssh_config_clear">Clear selection</string>
-    <string name="ssh_config_user">Username for hosts missing User</string>
-    <string name="ssh_config_confirm">Add up to %1$d connections. Matching connections will be skipped. Check authentication before connecting.</string>
-    <string name="ssh_config_key_hint">Choose the folder containing your keys to match filenames for selected hosts and jump hosts, or pick files individually. Enable hidden files if needed. CodeTern encrypts saved keys after you confirm.</string>
-    <string name="ssh_config_unlink">Remove selection</string>
-    <string name="ssh_config_save">Import</string>
-    <string name="ssh_config_next">Continue</string>
-    <string name="ssh_config_result">Added %1$d, skipped %2$d. Missing private keys on %3$d endpoints.</string>
-    <string name="ssh_config_failed">Cannot import. Select a UTF-8 SSH config with named Host entries (up to 512 KiB).</string>
-    <string name="ssh_link_folder">Link keys from a folder</string>
-    <string name="ssh_link_result">Linked %1$d of %2$d requested paths. Check the list below and pick any missing keys individually.</string>
-    <string name="ssh_link_failed">Could not read the folder. Choose another folder or select keys individually.</string>
     <string name="queue_item_moved">This message is no longer queued. Check the conversation before resending.</string>
-    <string name="ui_cached_file_changes">Only some file changes are cached. Refresh history to load the full list.</string>
     <string name="ui_handle_file_before_target_change">Save or close the edited file before changing the SSH destination, or add a new connection.</string>
     <string name="ui_reloading_file">Reloading…</string>
     <string name="ui_discard_reload">Discard edits and reload</string>
@@ -772,4 +750,68 @@
     <string name="ui_local_draft_unreadable">Could not load the local draft. Editing is paused to protect the original data. Retry or open it in a compatible version.</string>
     <string name="ui_codetern_purpose">Manage remote Codex sessions over SSH</string>
     <string name="ui_codetern_origin">CodeTern is an independent Android client based on GHub by iawnix and contributors. It is distributed under GPL-3.0-only and is not affiliated with or endorsed by OpenAI.</string>
+    <string name="ui_output_limit_exceeded_error">File or output exceeds the size limit.</string>
+    <string name="ui_clear_draft_before_editing_queued">Clear or send your current draft before editing a queued message.</string>
+    <string name="ui_open_external_link">Open external link?</string>
+    <string name="ui_open_link">Open link</string>
+    <string name="ui_unsupported_link_scheme">This link type cannot be opened.</string>
+    <string name="ui_cannot_open_link">No app is available to open this link.</string>
+    <string name="ui_approval_command_truncated">Preview truncated (%1$d lines total). Expand to review the full command before allowing.</string>
+    <string name="ui_approval_hidden_chars_warning">Command contains hidden control or bidirectional text characters.</string>
+    <string name="ui_host_key_route">Via jump route: %1$s</string>
+    <string name="ui_clipboard_remote_origin">Requested by remote terminal (%1$d chars)</string>
+    <string name="ui_clipboard_preview_truncated">Showing first %1$d of %2$d characters.</string>
+    <string name="ui_clipboard_paste_newline_warning">Clipboard contains line breaks and may run immediately in the terminal.</string>
+    <string name="ui_clipboard_empty">Clipboard is empty.</string>
+    <string name="ui_permission_danger_confirm_title">Enable unrestricted permissions?</string>
+    <string name="ui_permission_danger_confirm_body">This lets the remote agent access files or run commands without normal confirmation prompts.</string>
+    <string name="ui_loading_directory">Loading directory…</string>
+    <string name="ui_offline_files_title">Server offline</string>
+    <string name="ui_offline_files_body">Connect to this server to browse and edit remote files.</string>
+    <string name="ui_no_archived_projects">No archived sessions</string>
+    <string name="ui_no_archived_projects_body">Archived sessions from this server will appear here.</string>
+    <string name="ui_offline_projects_body">Connect to load sessions and projects from this server.</string>
+    <string name="ui_path_must_start_with_slash">Path must start with /</string>
+    <string name="ui_disconnect_confirm_title">Disconnect from server?</string>
+    <string name="ui_disconnect_confirm_body">Open terminal sessions will close. Running remote tasks will continue on the server.</string>
+    <string name="ui_show_secret">Show secret</string>
+    <string name="ui_hide_secret">Hide secret</string>
+    <string name="ui_retry_upload">Retry upload</string>
+    <string name="ui_attachment_failed_hint">Remove or retry failed attachments before sending.</string>
+    <string name="ui_goal_budget_invalid">Enter a positive token budget.</string>
+    <string name="ui_goal_readonly_hint">Read-only while offline or viewing an archived session.</string>
+    <string name="ui_expanded">Expanded</string>
+    <string name="ui_collapsed">Collapsed</string>
+    <plurals name="ui_queue_attachments_count">
+        <item quantity="one">%1$d attachment</item>
+        <item quantity="other">%1$d attachments</item>
+    </plurals>
+    <plurals name="ui_servers_count">
+        <item quantity="one">%1$d server</item>
+        <item quantity="other">%1$d servers</item>
+    </plurals>
+    <plurals name="ui_hops_count">
+        <item quantity="one">%1$d hop</item>
+        <item quantity="other">%1$d hops</item>
+    </plurals>
+    <plurals name="ui_failed_operations_count">
+        <item quantity="one">%1$d failed operation · View details</item>
+        <item quantity="other">%1$d failed operations · View details</item>
+    </plurals>
+    <plurals name="ui_commands_run_count">
+        <item quantity="one">%1$d command run · View details</item>
+        <item quantity="other">%1$d commands run · View details</item>
+    </plurals>
+    <plurals name="ui_events_count">
+        <item quantity="one">%1$d event · View details</item>
+        <item quantity="other">%1$d events · View details</item>
+    </plurals>
+    <plurals name="ui_goal_tokens_count">
+        <item quantity="one">%1$d token used</item>
+        <item quantity="other">%1$d tokens used</item>
+    </plurals>
+    <plurals name="ui_editor_lines_count">
+        <item quantity="one">%1$d line</item>
+        <item quantity="other">%1$d lines</item>
+    </plurals>
 </resources>

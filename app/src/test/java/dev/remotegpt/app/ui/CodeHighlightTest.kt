@@ -70,6 +70,15 @@ class CodeHighlightTest {
         assertEquals(raw, highlightCode(raw, "text").text)
     }
 
+    @Test fun controlStringsAndIncompleteCsiDoNotLeakOrEatTheNextLine() {
+        val raw = "\u009b32mPASS\u009b0m\u009d8;;link\u009c\tA\u001bPpayload\u001b\\B\u001b(B\u001b[33\n下一行"
+        val plain = "PASS\tAB\n下一行"
+        assertEquals(plain, cleanCommandOutput(raw))
+        assertEquals(plain, highlightCode(raw, "output").text)
+        assertEquals(listOf(CodeToken(0, 4, CodeTone.ADD)), highlightCode(raw, "output").tokens)
+        assertEquals(raw, highlightCode(raw, "sh").text)
+    }
+
     @Test fun logsConsumeTerminalControlsWithoutInterpretingTextAsCode() {
         val result = highlightCode("\u001b[31merror\u001b[0m plain\n\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007\u001b[2K", "output")
         assertEquals("error plain\nlink", result.text)

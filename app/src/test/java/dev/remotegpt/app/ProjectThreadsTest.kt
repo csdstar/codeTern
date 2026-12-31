@@ -38,7 +38,8 @@ class ProjectThreadsTest {
         val orphan = initial.copy(threads = listOf(branch))
         assertEquals(listOf(branch), projectThreads(orphan).entries.last().second)
         val hidden = projectThreads(initial.copy(hiddenProjects = setOf(root.cwd)))
-        assertEquals(branch.cwd, hidden.entries.single().first.path)
+        // Hiding an upstream project must hide its worktree sessions too.
+        assertTrue(hidden.entries.isEmpty())
         assertTrue(hidden.sourceTitles.isEmpty())
         val direct = branch.copy(cwd = "/lab/another")
         val independent = initial.copy(projects = listOf(ProjectProfile(root.cwd), ProjectProfile(direct.cwd)),
@@ -53,32 +54,32 @@ class ProjectThreadsTest {
     @Test fun offPageAncestorsAreMetadataOnlyAndCyclesFallBackToActualPath() = runTest {
         val middle = branch.copy(id = "middle", title = "Intermediate")
         val child = branch.copy(forkedFromId = "middle")
-        val lookup = ForkSourceLookup()
+        val lookup = ForkParentLookups()
         val requests = mutableListOf<String>()
-        val sources = lookup.resolve(listOf(child), emptyMap()) { id ->
+        val sources = lookup.resolve(listOf(child), emptyMap(), 1_000) { id ->
             requests += id
             if (id == middle.id) middle else root.copy(archived = true)
         }
         assertEquals(listOf("middle", root.id), requests)
-        val ws = HostWorkspace(projects = listOf(ProjectProfile(branch.cwd)), threads = listOf(child), forkSources = sources)
+        val ws = HostWorkspace(projects = listOf(ProjectProfile(branch.cwd)), threads = listOf(child), projectThreads = sources)
         val listing = projectThreads(ws)
         assertEquals(root.cwd, listing.entries.single().first.path)
         assertEquals(listOf(child), listing.entries.single().second)
         assertEquals("Intermediate", listing.sourceTitles[child.id])
-        val cycle = ws.copy(forkSources = mapOf(middle.id to middle.copy(forkedFromId = child.id)))
+        val cycle = ws.copy(projectThreads = mapOf(middle.id to middle.copy(forkedFromId = child.id)))
         assertEquals(branch.cwd, projectThreads(cycle).entries.single().first.path)
     }
 
     @Test fun missingParentsHaveABoundedReadBudgetAndMismatchedRepliesAreIgnored() = runTest {
         val children = List(12) { branch.copy(id = "t$it", forkedFromId = "missing$it") }
         val requests = mutableListOf<String>()
-        val lookup = ForkSourceLookup()
+        val lookup = ForkParentLookups()
         repeat(2) {
-            val result = lookup.resolve(children, emptyMap()) { id -> requests += id; root }
+            val result = lookup.resolve(children, emptyMap(), 1_000) { id -> requests += id; root }
             assertTrue(result.isEmpty())
             assertEquals(4 * (it + 1), requests.size)
         }
         assertEquals(requests.size, requests.distinct().size)
-        assertTrue(lookup.resolve(listOf(branch.copy(cwd = "/other")), emptyMap()) { error("not a worktree") }.isEmpty())
+        assertTrue(lookup.resolve(listOf(branch.copy(cwd = "/other")), emptyMap(), 1_000) { error("not a worktree") }.isEmpty())
     }
 }

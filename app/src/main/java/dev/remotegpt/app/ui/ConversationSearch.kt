@@ -11,6 +11,8 @@ internal const val MAX_SEARCH_LENGTH = 160
 internal data class ConversationHit(
     val key: String, val label: Int, val before: String, val matched: String, val after: String,
     val reply: String? = null,
+    // Resolve the event, not a page number: history reconciliation can change its position.
+    val executionItem: String? = null,
 )
 
 internal data class ConversationHits(val matches: List<ConversationHit>, val more: Boolean)
@@ -34,7 +36,7 @@ private fun String.matchIndex(needle: String): Int {
 }
 
 private fun String.plainCommandText(): String =
-    if (any { (it < ' ' && it != '\n' && it != '\t') || it == '\u007f' }) cleanCommandOutput(this) else this
+    if (any { (it < ' ' && it != '\n' && it != '\t') || it in '\u007f'..'\u009f' }) cleanCommandOutput(this) else this
 
 /** One excerpt per displayed block, newest first. Never index raw RPC payloads or the duplicate reply actions. */
 internal suspend fun searchConversation(rows: List<ConversationRow>, query: String): ConversationHits {
@@ -77,12 +79,13 @@ internal suspend fun searchConversation(rows: List<ConversationRow>, query: Stri
             }
             is ConversationRow.Execution -> row.items.asReversed().firstNotNullOfOrNull { item ->
                 context.ensureActive()
-                match(item.commandExecution?.command?.plainCommandText(), R.string.ui_command_execution)
+                val event = match(item.commandExecution?.command?.plainCommandText(), R.string.ui_command_execution)
                     ?: item.imagePaths.firstNotNullOfOrNull { match(it, R.string.search_execution) }
                     ?: match(item.dynamicToolCall?.displayName, R.string.search_execution)
                     ?: if (item.kind == "commandExecution") {
                         match(item.text.plainCommandText(), R.string.ui_command_output)
                     } else null
+                event?.copy(executionItem = item.identityKey)
             }
             is ConversationRow.Files -> row.items.asReversed().firstNotNullOfOrNull { item ->
                 item.fileEdits.firstNotNullOfOrNull { match(it.path, R.string.ui_file_changes) }
@@ -99,6 +102,10 @@ internal suspend fun searchConversation(rows: List<ConversationRow>, query: Stri
 /** Resolve against current rows. Markdown may have finished parsing, or older pages arrived, since the search. */
 internal fun ConversationHit.resolve(rows: List<ConversationRow>): Int {
     val exact = rows.indexOfFirst { it.key == key }
+    if (executionItem != null) {
+        val row = rows.getOrNull(exact) as? ConversationRow.Execution ?: return -1
+        return if (row.items.any { it.identityKey == executionItem }) exact else -1
+    }
     if (reply == null) return exact
     fun matches(row: ConversationRow) = when (row) {
         is ConversationRow.AssistantBlock -> row.item.identityKey == reply && row.source.matchIndex(matched) >= 0

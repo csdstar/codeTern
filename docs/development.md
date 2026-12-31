@@ -23,7 +23,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 ## 构建与安装
 
-CodeTern 0.2.0 的四种安装包均显示为 **CodeTern**。Gradle 的 `appVariant` 属性决定应用 ID，`Debug` 和 `Release` 决定构建类型。两者可以分别指定。
+CodeTern 0.3.0 的四种安装包均显示为 **CodeTern**。Gradle 的 `appVariant` 属性决定应用 ID，`Debug` 和 `Release` 决定构建类型。两者可以分别指定。
 
 | Gradle 参数 | 应用 ID | 用途 |
 |---|---|---|

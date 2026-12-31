@@ -45,7 +45,7 @@ class OutputVisualizationDeviceTest {
         )
         compose.setContent { WorkbenchTheme { OutputSample(items, active = false, syncing = true) } }
         compose.onNodeWithText(context.getString(R.string.ui_output_reconciling)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.ui_commands_run_view_details, 1)).assertIsDisplayed()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.ui_commands_run_count, 1, 1)).assertIsDisplayed()
     }
 }
 

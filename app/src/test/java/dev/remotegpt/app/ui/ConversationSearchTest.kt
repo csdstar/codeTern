@@ -89,7 +89,7 @@ class ConversationSearchTest {
         val output = "b\u001b[31mui\u001b[0mld\r\n\u001b]8;;hidden\u0007failed\u001b]8;;\u0007"
         val item = TimelineItem("cmd", "t", "commandExecution", output,
             commandExecution = CommandExecutionDetails("g\u001b[32mit\u001b[0m status"))
-        val row = ConversationRow.Execution("t", listOf(item), false, 0, 0)
+        val row = ConversationRow.Execution("t", listOf(item), false)
         val command = searchConversation(listOf(row), "git").matches.single()
         assertEquals(R.string.ui_command_execution, command.label)
         assertEquals("git status", command.matched + command.after)
@@ -99,6 +99,22 @@ class ConversationSearchTest {
         for (query in listOf("31m", "hidden", "32m")) assertTrue(searchConversation(listOf(row), query).matches.isEmpty())
         val plain = row.copy(items = listOf(item.copy(text = "hel\u0007lo\u007f!")))
         assertEquals("hello!", searchConversation(listOf(plain), "hello!").matches.single().matched)
+    }
+
+    @Test fun executionHitFollowsTheMatchingItemAcrossPagesAndRejectsAStaleHit() = runBlocking {
+        val items = List(23) { TimelineItem("event-$it", "turn", "imageView", "", true, listOf("/frame-$it.png")) }
+        val row = ConversationRow.Execution("turn", items, false)
+        val hit = searchConversation(listOf(row), "frame-22").matches.single()
+        assertEquals(items.last().identityKey, hit.executionItem)
+        assertEquals(1, hit.resolve(listOf(user("q", "Earlier"), row.copy(items = items.reversed()))))
+        assertEquals(-1, hit.resolve(listOf(row.copy(items = items.dropLast(1)))))
+    }
+
+    @Test fun c1ControlPayloadsAreNotSearchable() = runBlocking {
+        val output = "o\u009d8;;private\u009ck\u009b0m"
+        val row = ConversationRow.Execution("t", listOf(TimelineItem("run", "t", "commandExecution", output)), false)
+        assertEquals("ok", searchConversation(listOf(row), "ok").matches.single().matched)
+        assertTrue(searchConversation(listOf(row), "private").matches.isEmpty())
     }
 
     @Test fun questionRepliesExposeRenderedFieldsWithoutWireIdentifiers() = runBlocking {

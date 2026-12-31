@@ -17,12 +17,14 @@ data class ConversationItemRow(val hostId: String, val threadId: String, val ite
 data class ConversationCacheRows(val header: List<ConversationChunkRow>, val items: List<ConversationItemRow>)
 @Entity(tableName = "drafts", primaryKeys = ["hostId", "threadId"])
 data class DraftRow(val hostId: String, val threadId: String, val json: String)
+@Entity(tableName = "thread_results", primaryKeys = ["hostId", "threadId"])
+data class ThreadResultRow(val hostId: String, val threadId: String, val json: String)
 
 @Dao interface WorkbenchDao {
     @Query("SELECT * FROM hosts") fun hosts(): Flow<List<HostRow>>
     @Query("SELECT * FROM hosts") suspend fun savedHosts(): List<HostRow>
     @Upsert suspend fun putHost(row: HostRow)
-    @Upsert suspend fun putHosts(rows: List<HostRow>)
+    @Insert suspend fun insertHosts(rows: List<HostRow>)
     @Query("DELETE FROM hosts WHERE id = :id") suspend fun deleteHost(id: String)
     @Query("SELECT * FROM threads WHERE hostId = :host") suspend fun threads(host: String): List<ThreadRow>
     @Upsert suspend fun putThreads(rows: List<ThreadRow>)
@@ -62,12 +64,19 @@ data class DraftRow(val hostId: String, val threadId: String, val json: String)
     }
     @Query("SELECT * FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun draft(host: String, thread: String): DraftRow?
     @Upsert suspend fun putDraft(row: DraftRow)
+    @Query("DELETE FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun deleteDraft(host: String, thread: String)
+    @Query("SELECT * FROM thread_results WHERE hostId = :host") suspend fun results(host: String): List<ThreadResultRow>
+    @Upsert suspend fun putResult(row: ThreadResultRow)
+    @Upsert suspend fun putResults(rows: List<ThreadResultRow>)
+    @Query("DELETE FROM thread_results WHERE hostId = :host AND threadId = :thread") suspend fun deleteResult(host: String, thread: String)
+    @Query("DELETE FROM thread_results WHERE hostId = :host") suspend fun deleteResults(host: String)
+    @Query("DELETE FROM thread_results") suspend fun clearResults()
     @Query("DELETE FROM threads WHERE hostId = :host") suspend fun deleteThreads(host: String)
     @Query("DELETE FROM conversations WHERE hostId = :host") suspend fun deleteConversations(host: String)
     @Query("DELETE FROM conversation_chunks WHERE hostId = :host") suspend fun deleteConversationChunks(host: String)
     @Query("DELETE FROM drafts WHERE hostId = :host") suspend fun deleteDrafts(host: String)
     @Transaction suspend fun deleteWorkspace(host: String) {
-        deleteHost(host); deleteThreads(host); deleteConversations(host); deleteConversationChunks(host); deleteConversationItems(host); deleteDrafts(host)
+        deleteHost(host); deleteThreads(host); deleteConversations(host); deleteConversationChunks(host); deleteConversationItems(host); deleteDrafts(host); deleteResults(host)
     }
     @Query("DELETE FROM conversations") suspend fun clearConversations()
     @Query("DELETE FROM conversation_chunks") suspend fun clearConversationChunks()
@@ -75,7 +84,7 @@ data class DraftRow(val hostId: String, val threadId: String, val json: String)
     @Query("DELETE FROM drafts") suspend fun clearDrafts()
 }
 
-@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class], version = 3, exportSchema = true)
+@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class, ThreadResultRow::class], version = 4, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() { abstract fun workbench(): WorkbenchDao }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -87,5 +96,11 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS conversation_items (`hostId` TEXT NOT NULL, `threadId` TEXT NOT NULL, `itemKey` TEXT NOT NULL, `chunkIndex` INTEGER NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`hostId`, `threadId`, `itemKey`, `chunkIndex`))")
+    }
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS thread_results (`hostId` TEXT NOT NULL, `threadId` TEXT NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`hostId`, `threadId`))")
     }
 }

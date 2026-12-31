@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.remotegpt.app.AppStrings
 import dev.remotegpt.app.R
 import dev.remotegpt.app.tr
 import dev.remotegpt.client.ThreadGoal
@@ -33,23 +34,40 @@ internal fun goalStatusLabel(status: String): String = tr(when (status) {
     val canChange = supported && enabled && !busy
     val parsedBudget = budget.toLongOrNull()
     val validBudget = budget.isBlank() || (parsedBudget != null && parsedBudget > 0)
-    WorkbenchBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp),
+    val saving by rememberUpdatedState(busy)
+    WorkbenchBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy),
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || !saving },
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(tr(R.string.ui_goal_title), style = MaterialTheme.typography.titleLarge)
             if (!supported) Text(tr(R.string.ui_goal_unavailable), style = MaterialTheme.typography.bodyMedium)
             else {
-                if (goal != null) Text("${goalStatusLabel(goal.status)} · ${tr(R.string.ui_goal_tokens, goal.tokensUsed)}",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (goal != null) {
+                    val tokensLabel = AppStrings.quantity(R.plurals.ui_goal_tokens_count,
+                        goal.tokensUsed.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(), goal.tokensUsed)
+                    Text("${goalStatusLabel(goal.status)} · $tokensLabel",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!enabled) {
+                    Text(tr(R.string.ui_goal_readonly_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 OutlinedTextField(objective, { objective = it }, Modifier.fillMaxWidth(), enabled = canChange,
                     label = { Text(tr(R.string.ui_goal_objective)) }, minLines = 2, maxLines = 5)
                 OutlinedTextField(budget, { budget = it }, Modifier.fillMaxWidth(), enabled = canChange,
                     label = { Text(tr(R.string.ui_goal_budget)) }, singleLine = true, isError = !validBudget,
+                    supportingText = if (!validBudget) ({ Text(tr(R.string.ui_goal_budget_invalid)) }) else null,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
                 Text(tr(R.string.ui_goal_hint), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = { onSave(objective.trim(), parsedBudget) }, enabled = canChange && objective.isNotBlank() && validBudget,
-                    modifier = Modifier.fillMaxWidth()) {
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text(tr(R.string.ui_save))
                 }
@@ -57,13 +75,23 @@ internal fun goalStatusLabel(status: String): String = tr(when (status) {
                     TextButton(onClick = { onStatus(if (goal.status == "active") "paused" else "active") }, enabled = canChange) {
                         Text(tr(if (goal.status == "active") R.string.ui_goal_pause else R.string.ui_goal_resume))
                     }
-                    TextButton(onClick = { confirmClear = true }, enabled = canChange) { Text(tr(R.string.ui_goal_clear)) }
+                    TextButton(
+                        onClick = { confirmClear = true },
+                        enabled = canChange,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text(tr(R.string.ui_goal_clear)) }
                 }
             }
         }
     }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
         title = { Text(tr(R.string.ui_goal_clear)) }, text = { Text(tr(R.string.ui_goal_clear_hint)) },
-        confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }, enabled = canChange) { Text(tr(R.string.ui_goal_clear)) } },
+        confirmButton = {
+            TextButton(
+                onClick = { confirmClear = false; onClear() },
+                enabled = canChange,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr(R.string.ui_goal_clear)) }
+        },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(tr(R.string.ui_cancel)) } })
 }

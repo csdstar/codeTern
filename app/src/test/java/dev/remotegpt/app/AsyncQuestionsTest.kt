@@ -47,7 +47,7 @@ class AsyncQuestionsTest {
             original.copy(connection = ConnectionStatus.OFFLINE),
             original.copy(loadingHistory = true),
             original.copy(historySyncingThreads = setOf("thread")),
-            original.copy(threadProblems = mapOf("thread" to ThreadProblem("busy", readOnly = true))),
+            original.copy(threadProblems = mapOf("thread" to ThreadProblem("busy", writerConflict = true))),
             original.copy(stoppingTurns = mapOf("thread" to "turn")),
             original.copy(archivingThreads = setOf("thread")),
             original.copy(conversations = mapOf("thread" to active(request, receipt(firstId)))),

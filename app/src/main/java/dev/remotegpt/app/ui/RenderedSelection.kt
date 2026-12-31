@@ -61,6 +61,13 @@ internal data class RenderedRun(
 }
 
 internal fun selectionText(runs: Collection<RenderedRun>, first: TextPoint, last: TextPoint) = buildString {
+    // Bail out before materializing a potentially huge selection on the UI
+    // thread. Keep one extra character so the toolbar can report the limit.
+    fun appendChecked(value: String, start: Int, end: Int): Boolean {
+        val available = (MAX_CLIPBOARD_CHARS + 1 - length).coerceAtLeast(0)
+        append(value, start, start + minOf(available, end - start))
+        return length <= MAX_CLIPBOARD_CHARS
+    }
     var previous: RenderedRun? = null
     for (run in runs.sortedBy { it.offset }) {
         val range = run.range(first, last) ?: continue
@@ -72,8 +79,8 @@ internal fun selectionText(runs: Collection<RenderedRun>, first: TextPoint, last
                 repeat((breaks - if (endsWith('\n')) 1 else 0).coerceAtLeast(0)) { append('\n') }
             }
         }
-        if (range.start == 0) append(run.prefix)
-        append(run.text, range.start, range.end)
+        if (range.start == 0 && !appendChecked(run.prefix, 0, run.prefix.length)) break
+        if (!appendChecked(run.text, range.start, range.end)) break
         previous = run
     }
 }

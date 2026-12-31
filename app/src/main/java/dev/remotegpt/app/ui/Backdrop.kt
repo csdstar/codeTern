@@ -74,8 +74,8 @@ internal val LocalComposerTextHeight = staticCompositionLocalOf { 144.dp }
 ) {
     var dockPixels by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val ime = WindowInsets.ime.getBottom(density)
-    SideEffect { onBottomControls(dockPixels + ime) }
+    val ime = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
+    LaunchedEffect(dockPixels, ime) { onBottomControls(dockPixels + ime) }
     BoxWithConstraints(modifier.fillMaxSize().imePadding()) {
         val dockHeight = with(density) { dockPixels.toDp() }
         content(PaddingValues(start = 20.dp, end = 20.dp,

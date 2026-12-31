@@ -53,10 +53,15 @@ import dev.remotegpt.app.*
     val refresh = rememberPullToRefreshState()
     val topInset = LocalWorkbenchTopInset.current
     val topPixels = with(LocalDensity.current) { topInset.toPx() }
-    val listing = remember(ws.threads, ws.projects, ws.results, ws.archived, ws.hiddenProjects, ws.forkSources) {
+    val listing = remember(ws.threads, ws.projects, ws.results, ws.archived, ws.hiddenProjects, ws.projectThreads) {
         projectThreads(ws)
     }
-    val selected = ws.selectedProject?.let { listing.displayPaths[it] ?: it }
+    // Use the displayed group for expansion only. A fork must keep its actual working directory.
+    val selected = remember(listing, ws.selectedThread, ws.selectedProject) {
+        ws.selectedThread?.let { id -> listing.entries.firstOrNull { (_, threads) ->
+            threads.any { it.id == id }
+        }?.first?.path } ?: ws.selectedProject?.let { listing.displayPaths[it] ?: it }
+    }
     var expanded by rememberSaveable { mutableStateOf(listOfNotNull(selected)) }
     var all by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var focusedProject by rememberSaveable { mutableStateOf<String?>(null) }
@@ -66,7 +71,11 @@ import dev.remotegpt.app.*
         selected?.let { if (it !in expanded) expanded = expanded + it }
     }
     LaunchedEffect(list) {
-        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) revealProject = null }
+        list.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                revealProject = null
+            }
+        }
     }
     LaunchedEffect(list, archive) {
         snapshotFlow { list.isScrollInProgress }.collect { if (it) archive.dismiss() }
@@ -95,13 +104,20 @@ import dev.remotegpt.app.*
                     }
                 }
             }
-            if (ws.projects.isEmpty() && ws.loadingThreads) item(key = "control:syncing") {
+            if (listing.entries.isEmpty() && ws.loadingThreads) item(key = "control:syncing") {
                 SyncStatusRow(tr(R.string.ui_syncing_projects_and_sessions))
             }
-            if (ws.projects.isEmpty() && !ws.loadingThreads && ws.connection == ConnectionStatus.ONLINE) item(key = "control:empty") {
-                EmptyPanel(WorkbenchIcons.FolderOpen, tr(R.string.ui_add_your_project), tr(R.string.ui_choose_a_remote_working_directory_to_start), tr(R.string.ui_add_project), onAdd)
+            if (listing.entries.isEmpty() && !ws.loadingThreads) item(key = "control:empty") {
+                // Lazy items have no maximum height, but EmptyPanel scrolls for large text.
+                Box(Modifier.fillParentMaxHeight()) {
+                    when {
+                        ws.archived -> EmptyPanel(WorkbenchIcons.Archive, tr(R.string.ui_no_archived_projects), tr(R.string.ui_no_archived_projects_body), tr(R.string.ui_back_to_recent), onExitArchive)
+                        ws.connection == ConnectionStatus.ONLINE -> EmptyPanel(WorkbenchIcons.FolderOpen, tr(R.string.ui_add_your_project), tr(R.string.ui_choose_a_remote_working_directory_to_start), tr(R.string.ui_add_project), onAdd)
+                        else -> EmptyPanel(WorkbenchIcons.Lan, tr(R.string.ui_offline_files_title), tr(R.string.ui_offline_projects_body))
+                    }
+                }
             }
-            listing.entries.forEach { (project, threads) ->
+            listing.entries.forEachIndexed { projectIndex, (project, threads) ->
                 val open = project.path in expanded
                 val unread = threads.count { ws.results[it.id]?.unread == true }
                 val running = threads.count { ws.results[it.id]?.status == "inProgress" || it.status == "active" }
@@ -202,14 +218,24 @@ import dev.remotegpt.app.*
                                 Text(if (ws.creatingThreadCwd == project.path) tr(R.string.ui_creating) else tr(R.string.ui_new_session), style = MaterialTheme.typography.labelMedium)
                             }
                             Spacer(Modifier.weight(1f))
-                            if (threads.size > 4 || ws.nextThreads != null) TextButton(onClick = {
-                                all = if (project.path in all && ws.nextThreads == null) all - project.path else all + project.path
-                                if (ws.nextThreads != null) onMore()
-                            }, enabled = !ws.loadingThreads) { Text(if (project.path !in all) tr(R.string.ui_view_all) else if (ws.nextThreads != null) tr(R.string.ui_load_earlier) else tr(R.string.ui_collapse_list), style = MaterialTheme.typography.labelMedium) }
+                            if (threads.size > 4) {
+                                TextButton(onClick = {
+                                    all = if (project.path in all) all - project.path else all + project.path
+                                }) {
+                                    Text(if (project.path !in all) tr(R.string.ui_view_all) else tr(R.string.ui_collapse_list), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (ws.nextThreads != null && (threads.size <= 4 || project.path in all)) {
+                                TextButton(onClick = onMore, enabled = !ws.loadingThreads && ws.connection == ConnectionStatus.ONLINE) {
+                                    Text(tr(R.string.ui_load_earlier), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }
-                item(key = "divider:${project.path}") { HorizontalDivider(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)) }
+                if (projectIndex < listing.entries.lastIndex) {
+                    item(key = "divider:${project.path}") { HorizontalDivider(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)) }
+                }
             }
             if (ws.nextThreads != null) item(key = "control:more") { TextButton(onClick = onMore, enabled = !ws.loadingThreads && ws.connection == ConnectionStatus.ONLINE, modifier = Modifier.fillMaxWidth()) { Text(tr(R.string.ui_load_more_projects_and_sessions), style = MaterialTheme.typography.bodySmall) } }
         }
@@ -240,8 +266,8 @@ internal fun HostWorkspace.canSwipeArchive(thread: ThreadSummary): Boolean =
             .padding(start = ThreadIndent, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(thread.title.ifBlank { tr(R.string.ui_new_session) }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (thread.forkedFromId != null) Text(
-                    if (sourceTitle == null) tr(R.string.fork_session) else tr(R.string.fork_from, sourceTitle),
+                if (thread.forkSourceId(ws.projectThreads) != null) Text(
+                    if (sourceTitle == null) tr(R.string.ui_forked_session) else tr(R.string.ui_forked_from, sourceTitle),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -326,8 +352,11 @@ internal fun HostWorkspace.canSwipeArchive(thread: ThreadSummary): Boolean =
             Text(tr(R.string.ui_add_project), style = MaterialTheme.typography.titleLarge)
             Text(tr(R.string.ui_project_directory_hint), style = MaterialTheme.typography.bodyMedium)
             OutlinedTextField(name, { name = it }, enabled = !busy, modifier = Modifier.fillMaxWidth(), label = { Text(tr(R.string.ui_project_name_optional)) }, leadingIcon = { Icon(WorkbenchIcons.Project, null) }, singleLine = true)
-            OutlinedTextField(path, { path = it }, enabled = !busy, isError = error != null, modifier = Modifier.fillMaxWidth(), label = { Text(tr(R.string.ui_remote_working_directory)) }, leadingIcon = { Icon(WorkbenchIcons.FolderOpen, null) }, placeholder = { Text("/home/user/projects/app") }, singleLine = true,
-                supportingText = error?.let { { Text(it) } })
+            val trimmedPath = path.trim()
+            val invalidPathHint = if (trimmedPath.isNotEmpty() && !trimmedPath.startsWith('/')) tr(R.string.ui_path_must_start_with_slash) else null
+            val pathSupporting = error ?: invalidPathHint
+            OutlinedTextField(path, { path = it }, enabled = !busy, isError = pathSupporting != null, modifier = Modifier.fillMaxWidth(), label = { Text(tr(R.string.ui_remote_working_directory)) }, leadingIcon = { Icon(WorkbenchIcons.FolderOpen, null) }, placeholder = { Text("/home/user/projects/app") }, singleLine = true,
+                supportingText = pathSupporting?.let { { Text(it) } })
             Button(onClick = { onSave(name, path) }, enabled = !busy && path.trim().startsWith('/') && '\n' !in path && '\u0000' !in path,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr(if (busy) R.string.ui_creating else R.string.ui_add_project)) }
             Spacer(Modifier.height(8.dp))

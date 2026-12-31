@@ -37,7 +37,7 @@ class ContextCompactionDeviceTest {
         val item = TimelineItem("compact", "turn", "contextCompaction", placeholder, complete = true)
         compose.setContent { WorkbenchTheme { Column { TurnContent(listOf(item), false, {}) } } }
         compose.onNodeWithText(label(R.string.ui_execution_details_includes_unsupported_types)).assertDoesNotExist()
-        val summary = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.ui_events_view_details, 1)
+        val summary = InstrumentationRegistry.getInstrumentation().targetContext.resources.getQuantityString(R.plurals.ui_events_count, 1, 1)
         compose.onNodeWithText(summary).assertIsDisplayed().performClick()
         compose.onNodeWithText(label(R.string.ui_context_compaction_completed)).assertIsDisplayed()
         compose.onNodeWithText(placeholder).assertDoesNotExist()

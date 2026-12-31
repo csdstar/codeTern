@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -34,6 +35,7 @@ import com.mikepenz.markdown.model.State
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
 import org.intellij.markdown.MarkdownTokenTypes
@@ -220,9 +222,15 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
                 Column(Modifier.horizontalScroll(scroll).width(total)) {
                     val visible = if (!fullScreen && !showAll && rows.size > 13) rows.take(7) else rows
                     visible.forEachIndexed { index, row ->
+                        val isHeader = row.type == GFMElementTypes.HEADER
                         val cells = row.children.filter { it.type == GFMTokenTypes.CELL }
                         if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Row(
+                            Modifier.fillMaxWidth().then(
+                                if (isHeader) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier
+                            ),
+                            verticalAlignment = Alignment.Top,
+                        ) {
                             repeat(count) { column ->
                                 val alignment = alignments.getOrNull(column) ?: TextAlign.Start
                                 Box(Modifier.width(widths[column]).padding(10.dp), contentAlignment = when (alignment) {
@@ -236,7 +244,10 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
                                         MathMarkdownContent(model.content, cell) {
                                             MathInlineWidth {
                                                 ChatText(model.content, cell,
-                                                    style = model.typography.table.copy(textAlign = alignment), row = row.startOffset)
+                                                    style = model.typography.table.copy(
+                                                        textAlign = alignment,
+                                                        fontWeight = if (isHeader) FontWeight.SemiBold else model.typography.table.fontWeight,
+                                                    ), row = row.startOffset)
                                             }
                                         }
                                     }
@@ -253,12 +264,21 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
         }
         if (!fullScreen && rows.size > 13) TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) tr(R.string.ui_collapse_table) else tr(R.string.ui_show_all_rows , rows.size - 1)) }
     }
-    if (expanded && !fullScreen) Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(topBar = { TopAppBar(title = { Text(tr(R.string.ui_table)) }, navigationIcon = { IconButton(onClick = { expanded = false }) { Icon(WorkbenchIcons.ArrowBack, tr(R.string.ui_back_to_session)) } }) }) { padding ->
-            SelectionContainer {
-                Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    CompositionLocalProvider(LocalChatSelection provides null) {
-                        ChatTable(model, components, fullScreen = true)
+    if (expanded && !fullScreen) {
+        val dialogSnackbars = remember { SnackbarHostState() }
+        val scope = rememberCoroutineScope()
+        Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            CompositionLocalProvider(LocalChatSelection provides null, LocalWorkbenchMessage provides { msg ->
+                scope.launch { dialogSnackbars.showSnackbar(msg, withDismissAction = true) }
+            }) {
+                Scaffold(
+                    snackbarHost = { WorkbenchSnackbarHost(dialogSnackbars) },
+                    topBar = { TopAppBar(title = { Text(tr(R.string.ui_table)) }, navigationIcon = { IconButton(onClick = { expanded = false }) { Icon(WorkbenchIcons.ArrowBack, tr(R.string.ui_back_to_session)) } }) },
+                ) { padding ->
+                    SelectionContainer {
+                        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                            ChatTable(model, components, fullScreen = true)
+                        }
                     }
                 }
             }

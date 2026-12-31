@@ -33,7 +33,7 @@ internal fun itemTaskStatus(item: TimelineItem): TaskStatus = when {
     item.executionStatus != null -> taskStatus(item.executionStatus) ?: TaskStatus.UNKNOWN
     !item.complete -> TaskStatus.RUNNING
     item.kind in dev.remotegpt.client.structuredToolKinds -> TaskStatus.COMPLETED
-    item.kind in setOf("agentMessage", "reasoning", "plan", "imageView", "contextCompaction") -> TaskStatus.COMPLETED
+    item.kind in setOf("agentMessage", "reasoning", "plan", "imageView", "imageGeneration", "contextCompaction") -> TaskStatus.COMPLETED
     else -> TaskStatus.UNKNOWN
 }
 

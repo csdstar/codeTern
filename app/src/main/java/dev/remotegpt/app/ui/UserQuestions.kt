@@ -118,6 +118,7 @@ import dev.remotegpt.client.*
     onAnswer: (Map<String, List<String>>) -> Unit,
 ) {
     if (questions.isEmpty()) return
+    if (questions.any { it.isSecret }) SecureScreenEffect()
     var form by (formState ?: rememberQuestionForm(requestKey, questions))
     var confirmSkip by remember(requestKey, questions, enabled, submitted) { mutableStateOf(false) }
     LaunchedEffect(submitted) {

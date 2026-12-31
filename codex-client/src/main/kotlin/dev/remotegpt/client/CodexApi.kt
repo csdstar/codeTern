@@ -2,14 +2,15 @@ package dev.remotegpt.client
 
 import kotlinx.serialization.json.*
 
-/** Access is local to this connection. Never infer it from a cached ThreadSummary. */
-data class ThreadAccess(val summary: ThreadSummary, val conflict: RpcException? = null)
-
 class CodexApi(val rpc: RpcClient) {
     private fun configuredThread(result: JsonObject): ThreadSummary {
         val thread = threadSummary(result.obj("thread"))
-        return thread.copy(model = result.string("model") ?: thread.model,
-            reasoningEffort = result.string("reasoningEffort") ?: thread.reasoningEffort)
+        return thread.copy(
+            model = result.string("model") ?: thread.model,
+            reasoningEffort = result.string("reasoningEffort") ?: thread.reasoningEffort,
+            approvalPolicy = parseApprovalPolicy(result) ?: thread.approvalPolicy,
+            sandboxPolicy = parseSandboxPolicy(result) ?: thread.sandboxPolicy,
+        )
     }
     suspend fun threads(cursor: String? = null, archived: Boolean = false): Page<ThreadSummary> {
         val result = rpc.request("thread/list", jsonObject("limit" to JsonPrimitive(40), "cursor" to str(cursor),
@@ -43,21 +44,14 @@ class CodexApi(val rpc: RpcClient) {
         "sortDirection" to str("desc"), "itemsView" to str("full")))
 
     /** Open the same thread, including empty threads created by older clients. */
-    suspend fun resumeOrReadEmpty(id: String): ThreadAccess {
-        val access = try {
-            ThreadAccess(resumeWritable(id))
-        } catch (e: RpcException) {
-            if (restoreFailure(e) != RestoreFailure.WRITER) throw e
-            // Another server owns the rollout. Neither read nor turns/list attaches a writer.
-            ThreadAccess(threadSummary(read(id).obj("thread")), e)
+    suspend fun resumeOrReadEmpty(id: String): ThreadSummary {
+        fun verifiedThread(result: JsonObject): ThreadSummary {
+            val thread = configuredThread(result)
+            if (thread.id != id) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
+            return thread
         }
-        if (access.summary.id != id) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
-        return access
-    }
-
-    private suspend fun resumeWritable(id: String): ThreadSummary {
         try {
-            return configuredThread(resume(id))
+            return verifiedThread(resume(id))
         } catch (e: RpcException) {
             if (e.code != -32600 || e.message != "no rollout found for thread id $id") throw e
         }
@@ -65,14 +59,13 @@ class CodexApi(val rpc: RpcClient) {
         // deleted or corrupt. Require live metadata AND the explicit empty-history
         // response; do not infer lifecycle from a title or an old local cache flag.
         val metadata = try {
-            threadSummary(read(id).obj("thread"))
+            verifiedThread(read(id))
         } catch (e: RpcException) {
             if (e.code == -32600 && e.message in setOf("thread not loaded: $id", "no rollout found for thread id $id")) {
                 throw ThreadUnavailable(id, e)
             }
             throw e
         }
-        if (metadata.id != id) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
         try {
             history(id, limit = 1)
         } catch (e: RpcException) {
@@ -84,7 +77,7 @@ class CodexApi(val rpc: RpcClient) {
         }
         // Another client may have sent the first message during these reads.
         // Retry subscription once, never thread/start or turn/start.
-        return configuredThread(resume(id))
+        return verifiedThread(resume(id))
     }
 
     suspend fun create(cwd: String): ThreadSummary {
@@ -213,6 +206,8 @@ class CodexApi(val rpc: RpcClient) {
         } while (cursor != null)
         return result.values.toList()
     }
-    suspend fun rateLimits() = parseRateLimits(rpc.request("account/rateLimits/read"))
     suspend fun account() = rpc.request("account/read", buildJsonObject { put("refreshToken", false) })
+
+    suspend fun accountRateLimits(): AccountRateLimits? =
+        parseAccountRateLimits(rpc.request("account/rateLimits/read"))
 }

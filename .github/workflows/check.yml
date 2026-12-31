@@ -9,7 +9,7 @@ on:
         description: Allow hosted emulator failures without failing the workflow.
         required: false
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,11 +28,27 @@ jobs:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
-      - run: python3 scripts/test_qa_apks.py
-      - run: ./gradlew -PappVariant=qa :codex-client:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
-      - run: python3 scripts/qa_apks.py debug
+      - name: Install Android SDK and SSH test fixture prerequisites
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          sudo apt-get update -qq
+          sudo apt-get install -y openssh-server
+          sudo mkdir -p /run/sshd
+      - name: Install Codex CLI for the isolated SSH fixture
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codetern-codex-fixture" --no-audit --no-fund @openai/codex@0.180.0
+          "$RUNNER_TEMP/codetern-codex-fixture/node_modules/.bin/codex" --version
+          echo "$RUNNER_TEMP/codetern-codex-fixture/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify the disposable package and fixture safeguards
+        run: |
+          python3 scripts/test_fixture_safety.py
+          python3 scripts/test_qa_apks.py
+      - name: Test, lint and build the disposable client
+        run: |
+          ./gradlew -PappVariant=qa :codex-client:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 scripts/qa_apks.py debug
+      - name: Run isolated SSH/SFTP/PTY JVM integration tests
+        run: python3 scripts/ssh_fixture.py --jvm
       - uses: actions/upload-artifact@v4
         with:
           name: codetern-debug
@@ -45,7 +63,7 @@ jobs:
   device:
     # Hosted emulators can fail before or during instrumentation when the
     # launcher/ADB is not ready. Callers may pass allow_device_failures: false to enforce strict gates.
-    continue-on-error: ${{ inputs.allow_device_failures != false }}
+    continue-on-error: ${{ inputs.allow_device_failures == true }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -56,6 +74,8 @@ jobs:
         api: [29, 35]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Free disk space for Android emulator
         run: |
           # These preinstalled toolchains are unused by the Android build.
@@ -99,12 +119,12 @@ jobs:
             app/build/outputs/androidTest-results/
 
   release-device:
-    # The release fixture is useful diagnostics, but its emulator and Pixel
-    # Launcher are outside the product build and can fail independently unless strict mode is requested.
-    continue-on-error: ${{ inputs.allow_device_failures != false }}
+    continue-on-error: ${{ inputs.allow_device_failures == true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Free disk space for Android emulator
         run: |
           # These preinstalled toolchains are unused by the Android build.

@@ -4,7 +4,7 @@ CodeTern 是一款独立维护的非官方 Android 客户端，通过 SSH 管理
 
 ## 安装
 
-CodeTern 0.2.0 需要 Android 10 或更高版本。各安装包在桌面上都显示为 **CodeTern**，安装前请根据应用 ID 选择对应的 APK。
+CodeTern 0.3.0 需要 Android 10 或更高版本。各安装包在桌面上都显示为 **CodeTern**，安装前请根据应用 ID 选择对应的 APK。
 
 - **独立安装**可选用本机生成的 `dev.codetern.local`。它使用调试签名，可与旧版 GHub Preview 共存，两者各自保存连接和草稿。
 - **原位升级旧版 GHub Preview** 需选用兼容包 `dev.remotegpt.preview`。先[备份 SSH 连接](#备份和恢复-ssh-连接)，再打开 APK 安装。只有应用 ID 和签名都与已安装版本相同、且版本代码允许升级时，Android 才能保留原有数据进行覆盖安装。若提示签名冲突，请保留原应用，改用独立安装包并手动迁移连接。
@@ -15,34 +15,37 @@ CodeTern 0.2.0 需要 Android 10 或更高版本。各安装包在桌面上都�
 
 开发机需要 Linux、SSH 服务，以及 Codex CLI 0.164.0 或更新的 0.x 版本。文件操作需要服务器启用 SFTP。
 
-以准备在手机上连接的同一个 Linux 用户完成 Codex 登录或模型提供方配置，然后运行：
+以准备在手机上连接的同一个 Linux 用户完成 Codex 登录或模型提供方配置。可用以下命令检查 CLI 和 App Server 版本。
 
 ```sh
 codex --version
-codex app-server daemon bootstrap
 codex app-server daemon version
 ```
 
-`bootstrap` 配置官方常驻服务，也可以从 CodeTern 的连接引导中执行。模型认证和提供方设置由开发机上的 Codex 管理。
+CodeTern 优先连接实际持有控制 Socket 的 App Server。留空「服务 Socket 路径」时，远端 CLI 会选择默认共享 Socket，通常是 `~/.codex/app-server-control/app-server-control.sock`。ChatGPT 桌面端与 Codex daemon 在同一个远端用户下默认共用 `~/.codex` 会话库。远端的 `daemon version` 可用于诊断，CodeTern 以所连 Socket 的握手确认服务可用性。
 
-要在电脑与手机之间接续会话，让电脑端 CLI 连接同一个 daemon：
+默认 Socket 不可用时，可在 CodeTern 的服务器页面确认「配置并连接」。CodeTern 执行 `codex app-server daemon bootstrap` 后会重新连接。也可以在开发机上手动运行该命令。遇到 Socket 已占用，先检查并连接现有服务。
+
+要在电脑与手机之间接续会话，在开发机上让 Codex CLI 连接同一个 Socket。
 
 ```sh
 codex --remote unix://
+codex --remote unix:///absolute/path/to/app-server.sock
 ```
 
-SSH 用户、Codex 配置目录和 daemon 需要一致；使用 `--no-daemon` 启动的独立会话不属于这个共享服务。
+第一条命令使用默认共享 Socket。第二条命令使用指定的绝对路径。会话共享取决于远端用户、Codex 数据目录和实际连接的 App Server。模型认证和提供方设置由开发机上的 Codex 管理。
 
 ## 添加服务器
 
 1. 打开「设置 → 服务器」，添加服务器名称、地址、端口和用户名。
 2. 选择私钥、密码或键盘交互认证。私钥可设置口令；跳板机按实际连接顺序逐级添加。
-3. 填写 Codex 可执行文件路径和默认工作目录。
+3. 填写 Codex 可执行文件路径和默认工作目录。服务 Socket 路径可以留空。使用自定义 Socket 时，填写远端绝对路径，CodeTern 会通过 `--sock` 传入该地址。连接失败时检查指定 Socket 的地址和服务状态。
 4. 连接时，将显示的 SHA-256 主机指纹与服务器管理员提供的指纹核对。
 
 通过 npm 或用户级工具安装的 Codex 可能不在 SSH 非交互环境的 `PATH` 中。遇到「找不到 Codex」时，在开发机的登录终端中运行 `command -v codex`，确认可执行文件的绝对路径后填入远端配置。
 
-首页左上角切换服务器；添加、编辑和连接管理统一位于设置。
+首页左上角切换服务器；添加、编辑和连接管理统一位于设置。另见[导入 OpenSSH 配置与备份 SSH 连接](ssh-portability.md)。
+
 
 ### 查看远端额度
 
@@ -180,7 +183,15 @@ Codex 分支会话会显示来源标记。能从服务端确认来源项目时�
 
 ### 连接成功后看不到电脑上的会话
 
-检查 SSH 用户、Codex 配置目录和 daemon 是否与电脑端一致。会话列表分页加载，较早的会话可通过继续加载查找。
+检查 SSH 用户、Codex 数据目录和连接的 Socket 是否与电脑端一致。会话列表分页加载，较早的会话可通过继续加载查找。
+
+### 提示会话正在其他客户端使用
+
+其他客户端持有写入权限时，会话顶部显示「只读浏览」。你可以查看、复制和翻阅已保存的消息。正在生成的内容和审批可能尚未保存，进度以持有写入权限的客户端为准。
+
+页面打开时会定期刷新。点刷新图标只会重新读取记录。确认其他客户端已释放会话后，点「重试读写」。成功恢复后，输入框和原来的草稿会重新出现。如果仍被占用，CodeTern 会继续只读浏览。
+
+<img src="images/read-only-session.png" width="280" alt="展开只读会话与重试写入权限">
 
 ### 文件保存提示冲突
 

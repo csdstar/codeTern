@@ -1,19 +1,25 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package dev.remotegpt.app.ui
 
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import dev.remotegpt.app.tr
 import dev.remotegpt.app.R
 
 import androidx.activity.compose.BackHandler
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -21,26 +27,36 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.remotegpt.app.*
 import dev.remotegpt.app.data.StorageUsage
+import dev.remotegpt.client.AccountRateLimits
 import dev.remotegpt.client.HostProfile
-import dev.remotegpt.client.UsageWindow
+import dev.remotegpt.client.RateLimitWindow
 import dev.remotegpt.client.SshEndpoint
+import java.text.DateFormat
+import java.text.NumberFormat
+import java.time.ZoneId
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @Composable fun ManagementPage(title: String, onBack: () -> Unit, bottom: @Composable () -> Unit = {}, snackbar: SnackbarHostState? = null, actions: @Composable RowScope.() -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
     BackHandler(onBack = onBack)
@@ -58,9 +74,9 @@ import java.util.Locale
 
 @Composable fun PreferenceRow(title: String, icon: ImageVector, value: String? = null, description: String? = null, accent: WorkbenchAccent? = null, onClick: (() -> Unit)? = null,
     tint: androidx.compose.ui.graphics.Color? = null, descriptionColor: androidx.compose.ui.graphics.Color? = null,
-    descriptionMonospace: Boolean = false, trailing: (@Composable () -> Unit)? = null) {
+    descriptionMonospace: Boolean = false, rowModifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
     val iconTint = tint ?: accent?.let { accentColor(it) } ?: functionalIconColor(icon)
-    Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = { onClick() }) else Modifier)
+    Row(Modifier.fillMaxWidth().then(rowModifier).then(if (onClick != null) Modifier.clickable(onClick = { onClick() }) else Modifier)
         .heightIn(min = 60.dp).padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .10f)), contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(20.dp), tint = iconTint)
@@ -85,39 +101,50 @@ import java.util.Locale
 @Composable fun SettingsScreen(theme: String, hostCount: Int, backgroundKeepAlive: Boolean, onBack: () -> Unit, onTheme: (String) -> Unit,
     onHosts: () -> Unit, onKeepAlive: (Boolean) -> Unit, onClearCache: ((() -> Unit) -> Unit), onExport: () -> Unit, onLegal: () -> Unit, snackbar: SnackbarHostState? = null) {
     var section by rememberSaveable { mutableStateOf<String?>(null) }
-    when (section) {
-        "appearance" -> AppearanceSettings(theme, onTheme, snackbar) { section = null }
-        "language" -> LanguageSettings(snackbar) { section = null }
-        "data" -> DataSettings(onClearCache, onExport, onLegal, snackbar) { section = null }
-        else -> ManagementPage(tr(R.string.ui_settings), onBack, snackbar = snackbar) { padding ->
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item { SectionLabel(tr(R.string.ui_connection)) }
-                item {
-                    WorkbenchSurface(Modifier.padding(horizontal = 20.dp)) {
-                        PreferenceRow(tr(R.string.ui_servers), WorkbenchIcons.Dns, tr(R.string.ui_servers_189 , hostCount), description = tr(R.string.ui_ssh_connections_keys_and_jump_hosts), onClick = onHosts)
-                        GroupDivider()
-                        PreferenceRow(tr(R.string.ui_keep_connected_in_background), WorkbenchIcons.Lan,
-                            trailing = { Switch(checked = backgroundKeepAlive, onCheckedChange = onKeepAlive) })
+    AnimatedContent(
+        targetState = section,
+        transitionSpec = { sharedAxisX(forward = targetState != null) },
+        label = "settings-section",
+    ) { current ->
+        when (current) {
+            "appearance" -> AppearanceSettings(theme, onTheme, snackbar) { section = null }
+            "language" -> LanguageSettings(snackbar) { section = null }
+            "data" -> DataSettings(onClearCache, onExport, onLegal, snackbar) { section = null }
+            else -> ManagementPage(tr(R.string.ui_settings), onBack, snackbar = snackbar) { padding ->
+                LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item { SectionLabel(tr(R.string.ui_connection)) }
+                    item {
+                        WorkbenchSurface(Modifier.padding(horizontal = 20.dp)) {
+                            PreferenceRow(tr(R.string.ui_servers), WorkbenchIcons.Dns, trq(R.plurals.ui_servers_count, hostCount), description = tr(R.string.ui_ssh_connections_keys_and_jump_hosts), onClick = onHosts)
+                            GroupDivider()
+                            PreferenceRow(
+                                title = tr(R.string.ui_keep_connected_in_background),
+                                icon = WorkbenchIcons.Lan,
+                                description = tr(if (backgroundKeepAlive) R.string.ui_show_an_ongoing_notification_and_keep_ssh else R.string.ui_reconnect_when_needed_to_save_battery),
+                                rowModifier = Modifier.toggleable(value = backgroundKeepAlive, role = Role.Switch, onValueChange = onKeepAlive),
+                                trailing = { Switch(checked = backgroundKeepAlive, onCheckedChange = null) },
+                            )
+                        }
                     }
-                }
-                item { SectionLabel(tr(R.string.ui_application)) }
-                item {
-                    WorkbenchSurface(Modifier.padding(horizontal = 20.dp)) {
-                        PreferenceRow(tr(R.string.ui_appearance), WorkbenchIcons.SunMoon, when(theme) { "light" -> tr(R.string.ui_light); "dark" -> tr(R.string.ui_dark); else -> tr(R.string.ui_system_default) }, onClick = { section = "appearance" })
-                        GroupDivider()
-                        PreferenceRow(tr(R.string.ui_language), WorkbenchIcons.Language, languageLabel(), onClick = { section = "language" })
-                        GroupDivider()
-                        PreferenceRow(tr(R.string.ui_data_and_diagnostics), WorkbenchIcons.Database, description = tr(R.string.ui_cache_diagnostic_logs_and_licenses), onClick = { section = "data" })
+                    item { SectionLabel(tr(R.string.ui_application)) }
+                    item {
+                        WorkbenchSurface(Modifier.padding(horizontal = 20.dp)) {
+                            PreferenceRow(tr(R.string.ui_appearance), WorkbenchIcons.SunMoon, when(theme) { "light" -> tr(R.string.ui_light); "dark" -> tr(R.string.ui_dark); else -> tr(R.string.ui_system_default) }, onClick = { section = "appearance" })
+                            GroupDivider()
+                            PreferenceRow(tr(R.string.ui_language), WorkbenchIcons.Language, languageLabel(), onClick = { section = "language" })
+                            GroupDivider()
+                            PreferenceRow(tr(R.string.ui_data_and_diagnostics), WorkbenchIcons.Database, description = tr(R.string.ui_cache_diagnostic_logs_and_licenses), onClick = { section = "data" })
+                        }
                     }
-                }
-                item {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CodeTernBadge(Modifier.size(46.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("${tr(R.string.app_name)} ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
-                            Text(tr(R.string.ui_codetern_purpose), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    item {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CodeTernBadge(Modifier.size(46.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("${tr(R.string.app_name)} ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
+                                Text(tr(R.string.ui_codetern_purpose), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -214,7 +241,12 @@ private fun languageLabel(): String = when (AppCompatDelegate.getApplicationLoca
     }
     if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text(tr(R.string.ui_clear_local_session_cache)) },
         text = { Text(tr(R.string.ui_drafts_connections_and_remote_sessions_are_kept)) },
-        confirmButton = { TextButton(onClick = { clear = false; onClearCache { usageRefresh++ } }) { Text(tr(R.string.ui_clear_cache)) } },
+        confirmButton = {
+            TextButton(
+                onClick = { clear = false; onClearCache { usageRefresh++ } },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr(R.string.ui_clear_cache)) }
+        },
         dismissButton = { TextButton(onClick = { clear = false }) { Text(tr(R.string.ui_cancel)) } })
 }
 
@@ -264,18 +296,7 @@ private data class StorageSegment(val label: String, val detail: String, val byt
     }
 }
 
-private fun formatStorageBytes(bytes: Long): String {
-    if (bytes < 1024) return "${bytes} B"
-    val value = bytes.toDouble()
-    val units = arrayOf("KB", "MB", "GB", "TB")
-    var index = -1
-    var scaled = value
-    while (scaled >= 1024 && index < units.lastIndex) {
-        scaled /= 1024
-        index++
-    }
-    return String.format(Locale.getDefault(), "%.1f %s", scaled, units[index])
-}
+private fun formatStorageBytes(bytes: Long): String = formatByteSize(bytes)
 
 internal fun SshEndpoint.addressLabel(defaultUser: String = ""): String {
     val user = username.ifBlank { defaultUser.trim() }
@@ -298,8 +319,9 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
 }
 
 @Composable fun HostsScreen(profiles: List<HostProfile>, workspaces: Map<String, HostWorkspace>, onBack: () -> Unit,
-    onOpen: (HostProfile) -> Unit, onAdd: () -> Unit, onExport: () -> Unit, onFullExport: () -> Unit, onImport: () -> Unit,
-    snackbar: SnackbarHostState? = null, onConfig: () -> Unit = {}) {
+    onOpen: (HostProfile) -> Unit, onAdd: () -> Unit, onExport: () -> Unit, onImport: () -> Unit,
+    onFullExport: () -> Unit, onConfig: () -> Unit,
+    snackbar: SnackbarHostState? = null) {
     var showBackupActions by rememberSaveable { mutableStateOf(false) }
     val details = remember(profiles) { duplicateHostDetails(profiles) }
     ManagementPage(tr(R.string.ui_servers), onBack, snackbar = snackbar, actions = {
@@ -367,16 +389,28 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
 
 @Composable fun HostDetailsScreen(profile: HostProfile, workspace: HostWorkspace, onBack: () -> Unit, onEdit: () -> Unit,
     onConnect: () -> Unit, onDisconnect: () -> Unit, snackbar: SnackbarHostState? = null,
-    readUsage: suspend () -> List<UsageWindow> = { emptyList() },
-    onEditSection: (HostEditorSection) -> Unit = { onEdit() }) {
+    onOpenProjects: (() -> Unit)? = null,
+    onEditSection: (HostEditorSection) -> Unit = { onEdit() }, onOpenEnvironment: () -> Unit = {}) {
     val connected = workspace.connection == ConnectionStatus.ONLINE
     var showEnvironment by rememberSaveable(profile.id) { mutableStateOf(false) }
-    LaunchedEffect(connected) { if (!connected) showEnvironment = false }
+    var confirmDisconnect by rememberSaveable(profile.id) { mutableStateOf(false) }
+    val requestDisconnect = {
+        if (connected && workspace.terminals.isNotEmpty()) confirmDisconnect = true else onDisconnect()
+    }
+    LaunchedEffect(connected) { if (!connected) { showEnvironment = false; confirmDisconnect = false } }
+    LaunchedEffect(profile.id, connected, showEnvironment) {
+        if (connected && showEnvironment) onOpenEnvironment()
+    }
     ManagementPage(profile.name, onBack, snackbar = snackbar, actions = {
-        HostConnectionButton(workspace, onConnect, onDisconnect)
+        HostConnectionButton(workspace, onConnect, requestDisconnect)
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (onOpenProjects != null) item {
+                FilledTonalButton(onClick = onOpenProjects, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(tr(R.string.ui_open_projects))
+                }
+            }
             workspace.error?.let { error -> item {
                 Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             } }
@@ -386,7 +420,7 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
                         .filter(String::isNotBlank).joinToString(" · "), onClick = onEdit)
                 ServerSettingRow(tr(R.string.ui_authentication), WorkbenchIcons.Key, authenticationSummary(profile.endpoint, null)) { onEditSection(HostEditorSection.AUTH) }
                 ServerSettingRow(tr(R.string.ui_jump_hosts), WorkbenchIcons.Route,
-                    if (profile.jumps.isEmpty()) null else tr(R.string.ui_hops, profile.jumps.size)) { onEditSection(HostEditorSection.JUMPS) }
+                    if (profile.jumps.isEmpty()) null else trq(R.plurals.ui_hops_count, profile.jumps.size)) { onEditSection(HostEditorSection.JUMPS) }
                 ServerSettingRow(tr(R.string.ui_remote_codex), WorkbenchIcons.Terminal,
                     if (profile.codexPath == "codex" && profile.defaultCwd.isBlank() && profile.socketPath.isBlank()) null else tr(R.string.ui_custom_configuration)) { onEditSection(HostEditorSection.REMOTE) }
             }
@@ -395,16 +429,145 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
             }
         }
     }
+    if (confirmDisconnect) AlertDialog(
+        onDismissRequest = { confirmDisconnect = false },
+        title = { Text(tr(R.string.ui_disconnect_confirm_title)) },
+        text = { Text(tr(R.string.ui_disconnect_confirm_body)) },
+        confirmButton = {
+            TextButton(
+                onClick = { confirmDisconnect = false; onDisconnect() },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr(R.string.ui_disconnect)) }
+        },
+        dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text(tr(R.string.ui_cancel)) } },
+    )
     if (showEnvironment && connected) AlertDialog(onDismissRequest = { showEnvironment = false },
         title = { Text(tr(R.string.ui_remote_environment)) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(workspace.account.ifBlank { tr(R.string.ui_available_after_connecting) })
-                Text(tr(R.string.ui_app_server) + " · " + workspace.serverVersion.ifBlank { tr(R.string.ui_not_loaded) },
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                key(profile.id) { ServerUsage(readUsage) }
+                RemoteAccountDetails(workspace)
+                AccountRateLimitCards(workspace.accountRateLimits, workspace.loadingAccountRateLimits)
+            }
+        }, dismissButton = {
+            IconButton(enabled = !workspace.loadingAccountRateLimits, onClick = onOpenEnvironment) {
+                Icon(WorkbenchIcons.Refresh, tr(R.string.usage_refresh))
             }
         }, confirmButton = { TextButton(onClick = { showEnvironment = false }) { Text(tr(R.string.ui_close)) } })
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun RemoteAccountDetails(workspace: HostWorkspace) {
+    val colors = MaterialTheme.colorScheme
+    val planType = workspace.accountPlanType ?: workspace.accountRateLimits?.planType
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(workspace.account.ifBlank { tr(R.string.ui_available_after_connecting) },
+                Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            if (planType == "pro" || planType == "prolite" || planType == "promax") {
+                Surface(Modifier.align(Alignment.CenterVertically), shape = CircleShape,
+                    color = colors.primaryContainer, contentColor = colors.onPrimaryContainer) {
+                    Text(tr(R.string.ui_codex_pro_plan), Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        Text(tr(R.string.ui_app_server) + " · " + workspace.serverVersion.ifBlank { tr(R.string.ui_not_loaded) },
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable internal fun AccountRateLimitCards(limits: AccountRateLimits?, loading: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(tr(R.string.ui_codex_usage_limits), Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+        if (loading || limits == null || (limits.primary == null && limits.secondary == null)) {
+            RateLimitSurface {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(tr(if (loading) R.string.ui_loading_usage_limits else R.string.ui_usage_limits_unavailable),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        } else {
+            RateLimitWindowCard(limits.primary, tr(R.string.ui_primary_usage_window))
+            RateLimitWindowCard(limits.secondary, tr(R.string.ui_secondary_usage_window))
+        }
+    }
+    if (!loading && limits != null && limits.additionalBuckets.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr(R.string.ui_independent_model_limits), Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            limits.additionalBuckets.forEach { bucket ->
+                RateLimitSurface {
+                    Text(bucket.name ?: bucket.id, style = MaterialTheme.typography.titleSmall)
+                    bucket.primary?.let { RateLimitWindowDetails(it, tr(R.string.ui_primary_usage_window)) }
+                    bucket.secondary?.let {
+                        if (bucket.primary != null) HorizontalDivider(color = colors.outlineVariant)
+                        RateLimitWindowDetails(it, tr(R.string.ui_secondary_usage_window))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun RateLimitSurface(content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@Composable private fun RateLimitWindowCard(window: RateLimitWindow?, defaultTitle: String) {
+    RateLimitSurface {
+        if (window == null) {
+            Text(defaultTitle, style = MaterialTheme.typography.titleSmall)
+            Text(tr(R.string.ui_usage_limits_unavailable),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        } else RateLimitWindowDetails(window, defaultTitle)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun RateLimitWindowDetails(window: RateLimitWindow, defaultTitle: String) {
+    val colors = MaterialTheme.colorScheme
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val percent = NumberFormat.getPercentInstance(locale)
+    val duration = window.durationMinutes?.let { minutes ->
+        val measure = when {
+            minutes % 1_440 == 0L -> Measure(minutes / 1_440, MeasureUnit.DAY)
+            minutes % 60 == 0L -> Measure(minutes / 60, MeasureUnit.HOUR)
+            else -> Measure(minutes, MeasureUnit.MINUTE)
+        }
+        MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE).format(measure)
+    }
+    val reset = window.resetsAt?.let { localResetTime(it, locale, ZoneId.systemDefault()) }
+    val progress = (window.usedPercent / 100f).coerceIn(0f, 1f)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(duration ?: defaultTitle, Modifier.align(Alignment.CenterVertically).padding(end = 12.dp),
+            style = MaterialTheme.typography.titleSmall)
+        Text(tr(R.string.ui_usage_window_used, percent.format(window.usedPercent / 100.0)),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.primary)
+    }
+    Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+        .background(colors.outline.copy(alpha = .25f)).progressSemantics(progress)) {
+        if (progress > 0f) Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(colors.primary))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(tr(R.string.ui_usage_window_remaining, percent.format((100 - window.usedPercent).coerceAtLeast(0) / 100.0)),
+            style = MaterialTheme.typography.labelMedium)
+        Text(reset?.let { tr(R.string.ui_usage_window_reset, it) } ?: tr(R.string.ui_usage_window_reset_unavailable),
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+internal fun localResetTime(seconds: Long, locale: Locale, zone: ZoneId): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).apply {
+        timeZone = TimeZone.getTimeZone(zone)
+    }.format(Date(seconds * 1_000))
 
 /** One stable control owns both connection state and its next action. */
 @Composable private fun HostConnectionButton(workspace: HostWorkspace, onConnect: () -> Unit, onDisconnect: () -> Unit) {

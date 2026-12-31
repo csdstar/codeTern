@@ -43,9 +43,8 @@ internal sealed interface ConversationRow {
         override val turnId: String,
         val items: List<TimelineItem>,
         val active: Boolean,
-        val fileCount: Int,
-        val imageCount: Int,
     ) : ConversationRow {
+        val imageCount = items.count { it.kind == "imageView" }
         override val key = "execution:$turnId"
         override val contentType = "execution"
     }
@@ -118,14 +117,10 @@ private fun buildConversationRowsFromPreparsed(
             it.kind != "userMessage" && it.kind != "agentMessage" && it.kind != "plan" &&
                 it.kind != "fileChange" && it.kind != "imageGeneration" && it.questions.isEmpty()
         }
-        val stepKeys = steps.mapTo(HashSet()) { it.identityKey }
-        val firstStepIndex = items.indexOfFirst { it.identityKey in stepKeys }
-        val assistantIndexed = items.mapIndexedNotNull { itemIndex, item ->
-            if (item.kind in setOf("agentMessage", "plan") && item.questions.isEmpty()) itemIndex to item else null
-        }
-        val lastAssistantItem = assistantIndexed.lastOrNull()?.second
+        val active = activeTurn == turnId
+        val answer = items.lastOrNull { (it.kind == "agentMessage" || it.kind == "plan") && it.questions.isEmpty() }
         fun emitAssistant(item: TimelineItem) {
-            val showSync = item === lastAssistantItem && steps.isEmpty() && activeTurn != turnId
+            val showSync = item === answer && steps.isEmpty() && !active
             val blocks = markdownBlocks[item.identityKey]
             if (blocks.isNullOrEmpty()) add(ConversationRow.AssistantFallback(item, showSync))
             else blocks.forEachIndexed { index, (source, preparsed) ->
@@ -133,25 +128,22 @@ private fun buildConversationRowsFromPreparsed(
                     isLastBlock = index == blocks.lastIndex, preparsed = preparsed))
             }
         }
-        if (firstStepIndex >= 0) {
-            assistantIndexed.filter { (idx, _) -> idx < firstStepIndex }.forEach { (_, item) -> emitAssistant(item) }
-            add(ConversationRow.Execution(turnId, steps, activeTurn == turnId,
-                items.count { it.kind == "fileChange" }, items.count { it.kind == "imageView" }))
-            assistantIndexed.filter { (idx, _) -> idx > firstStepIndex }.forEach { (_, item) -> emitAssistant(item) }
-        } else {
-            assistantIndexed.forEach { (_, item) -> emitAssistant(item) }
-            if (activeTurn == turnId) {
-                add(ConversationRow.Execution(turnId, steps, true,
-                    items.count { it.kind == "fileChange" }, items.count { it.kind == "imageView" }))
+        // Anchor the disclosure at the first call. Appending tools must not move it
+        // across already visible progress messages or discard its saved state.
+        val firstStep = steps.firstOrNull()
+        items.forEach { item ->
+            when {
+                item === firstStep -> add(ConversationRow.Execution(turnId, steps, active))
+                (item.kind == "agentMessage" || item.kind == "plan") && item.questions.isEmpty() -> emitAssistant(item)
             }
         }
+        if (active && steps.isEmpty()) add(ConversationRow.Execution(turnId, steps, active))
         items.filter { it.kind == "imageGeneration" }.forEach { add(ConversationRow.Image(it)) }
         val files = items.filter { it.kind == "fileChange" }
         if (files.isNotEmpty()) add(ConversationRow.Files(turnId, files))
 
         // Reply actions belong to the final complete assistant message or proposed plan.
-        val answer = items.lastOrNull { it.kind in setOf("agentMessage", "plan") && it.questions.isEmpty() }
-        if (answer?.complete == true && activeTurn != turnId) {
+        if (answer?.complete == true && !active) {
             add(ConversationRow.Reply(turnId, answer, completed = turnStatus == "completed" && completedTurn == turnId))
         }
     }

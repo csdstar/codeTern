@@ -1,7 +1,50 @@
 package dev.remotegpt.app.data
 
-import dev.remotegpt.client.*
+import dev.remotegpt.app.HostProfilePolicy
+import dev.remotegpt.client.AuthKind
+import dev.remotegpt.client.Credential
+import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.SshEndpoint
+import java.io.InputStream
 import java.util.Locale
+
+/** Keep one wipeable buffer, plus one byte to detect oversize files even on Android 10. */
+internal fun readPrivateKey(input: InputStream): String {
+    val bytes = ByteArray(65_537)
+    try {
+        var size = 0
+        while (size < bytes.size) {
+            val count = input.read(bytes, size, bytes.size - size)
+            if (count < 0) break
+            require(count > 0)
+            size += count
+        }
+        require(size in 1 until bytes.size)
+        val key = bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true).removePrefix("\uFEFF").trim()
+        val header = key.substringBefore('\n').trimEnd()
+        require('\u0000' !in key && header.startsWith("-----BEGIN ") && header.endsWith("PRIVATE KEY-----") &&
+            key.endsWith(header.replaceFirst("BEGIN", "END")))
+        return key.replace("\r\n", "\n") + "\n"
+    } finally { bytes.fill(0) }
+}
+
+// A wildcard can reuse one pattern for hundreds of aliases and every jump.
+// Stop expansion before allocating repeated copies of long host or user names.
+private fun String.expand(vararg tokens: Pair<Char, String>): String? {
+    if ('%' !in this) return takeIf { it.length <= 1024 }
+    val result = StringBuilder()
+    var i = 0
+    while (i < length) {
+        val ch = this[i++]
+        if (ch != '%') result.append(ch)
+        else {
+            val code = getOrNull(i++) ?: return null
+            result.append(tokens.firstOrNull { it.first == code }?.second ?: return null)
+        }
+        if (result.length > 1024) return null
+    }
+    return result.toString()
+}
 
 private const val IDENTITY_DIRECTORY = "~/.ssh/"
 
@@ -43,23 +86,40 @@ internal class OpenSshConfig private constructor(
                 }
                 val user = endpoint.effectiveUser(defaultUser)
                 // Substitution cannot create a directory, a token or an environment reference.
-                if (user.isBlank() || user.any { it.isISOControl() || it in "/\\%$" }) continue
-                val path = pattern.replace("%r", user)
+                if (user.length > 255 || user.isBlank() || user.any { it.isISOControl() || it in "/\\%$" }) continue
+                val path = pattern.expand('r' to user) ?: continue
                 if (!introducesIdentityDirectory(pattern, path)) put(endpoint.credentialId, path)
             }
         }
+    }
+
+    // Each selected endpoint stores its own encrypted copy, even when paths are shared.
+    fun fitsCredentialBudget(selected: Set<String>, mapped: Map<String, Credential>, defaultUser: String): Boolean {
+        if (mapped.isEmpty()) return true
+        var remaining = MAX_KEY_CHARS
+        for (entry in entries) {
+            if (entry.profile.name !in selected) continue
+            for (path in entry.keysFor(defaultUser).values) {
+                val value = mapped[path] ?: continue
+                remaining -= value.privateKey.length + value.passphrase.length
+                if (remaining < 0) return false
+            }
+        }
+        return true
     }
 
     fun plan(
         selected: Set<String>, mapped: Map<String, Credential>, existing: List<HostProfile>, defaultUser: String,
     ): RestorePlan {
         fun HostProfile.route() = name to (jumps + endpoint).map { it.copy(credentialId = "") }
+        require(selected.isNotEmpty() && entries.map { it.profile.name }.containsAll(selected))
+        require(fitsCredentialBudget(selected, mapped, defaultUser))
         val known = existing.mapTo(mutableSetOf()) { it.route() }
         val hosts = mutableListOf<HostProfile>()
         val credentials = mutableMapOf<String, Credential>()
         fun resolve(endpoint: SshEndpoint): SshEndpoint {
             val user = endpoint.effectiveUser(defaultUser)
-            require(user.isNotBlank() && user.none(Char::isISOControl))
+            require(user.isNotBlank() && user.length <= 255 && user.none { it.isWhitespace() || it.isISOControl() })
             return endpoint.copy(username = user)
         }
         for (entry in entries) {
@@ -69,7 +129,9 @@ internal class OpenSshConfig private constructor(
             if (!known.add(profile.route())) continue
             hosts += profile
             for ((id, path) in entry.keysFor(defaultUser)) {
-                mapped[path]?.takeIf { it.privateKey.isNotBlank() }?.let { credentials[id] = it }
+                mapped[path]?.takeIf { it.privateKey.isNotBlank() }?.let {
+                    credentials[id] = HostProfilePolicy.scrubCredential(AuthKind.PRIVATE_KEY, it)
+                }
             }
         }
         return RestorePlan(hosts, credentials, emptySet(), emptySet(), selected.size - hosts.size)
@@ -77,6 +139,7 @@ internal class OpenSshConfig private constructor(
 
     companion object {
         const val MAX_BYTES = 512 * 1024
+        const val MAX_KEY_CHARS = 8 * 1024 * 1024
         fun parse(source: String): OpenSshConfig = Parser().parse(source)
     }
 
@@ -118,9 +181,11 @@ internal class OpenSshConfig private constructor(
         private val supported = setOf("hostname", "user", "port", "identityfile", "proxyjump", "proxycommand",
             "preferredauthentications", "pubkeyauthentication", "passwordauthentication", "kbdinteractiveauthentication")
         private val cache = mutableMapOf<String, Map<String, String>>()
+        private val jumpAddress = Regex("""(?:\[([^\]]+)]|([^:\[\]]+))(?::(\d+))?""")
 
         fun parse(source: String): OpenSshConfig {
             require(source.length <= MAX_BYTES && '\u0000' !in source && !source.contains("PRIVATE KEY-----"))
+            require(source.encodeToByteArray().size <= MAX_BYTES)
             var section: Section? = sections.first()
             for (raw in source.removePrefix("\uFEFF").lineSequence()) {
                 val line = raw.trim()
@@ -186,26 +251,29 @@ internal class OpenSshConfig private constructor(
         private fun resolve(
             alias: String, userOverride: String?, portOverride: String?, visited: MutableSet<String>,
             endpoints: MutableList<SshEndpoint>, keys: MutableMap<String, String>,
+            useConfiguredProxy: Boolean = true,
         ) {
             require(alias.length in 1..255 && visited.add(alias.lowercase(Locale.ROOT)) && visited.size <= 33)
             val opts = options(alias)
-            val host = (opts["hostname"] ?: alias).replace("%h", alias).removeSurrounding("[", "]")
+            val host = requireNotNull((opts["hostname"] ?: alias).expand('h' to alias)).removeSurrounding("[", "]")
             val user = userOverride ?: opts["user"].orEmpty()
             val port = (portOverride ?: opts["port"] ?: "22").toIntOrNull()
-            require(port != null && port in 1..65535 && host.isNotBlank())
+            require(port != null && port in 1..65535 && host.isNotBlank() && host.length <= 255 && user.length <= 255)
             require((alias + user + host).none { it.isWhitespace() || it.isISOControl() || it in "%/$" })
-            val route = opts["proxyjump"]
+            // For -J a,b the implicit connection to b already has -J a.
+            // Only the first hop may inherit its own ProxyJump from config.
+            val route = if (useConfiguredProxy) opts["proxyjump"] else null
             if (route != null && !route.equals("none", true)) {
                 require(route.isNotEmpty())
-                for (jump in route.split(',')) {
+                for ((index, jump) in route.split(',').withIndex()) {
                     val value = jump.removePrefix("ssh://")
                     val login = if ('@' in value) value.substringBefore('@').also { require(it.isNotEmpty() && ':' !in it) } else null
                     val address = value.substringAfter('@')
                     require('@' !in address)
-                    val match = Regex("""(?:\[([^\]]+)]|([^:\[\]]+))(?::(\d+))?""").matchEntire(address)
+                    val match = jumpAddress.matchEntire(address)
                     requireNotNull(match)
                     resolve(match.groupValues[1].ifEmpty { match.groupValues[2] }, login, match.groups[3]?.value,
-                        visited, endpoints, keys)
+                        visited, endpoints, keys, useConfiguredProxy = index == 0)
                 }
             }
             val identity = opts["identityfile"]?.also {
@@ -224,8 +292,8 @@ internal class OpenSshConfig private constructor(
             } ?: throw IllegalArgumentException()
             val endpoint = SshEndpoint(host, port, user, auth = auth)
             if (auth == AuthKind.PRIVATE_KEY && identity != null) {
-                val hint = identity.replace("%h", host).replace("%n", alias).replace("%p", port.toString())
-                if ('%' in hint.replace("%r", "") || '$' in hint || introducesIdentityDirectory(identity, hint)) {
+                val hint = identity.expand('h' to host, 'n' to alias, 'p' to port.toString(), 'r' to "%r")
+                if (hint == null || '$' in hint || introducesIdentityDirectory(identity, hint)) {
                     partial = true
                 } else keys[endpoint.credentialId] = hint
             }

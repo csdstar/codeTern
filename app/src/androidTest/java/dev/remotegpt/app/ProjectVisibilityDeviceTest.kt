@@ -59,7 +59,12 @@ class ProjectVisibilityDeviceTest {
             withTimeout(5_000) { while (path in app.settings.hiddenProjects(profile.id)) delay(30) }
             assertTrue(recovered.state.value.workspace.projects.any { it.path == path })
         } finally {
-            withContext(Dispatchers.Main) { store.clear(); vm.deleteProfile(profile) }.join()
+            withContext(Dispatchers.Main) {
+                val undo = vm.state.value.projectHideUndo
+                if (undo != null && undo.host == profile.id) vm.dismissProjectHideUndo(undo.token)
+                store.clear()
+                vm.deleteProfile(profile)
+            }.join()
         }
     }
 }

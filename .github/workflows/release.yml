@@ -12,9 +12,7 @@ jobs:
   verify:
     uses: ./.github/workflows/check.yml
     with:
-      # Hosted emulator diagnostics need human review before the draft is published.
-      allow_device_failures: true
-
+      allow_device_failures: false
   release:
     needs: verify
     runs-on: ubuntu-latest

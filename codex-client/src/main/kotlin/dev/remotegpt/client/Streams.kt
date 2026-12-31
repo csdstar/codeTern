@@ -10,7 +10,9 @@ fun readLimited(input: InputStream, limit: Int): ByteArray {
     while (true) {
         val count = input.read(bytes, 0, minOf(bytes.size, limit - output.size() + 1))
         if (count < 0) return output.toByteArray()
-        require(output.size() + count <= limit) { "文件或输出超过大小限制" }
+        if (output.size() + count > limit) {
+            throw ClientArgumentException(ClientErrorCode.OUTPUT_LIMIT_EXCEEDED, "File or output exceeds size limit")
+        }
         output.write(bytes, 0, count)
     }
 }

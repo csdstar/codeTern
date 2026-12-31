@@ -84,6 +84,37 @@ class TimelineSyncTest {
         assertEquals("first\nsecond", samePart.items.single().text)
     }
 
+    @Test fun activeReasoningRefreshRetainsTheIndexOfTheChosenSummary() {
+        fun history(vararg parts: String, status: String = "inProgress") =
+            Timeline.history("thread", buildJsonObject {
+                putJsonArray("data") {
+                    addJsonObject {
+                        put("id", "turn"); put("status", status)
+                        putJsonArray("items") {
+                            addJsonObject {
+                                put("id", "answer"); put("type", "reasoning")
+                                putJsonArray("summary") { parts.forEach { add(it) } }
+                            }
+                        }
+                    }
+                }
+            })
+        fun append(state: Conversation, index: Int, text: String) =
+            Timeline.notification(state, "item/reasoning/summaryTextDelta", buildJsonObject {
+                put("threadId", "thread"); put("turnId", "turn"); put("itemId", "answer")
+                put("summaryIndex", index); put("delta", text)
+            })
+        val first = history("first")
+        val live = append(first, 1, "sec")
+        assertEquals("first\nsec", live.items.single().text)
+        val ahead = Timeline.refresh(first, live, history("first", "second", "thi"))
+        assertEquals("first\nsecond\nthird", append(ahead, 2, "rd").items.single().text)
+        val behind = Timeline.refresh(first, live, history("first"))
+        assertEquals("first\nsecond", append(behind, 1, "ond").items.single().text)
+        val done = Timeline.refresh(live, live, history("finished", status = "completed"))
+        assertTrue(done.streamingSummaryIndices.isEmpty())
+    }
+
     @Test fun `active history omitting unfinished message preserves stream before and during read`() {
         val prompt = TimelineItem("user", "turn", "userMessage", "Stream output.", true)
         val before = Conversation("thread", listOf(prompt, TimelineItem("answer", "turn", "agentMessage", "hello ")),

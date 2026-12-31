@@ -52,26 +52,26 @@ class PreviewFeaturesDeviceTest {
                 TurnContent(List(count) { TimelineItem("i$it", "t", "imageView", "", true, listOf("/shot$it.png")) }, false, {})
             }
         } }
-        val title = app.getString(R.string.chat_execution_details)
+        val title = app.resources.getQuantityString(R.plurals.chat_viewed_images, 23, 23)
         compose.onNodeWithText(title).performClick()
         compose.onNodeWithText(app.getString(R.string.chat_next)).performClick()
         compose.onNodeWithText("shot22.png").assertExists()
         compose.onNodeWithText(title).performClick()
         compose.runOnIdle { count++ }
-        compose.onNodeWithText(app.getString(R.string.chat_viewed_images, 24)).assertIsDisplayed()
+        compose.onNodeWithText(app.resources.getQuantityString(R.plurals.chat_viewed_images, 24, 24)).assertIsDisplayed()
         compose.onNodeWithText("shot22.png").assertDoesNotExist()
     }
 
     @Test fun conflictShowsCachedHistoryWithRetryAndNoComposer() {
         val id = "fixture"
         val message = TimelineItem("u", "t", "userMessage", "Visible history", true)
-        val problem = ThreadProblem(app.getString(R.string.session_read_only), readOnly = true, diagnostic = "writer diagnostic")
+        val problem = ThreadProblem(app.getString(R.string.observer_detail), writerConflict = true, diagnostic = "writer diagnostic")
         val ws = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = id,
             threadProblems = mapOf(id to problem), conversations = mapOf(id to Conversation(id, listOf(message))))
         val state = WorkbenchState(activeHost = "mock", workspaces = mapOf("mock" to ws))
         compose.setContent { WorkbenchTheme { ChatScreen(state, app.workbench(), {}, {}, {}) } }
         compose.onNodeWithText("Visible history").assertIsDisplayed()
-        compose.onNodeWithText(app.getString(R.string.session_retry_write)).assertIsEnabled()
+        compose.onNodeWithText(app.getString(R.string.observer_retry_write)).assertIsEnabled()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onNodeWithContentDescription(app.getString(R.string.session_error_details)).performClick()
         compose.onNodeWithText("writer diagnostic").assertIsDisplayed()

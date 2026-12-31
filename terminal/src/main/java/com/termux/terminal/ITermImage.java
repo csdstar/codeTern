@@ -295,6 +295,11 @@ public class ITermImage {
                 if (colonIndex >= 0 && colonIndex + 1 < oscArgs.length()) {
                     setState(ImageState.IMAGE_READING);
                     int imageStartIndex = colonIndex + 1;
+                    int payloadLength = oscArgs.length() - imageStartIndex;
+                    if (payloadLength > TerminalBitmap.MAX_BITMAP_SIZE) {
+                        setStateFailed("Singlepart image payload exceeds limit: " + payloadLength);
+                        return false;
+                    }
 
                     try {
                         // Appending can cause an increase in capacity and cause an OOM.
@@ -322,6 +327,11 @@ public class ITermImage {
             setState(ImageState.IMAGE_READING);
 
             if (index < oscArgs.length()) {
+                int chunkLength = oscArgs.length() - index;
+                if ((long) mEncodedImage.length() + (long) chunkLength > TerminalBitmap.MAX_BITMAP_SIZE) {
+                    setStateFailed("Multipart image payload exceeds limit");
+                    return false;
+                }
                 try {
                     // Appending can cause an increase in capacity and cause an OOM.
                     mEncodedImage.append(oscArgs.substring(index));

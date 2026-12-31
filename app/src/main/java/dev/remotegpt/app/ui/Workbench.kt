@@ -17,6 +17,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.animation.AnimatedContent
@@ -28,8 +30,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -113,6 +119,14 @@ import java.util.UUID
             else vm.dismissArchiveUndo(undo.token)
         }
     }
+    LaunchedEffect(state.projectHideUndo?.token) {
+        state.projectHideUndo?.let { undo ->
+            val result = snackbars.showSnackbar(tr(R.string.ui_project_hidden), actionLabel = tr(R.string.ui_undo),
+                withDismissAction = true, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) vm.undoHideProject(undo.token)
+            else vm.dismissProjectHideUndo(undo.token)
+        }
+    }
     val showConversation = state.tab == WorkspaceTab.SESSIONS && state.workspace.selectedThread != null
     val showHome = !showConversation && state.tab == WorkspaceTab.SESSIONS
     val crashScreen = when {
@@ -155,9 +169,9 @@ import java.util.UUID
     if (shown.startsWith("editor:")) {
         if (editProfile != null) HostEditor(hostEditor, vm, snackbar = snackbars,
             backLabel = tr(if (settingsHostId == editProfile.id) R.string.ui_back_to_server_settings else R.string.ui_back_to_servers),
-            overviewOnly = hostEditorMode == "overview", onClose = hostEditor::close)
+            overviewOnly = hostEditorMode == "overview", creating = hostEditorMode == "full", onClose = hostEditor::close)
     }
-    else if (shown == "settings") SettingsScreen(state.theme, state.profiles.size, (context.applicationContext as RemoteApplication).keepAliveRequested, onBack = { showSettings = false },
+    else if (shown == "settings") SettingsScreen(state.theme, state.profiles.size, state.keepAliveRequested, onBack = { showSettings = false },
         onTheme = vm::theme, onHosts = { showSettings = false; showHosts = true },
         onKeepAlive = { enabled -> runCatching {
             if (!enabled) RemoteConnectionService.stop(context)
@@ -176,8 +190,15 @@ import java.util.UUID
         onBack = { settingsHostId = null; showHosts = true }, onEdit = { hostEditorMode = "overview"; hostEditor.open(settingsHost) },
         onConnect = { if (settingsWorkspace.needsBootstrap) bootstrapHost = settingsHost.id else vm.connect(settingsHost.id) },
         onDisconnect = { vm.disconnect(settingsHost.id) }, snackbar = snackbars,
-        readUsage = { vm.usageWindows(settingsHost.id) },
-        onEditSection = { section -> hostEditorMode = "section"; hostEditor.open(settingsHost, section) }) }
+        onOpenProjects = {
+            vm.selectHost(settingsHost.id)
+            vm.backToProjects()
+            settingsHostId = null
+            showHosts = false
+            showSettings = false
+        },
+        onEditSection = { section -> hostEditorMode = "section"; hostEditor.open(settingsHost, section) },
+        onOpenEnvironment = { vm.refreshAccountRateLimits(settingsHost.id) }) }
     else GlassWorkbenchScaffold(
         glassEnabled = (showHome || showConversation) && state.workspace.connection == ConnectionStatus.ONLINE,
         snackbarHost = {
@@ -219,7 +240,7 @@ import java.util.UUID
                 Box(Modifier.weight(1f)) {
                     EmptyPanel(tr(R.string.ui_connect_your_development_machine),
                         tr(R.string.ui_continue_codex_sessions_and_browse_files_and),
-                        tr(R.string.ui_open_settings), { showSettings = true }) {
+                        tr(R.string.ui_add_server), { hostEditorMode = "full"; hostEditor.open(HostProfile()) }) {
                         CodeTernBadge(Modifier.size(80.dp))
                     }
                 }
@@ -301,9 +322,9 @@ import java.util.UUID
     )
     menuProject?.let { path ->
         val project = state.workspace.projects.firstOrNull { it.path == path }
-        WorkbenchBottomSheet(onDismissRequest = { menuProject = null }) {
-            Column(Modifier.padding(16.dp)) {
-                Text(project?.name ?: tr(R.string.ui_projects), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
+        WorkbenchBottomSheet(onDismissRequest = { menuProject = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Text(project?.name ?: projectName(path), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
                 Text(path, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SheetAction(if (state.workspace.creatingThreadCwd == path) tr(R.string.ui_creating) else tr(R.string.ui_create_session), WorkbenchIcons.NewSession, enabled = state.workspace.creatingThreadCwd == null && path.startsWith('/')) { menuProject = null; vm.createThread(path) }
                 SheetAction(tr(R.string.ui_files), WorkbenchIcons.FolderOpen, enabled = path.startsWith('/')) { menuProject = null; vm.openProject(path); vm.selectTab(WorkspaceTab.FILES) }
@@ -313,12 +334,13 @@ import java.util.UUID
             }
         }
     }
-    renameProject?.let { path -> TextPrompt(tr(R.string.ui_rename_project), tr(R.string.ui_project_name), state.workspace.projects.firstOrNull { it.path == path }?.name.orEmpty(),
+    renameProject?.let { path -> TextPrompt(tr(R.string.ui_rename_project), tr(R.string.ui_project_name), state.workspace.projects.firstOrNull { it.path == path }?.name ?: projectName(path),
         onDismiss = { renameProject = null }, onConfirm = { vm.saveProject(it, path); renameProject = null }) }
 
-    if (showProjectEditor) ProjectEditor(state.profile?.defaultCwd.orEmpty(), onDismiss = { showProjectEditor = false },
+    if (showProjectEditor) ProjectEditor(state.profile?.defaultCwd.orEmpty(),
+        onDismiss = { showProjectEditor = false; vm.clearProjectCreationError() },
         busy = state.workspace.creatingProjectPath != null, error = state.workspace.projectCreationError,
-        onSave = { name, path -> vm.createProject(name, path) { saved -> if (saved) showProjectEditor = false } })
+        onSave = { name, path -> vm.createProject(name, path) { saved -> if (saved) { showProjectEditor = false; vm.clearProjectCreationError() } } })
     if (showWorkspace) WorkbenchBottomSheet(onDismissRequest = { showWorkspace = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         ProjectWorkspaceMenu(state.project, state.tab, state.workspace.selectedThread != null,
             onSelect = { if (it == WorkspaceTab.SESSIONS && state.workspace.selectedThread == null) vm.backToProjects() else vm.selectTab(it); showWorkspace = false },
@@ -332,24 +354,88 @@ import java.util.UUID
     state.previewImage?.let { path -> Dialog(onDismissRequest = vm::dismissImage, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         RemoteImageViewer(path, vm::dismissImage)
     } }
-    state.clipboardRequest?.let { req -> AlertDialog(onDismissRequest = vm::dismissClipboard,
-        title = { Text(if (req.pasteInto != null) tr(R.string.ui_paste_into_the_remote_terminal) else tr(R.string.ui_copy_terminal_content)) },
-        text = { Text(req.text?.take(300) ?: tr(R.string.ui_clipboard_content_will_be_sent_to_the)) },
-        confirmButton = { TextButton(onClick = {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            if (req.pasteInto != null) clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { req.pasteInto.getEmulator()?.paste(it) }
-            else clipboard.setPrimaryClip(ClipData.newPlainText(tr(R.string.ui_terminal_290), req.text))
-            vm.dismissClipboard()
-        }) { Text(tr(R.string.ui_confirm)) } }, dismissButton = { TextButton(onClick = vm::dismissClipboard) { Text(tr(R.string.ui_cancel)) } }) }
+    state.clipboardRequest?.let { req ->
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val pastePreview = remember(req) {
+            if (req.pasteInto != null) {
+                val clip = clipboard.primaryClip
+                if (clip != null && clip.itemCount > 0) clip.getItemAt(0)?.coerceToText(context)?.toString() else null
+            } else null
+        }
+        val previewText = if (req.pasteInto != null) pastePreview else req.text
+        val hasNewline = req.pasteInto != null && (previewText?.contains('\n') == true || previewText?.contains('\r') == true)
+        AlertDialog(
+            onDismissRequest = vm::dismissClipboard,
+            title = { Text(if (req.pasteInto != null) tr(R.string.ui_paste_into_the_remote_terminal) else tr(R.string.ui_copy_terminal_content)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (req.fromRemote && req.text != null) {
+                        Text(tr(R.string.ui_clipboard_remote_origin, req.text.length),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (previewText.isNullOrEmpty()) {
+                        Text(if (req.pasteInto != null) tr(R.string.ui_clipboard_empty) else tr(R.string.ui_clipboard_content_will_be_sent_to_the))
+                    } else {
+                        Text(previewText.take(300), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        if (previewText.length > 300) {
+                            Text(tr(R.string.ui_clipboard_preview_truncated, 300, previewText.length),
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (hasNewline) {
+                        Text(tr(R.string.ui_clipboard_paste_newline_warning),
+                            style = MaterialTheme.typography.labelMedium, color = LocalWorkbenchSemanticColors.current.warning)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = req.pasteInto == null || !previewText.isNullOrEmpty(),
+                    onClick = {
+                        if (req.pasteInto != null) {
+                            val clip = clipboard.primaryClip
+                            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0)?.coerceToText(context)?.toString() else null
+                            text?.let { req.pasteInto.getEmulator()?.paste(it) }
+                        } else {
+                            clipboard.setPrimaryClip(ClipData.newPlainText(tr(R.string.ui_terminal_290), req.text))
+                        }
+                        vm.dismissClipboard()
+                    },
+                ) { Text(tr(R.string.ui_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = vm::dismissClipboard) { Text(tr(R.string.ui_cancel)) } },
+        )
+    }
 }
 
-@Composable fun TextPrompt(title: String, label: String, initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit, validate: (String) -> Boolean = { it.isNotBlank() }) {
+@Composable fun TextPrompt(
+    title: String,
+    label: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+    validate: (String) -> Boolean = { it.isNotBlank() },
+    invalidHint: String? = null,
+) {
     var value by rememberSaveable(title, initial) { mutableStateOf(initial) }
+    val valid = validate(value)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     WorkbenchBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(value, { value = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { onConfirm(value) }, enabled = validate(value), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr(R.string.ui_ok)) }
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                isError = value.isNotEmpty() && !valid,
+                supportingText = if (value.isNotEmpty() && !valid && invalidHint != null) ({ Text(invalidHint) }) else null,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (valid) onConfirm(value) }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+            )
+            Button(onClick = { onConfirm(value) }, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr(R.string.ui_ok)) }
         }
     }
 }

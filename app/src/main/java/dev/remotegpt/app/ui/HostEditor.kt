@@ -26,30 +26,40 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.remotegpt.app.*
 import dev.remotegpt.client.*
 import kotlinx.coroutines.*
 
 @Composable fun HostEditor(editor: HostEditorViewModel, vm: WorkbenchViewModel, snackbar: SnackbarHostState? = null,
-    backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, onClose: () -> Unit) {
+    backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, creating: Boolean = false, onClose: () -> Unit) {
     val profile = editor.profile ?: return
+    val opened = if (creating) null else (editor.originalProfile ?: return)
+    val state by vm.state.collectAsStateWithLifecycle()
+    val current = state.profiles.firstOrNull { it.id == profile.id }
+    val outdated = !HostProfilePolicy.matchesEditor(profile.id, opened, current)
     var loadError by remember(profile.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(profile.id) {
+    val needsCredentials = !overviewOnly || editor.section == HostEditorSection.AUTH || editor.section == HostEditorSection.JUMP_AUTH
+    LaunchedEffect(profile.id, needsCredentials, outdated) {
+        if (outdated) return@LaunchedEffect
+        if (!needsCredentials) {
+            editor.skipCredentialLoad()
+            return@LaunchedEffect
+        }
         try { editor.loadCredentials(vm::credential) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { loadError = tr(R.string.ui_saved_credentials_cannot_be_decrypted_import_them) }
     }
-    val state by vm.state.collectAsStateWithLifecycle()
-    HostEditorForm(editor, existing = state.profiles.any { it.id == profile.id },
+    HostEditorForm(editor, existing = opened != null, outdated = outdated,
         reconnect = state.workspaces[profile.id]?.connection?.let { it != ConnectionStatus.OFFLINE } == true,
         loadError = loadError, snackbar = snackbar, backLabel = backLabel, overviewOnly = overviewOnly, onClose = onClose,
-        onSave = { value, secrets, done -> vm.saveProfile(value, secrets, done); Unit },
-        onDelete = { vm.deleteProfile(profile); onClose() })
+        onSave = { value, secrets, done -> vm.saveProfile(value, secrets, opened, done); Unit },
+        onDelete = { if (opened != null) vm.deleteProfile(opened); onClose() })
 }
 
 /** All sections edit one draft. The entry page owns Save, and Back retraces the actual navigation path. */
-@Composable fun HostEditorForm(editor: HostEditorViewModel, existing: Boolean = false, reconnect: Boolean = false,
+@Composable fun HostEditorForm(editor: HostEditorViewModel, existing: Boolean = false, reconnect: Boolean = false, outdated: Boolean = false,
     loadError: String? = null, snackbar: SnackbarHostState? = null,
     backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, onClose: () -> Unit,
     onSave: (HostProfile, Map<String, Credential>, (Boolean) -> Unit) -> Unit, onDelete: () -> Unit = {}) {
@@ -60,6 +70,7 @@ import kotlinx.coroutines.*
     val saving = editor.saving
     var error by remember { mutableStateOf<String?>(null) }
     var invalidField by remember { mutableStateOf<String?>(null) }
+    var redirectedBySave by remember { mutableStateOf(false) }
     LaunchedEffect(profile, editor.credentials) { invalidField = null; error = null }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -74,6 +85,7 @@ import kotlinx.coroutines.*
         if (saving) return
         invalidField = null
         error = null
+        redirectedBySave = false
         focusManager.clearFocus()
         if (!editor.goBack()) {
             if (editor.hasChanges) discarding = true else onClose()
@@ -83,7 +95,7 @@ import kotlinx.coroutines.*
         val target = editor.importTarget
         if (uri != null) scope.launch {
             try {
-                val text = readPrivateKeyDocument(context, uri)
+                val text = readPrivateKeyDocument(context.contentResolver, uri)
                 // A picker result must never attach to a removed hop or a different draft.
                 val current = editor.profile
                 if (current?.id == profile.id && (current.jumps + current.endpoint).any { it.credentialId == target }) {
@@ -108,7 +120,7 @@ import kotlinx.coroutines.*
         }
     }
     fun save() {
-        val issue = validateHostDraft(profile, editor.credentials)
+        val issue = validateHostDraft(profile, editor.credentials, checkCredentials = !overviewOnly)
         if (issue != null) {
             // Build the hop hierarchy so Back and Remove both return to its list.
             if (issue.section == HostEditorSection.JUMP || issue.section == HostEditorSection.JUMP_AUTH) {
@@ -118,6 +130,7 @@ import kotlinx.coroutines.*
             } else if (!(overviewOnly && issue.section == HostEditorSection.PORT)) {
                 navigate(issue.section)
             }
+            redirectedBySave = true
             invalidField = issue.field
             error = tr(issue.message)
             return
@@ -137,6 +150,9 @@ import kotlinx.coroutines.*
         HostEditorSection.JUMP -> R.string.ui_jump_host
         HostEditorSection.REMOTE -> R.string.ui_remote_codex
     })
+    if (section == HostEditorSection.AUTH || section == HostEditorSection.JUMP_AUTH) {
+        SecureScreenEffect()
+    }
     BackHandler { back() }
     Scaffold(modifier = Modifier.imePadding(), containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { snackbar?.let { WorkbenchSnackbarHost(it) } }, topBar = {
@@ -146,7 +162,10 @@ import kotlinx.coroutines.*
             }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background))
     }, bottomBar = {
-        if (editor.atEntryPage) Surface {
+        if (outdated && !saving) Surface {
+            Text(tr(R.string.ssh_edit_outdated), Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp),
+                color = MaterialTheme.colorScheme.error)
+        } else if (editor.atEntryPage || redirectedBySave) Surface {
             Button(onClick = ::save, enabled = !editor.loading && !saving,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp)) {
                 Text(tr(if (saving) R.string.ui_saving else R.string.ui_save_connection))
@@ -162,8 +181,8 @@ import kotlinx.coroutines.*
                 when (section) {
                     HostEditorSection.BASIC -> {
                         DraftField(profile.name, { editor.updateProfile(profile.copy(name = it)) }, R.string.ui_connection_name,
-                            "name", invalidField, enabled = !saving)
-                        EndpointAddressFields(profile.endpoint, ::changeEndpoint, invalidField, enabled = !saving,
+                            "name", invalidField, error, enabled = !saving)
+                        EndpointAddressFields(profile.endpoint, ::changeEndpoint, invalidField, error, enabled = !saving,
                             showPort = overviewOnly)
                         if (!overviewOnly) {
                             Column {
@@ -171,19 +190,19 @@ import kotlinx.coroutines.*
                                 ServerSettingRow(tr(R.string.ui_authentication), WorkbenchIcons.Key,
                                     authenticationSummary(profile.endpoint, editor.credentials[profile.endpoint.credentialId], editor.loading), enabled = !saving) { navigate(HostEditorSection.AUTH) }
                                 ServerSettingRow(tr(R.string.ui_jump_hosts), WorkbenchIcons.Route,
-                                    if (profile.jumps.isEmpty()) null else tr(R.string.ui_hops, profile.jumps.size), enabled = !saving) { navigate(HostEditorSection.JUMPS) }
+                                    if (profile.jumps.isEmpty()) null else trq(R.plurals.ui_hops_count, profile.jumps.size), enabled = !saving) { navigate(HostEditorSection.JUMPS) }
                                 ServerSettingRow(tr(R.string.ui_remote_codex), WorkbenchIcons.Terminal,
                                     if (profile.codexPath == "codex" && profile.defaultCwd.isBlank() && profile.socketPath.isBlank()) null else tr(R.string.ui_custom_configuration), enabled = !saving) { navigate(HostEditorSection.REMOTE) }
                             }
                         }
-                        if (existing) TextButton(onClick = { deleting = true }, enabled = !saving) {
+                        if (existing) TextButton(onClick = { deleting = true }, enabled = !saving && !outdated) {
                             Icon(WorkbenchIcons.Trash, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.width(8.dp))
                             Text(tr(R.string.ui_delete_server_connection), color = MaterialTheme.colorScheme.error)
                         }
                     }
                     HostEditorSection.PORT -> DraftField(if (profile.endpoint.port == 0) "" else profile.endpoint.port.toString(),
-                        { changeEndpoint(profile.endpoint.copy(port = it.toIntOrNull() ?: 0)) }, R.string.ui_port, "port", invalidField, KeyboardType.Number, enabled = !saving)
+                        { changeEndpoint(profile.endpoint.copy(port = parsePortInput(it))) }, R.string.ui_port, "port", invalidField, error, KeyboardType.Number, enabled = !saving)
                     HostEditorSection.AUTH, HostEditorSection.JUMP_AUTH -> endpoint?.let { value ->
                         AuthenticationFields(value, editor.credentials[value.credentialId] ?: Credential(), invalidField,
                             enabled = !editor.loading && !saving, onEndpoint = ::changeEndpoint,
@@ -211,9 +230,9 @@ import kotlinx.coroutines.*
                     }
                     HostEditorSection.JUMP -> endpoint?.let { hop ->
                         Text(tr(R.string.ui_hop, profile.jumps.indexOf(hop) + 1), style = MaterialTheme.typography.titleMedium)
-                        EndpointAddressFields(hop, ::changeEndpoint, invalidField, enabled = !saving)
-                        DraftField(if (hop.port == 0) "" else hop.port.toString(), { changeEndpoint(hop.copy(port = it.toIntOrNull() ?: 0)) },
-                            R.string.ui_port, "port", invalidField, KeyboardType.Number, enabled = !saving)
+                        EndpointAddressFields(hop, ::changeEndpoint, invalidField, error, enabled = !saving)
+                        DraftField(if (hop.port == 0) "" else hop.port.toString(), { changeEndpoint(hop.copy(port = parsePortInput(it))) },
+                            R.string.ui_port, "port", invalidField, error, KeyboardType.Number, enabled = !saving)
                         ServerSettingRow(tr(R.string.ui_authentication), WorkbenchIcons.Key,
                             authenticationSummary(hop, editor.credentials[hop.credentialId], editor.loading), enabled = !saving) { navigate(HostEditorSection.JUMP_AUTH) }
                         TextButton(onClick = {
@@ -224,29 +243,40 @@ import kotlinx.coroutines.*
                         }, enabled = !saving) { Text(tr(R.string.ui_remove_jump_host), color = MaterialTheme.colorScheme.error) }
                     }
                     HostEditorSection.REMOTE -> {
-                        DraftField(profile.codexPath, { editor.updateProfile(profile.copy(codexPath = it)) }, R.string.ui_executable_path, "codex", invalidField, enabled = !saving)
-                        DraftField(profile.defaultCwd, { editor.updateProfile(profile.copy(defaultCwd = it)) }, R.string.ui_default_working_directory, "cwd", invalidField, enabled = !saving)
-                        DraftField(profile.socketPath, { editor.updateProfile(profile.copy(socketPath = it)) }, R.string.ui_service_socket_path_optional, "socket", invalidField, enabled = !saving)
+                        DraftField(profile.codexPath, { editor.updateProfile(profile.copy(codexPath = it)) }, R.string.ui_executable_path, "codex", invalidField, error, enabled = !saving)
+                        DraftField(profile.defaultCwd, { editor.updateProfile(profile.copy(defaultCwd = it)) }, R.string.ui_default_working_directory, "cwd", invalidField, error, enabled = !saving)
+                        DraftField(profile.socketPath, { editor.updateProfile(profile.copy(socketPath = it)) }, R.string.ui_service_socket_path_optional, "socket", invalidField, error, enabled = !saving)
                         Text(tr(R.string.ui_leave_empty_to_use_the_default_shared), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                (error ?: loadError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (!outdated) (error ?: loadError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
     }
     if (discarding) AlertDialog(onDismissRequest = { discarding = false }, title = { Text(tr(R.string.ui_discard_unsaved_changes)) },
-        confirmButton = { TextButton(onClick = onClose) { Text(tr(R.string.ui_discard_changes)) } },
+        confirmButton = {
+            TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                Text(tr(R.string.ui_discard_changes))
+            }
+        },
         dismissButton = { TextButton(onClick = { discarding = false }) { Text(tr(R.string.ui_cancel)) } })
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(R.string.ui_delete_server_connection_160)) },
+    if (deleting && !outdated) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(R.string.ui_delete_server_connection_160)) },
         text = { Text(tr(R.string.ui_this_removes_the_connection_and_credentials_saved)) },
-        confirmButton = { TextButton(onClick = onDelete) { Text(tr(R.string.ui_delete)) } },
+        confirmButton = {
+            TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                Text(tr(R.string.ui_delete))
+            }
+        },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text(tr(R.string.ui_cancel)) } })
 }
 
+internal fun parsePortInput(raw: String): Int =
+    raw.filter(Char::isDigit).take(5).toIntOrNull()?.coerceAtMost(65535) ?: 0
+
 internal data class HostDraftIssue(val section: HostEditorSection, val field: String, val message: Int, val endpointId: String = "")
 
-internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Credential>): HostDraftIssue? {
+internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Credential>, checkCredentials: Boolean = true): HostDraftIssue? {
     if (profile.name.isBlank()) return HostDraftIssue(HostEditorSection.BASIC, "name", R.string.ui_enter_a_connection_name)
     for (endpoint in listOf(profile.endpoint) + profile.jumps) {
         val hop = endpoint.credentialId != profile.endpoint.credentialId
@@ -254,7 +284,7 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
         if (endpoint.host.isBlank()) return HostDraftIssue(page, "host", R.string.ui_enter_a_host_username_and_valid_port, endpoint.credentialId)
         if (endpoint.username.isBlank()) return HostDraftIssue(page, "username", R.string.ui_enter_a_host_username_and_valid_port, endpoint.credentialId)
         if (endpoint.port !in 1..65535) return HostDraftIssue(if (hop) page else HostEditorSection.PORT, "port", R.string.ui_enter_a_host_username_and_valid_port, endpoint.credentialId)
-        if (endpoint.auth == AuthKind.PRIVATE_KEY && credentials[endpoint.credentialId]?.privateKey.isNullOrBlank())
+        if (checkCredentials && endpoint.auth == AuthKind.PRIVATE_KEY && credentials[endpoint.credentialId]?.privateKey.isNullOrBlank())
             return HostDraftIssue(if (hop) HostEditorSection.JUMP_AUTH else HostEditorSection.AUTH, "key", R.string.ui_import_private_key, endpoint.credentialId)
     }
     if (profile.codexPath.isBlank() || '\n' in profile.codexPath) return HostDraftIssue(HostEditorSection.REMOTE, "codex", R.string.ui_enter_the_codex_executable_path)
@@ -275,20 +305,23 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
     })
 }
 
-@Composable private fun EndpointAddressFields(endpoint: SshEndpoint, onEndpoint: (SshEndpoint) -> Unit, invalid: String?, enabled: Boolean = true,
-    showPort: Boolean = false) {
-    DraftField(endpoint.host, { onEndpoint(endpoint.copy(host = it.trim())) }, R.string.ui_host_address, "host", invalid, KeyboardType.Uri, enabled)
+@Composable private fun EndpointAddressFields(endpoint: SshEndpoint, onEndpoint: (SshEndpoint) -> Unit, invalid: String?,
+    errorMessage: String? = null, enabled: Boolean = true, showPort: Boolean = false) {
+    DraftField(endpoint.host, { onEndpoint(endpoint.copy(host = it.trim())) }, R.string.ui_host_address, "host", invalid, errorMessage, KeyboardType.Uri, enabled)
     if (showPort) DraftField(if (endpoint.port == 0) "" else endpoint.port.toString(),
-        { onEndpoint(endpoint.copy(port = it.toIntOrNull() ?: 0)) }, R.string.ui_port, "port", invalid, KeyboardType.Number, enabled)
-    DraftField(endpoint.username, { onEndpoint(endpoint.copy(username = it.trim())) }, R.string.ui_username, "username", invalid, enabled = enabled)
+        { onEndpoint(endpoint.copy(port = parsePortInput(it))) }, R.string.ui_port, "port", invalid, errorMessage, KeyboardType.Number, enabled)
+    DraftField(endpoint.username, { onEndpoint(endpoint.copy(username = it.trim())) }, R.string.ui_username, "username", invalid, errorMessage, enabled = enabled)
 }
 
 @Composable private fun DraftField(value: String, onChange: (String) -> Unit, label: Int, field: String, invalid: String?,
-    keyboard: KeyboardType = KeyboardType.Text, enabled: Boolean = true) {
+    errorMessage: String? = null, keyboard: KeyboardType = KeyboardType.Text, enabled: Boolean = true) {
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(invalid) { if (invalid == field) focus.requestFocus() }
+    val isFieldError = invalid == field
     OutlinedTextField(value, onChange, label = { Text(tr(label)) }, singleLine = true, enabled = enabled,
-        isError = invalid == field, keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        isError = isFieldError,
+        supportingText = if (isFieldError && errorMessage != null) ({ Text(errorMessage) }) else null,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth().focusRequester(focus).then(imeAwareFieldModifier()))
 }
 
@@ -321,9 +354,22 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
 }
 
 @Composable internal fun SecretField(value: String, onChange: (String) -> Unit, label: Int, enabled: Boolean) {
-    OutlinedTextField(value, onChange, label = { Text(tr(label)) }, enabled = enabled,
-        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-        singleLine = true, modifier = Modifier.fillMaxWidth().then(imeAwareFieldModifier()))
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(tr(label)) },
+        enabled = enabled,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        trailingIcon = {
+            TextButton(onClick = { visible = !visible }, enabled = enabled) {
+                Text(tr(if (visible) R.string.ui_hide_secret else R.string.ui_show_secret), style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().then(imeAwareFieldModifier()),
+    )
 }
 
 /** Lightweight disclosure row; long summaries wrap instead of squeezing the label. */
@@ -358,6 +404,8 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
             AlertDialog(onDismissRequest = { prompt.answer.complete(false) }, title = { Text(if (c.previous == null) tr(R.string.ui_verify_host_identity) else tr(R.string.ui_host_fingerprint_changed)) },
                 text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("${c.host}:${c.port}\n${c.algorithm}")
+                    if (c.route.isNotBlank()) Text(tr(R.string.ui_host_key_route, c.route),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     androidx.compose.foundation.text.selection.SelectionContainer { Text(c.fingerprint) }
                     if (c.previous != null) Text(tr(R.string.ui_previous_nverify_this_change_through_a_trusted , c.previous))
                     else Text(tr(R.string.ui_compare_this_fingerprint_with_one_provided_by))
@@ -365,14 +413,27 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
                 dismissButton = { TextButton(onClick = { prompt.answer.complete(false) }) { Text(tr(R.string.ui_cancel)) } })
         }
         is ConnectionPrompt.Keyboard -> {
+            SecureScreenEffect()
             var answers by remember(prompt) { mutableStateOf(List(prompt.challenge.prompts.size) { "" }) }
+            val visible = remember(prompt) { mutableStateMapOf<Int, Boolean>() }
             AlertDialog(onDismissRequest = { prompt.answer.cancel() }, title = { Text(prompt.challenge.name.ifBlank { tr(R.string.ui_ssh_authentication) }) },
                 text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (prompt.challenge.instruction.isNotBlank()) Text(prompt.challenge.instruction)
                     prompt.challenge.prompts.forEachIndexed { index, (label, echo) ->
-                        OutlinedTextField(answers[index], { text -> answers = answers.toMutableList().also { it[index] = text } }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().then(imeAwareFieldModifier()),
-                            visualTransformation = if (echo) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = if (echo) KeyboardType.Text else KeyboardType.Password, autoCorrectEnabled = false))
+                        val shown = echo || visible[index] == true
+                        OutlinedTextField(
+                            value = answers[index],
+                            onValueChange = { text -> answers = answers.toMutableList().also { it[index] = text } },
+                            label = { Text(label) },
+                            modifier = Modifier.fillMaxWidth().then(imeAwareFieldModifier()),
+                            visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = if (echo) KeyboardType.Text else KeyboardType.Password, autoCorrectEnabled = false),
+                            trailingIcon = if (!echo) ({
+                                TextButton(onClick = { visible[index] = !(visible[index] == true) }) {
+                                    Text(tr(if (shown) R.string.ui_hide_secret else R.string.ui_show_secret), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }) else null,
+                        )
                     }
                 } }, confirmButton = { TextButton(onClick = { prompt.answer.complete(answers) }) { Text(tr(R.string.ui_continue)) } }, dismissButton = { TextButton(onClick = { prompt.answer.cancel() }) { Text(tr(R.string.ui_cancel)) } })
         }

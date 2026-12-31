@@ -3,6 +3,7 @@ package dev.remotegpt.app.data
 import dev.remotegpt.client.AuthKind
 import dev.remotegpt.client.HostProfile
 import dev.remotegpt.client.SshEndpoint
+import dev.remotegpt.client.wireJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -61,11 +62,57 @@ class HostProfileBackupTest {
 
     @Test fun mergeSkipsIdenticalSettingsAndPreservesDistinctRoutesWithTheSameName() {
         val other = profile.copy(endpoint = profile.endpoint.copy(port = 2223))
-        val backup = HostProfileBackup.decode(HostProfileBackup.encode(listOf(profile, other, other)).inputStream())
+        val backup = HostProfileBackup.decode(HostProfileBackup.encode(listOf(profile, other)).inputStream())
         val added = backup.newProfiles(listOf(profile.copy(id = "another-device-id")))
 
         assertEquals(listOf(2223), added.map { it.endpoint.port })
         assertTrue(backup.newProfiles(listOf(profile) + added).isEmpty())
+    }
+
+    @Test fun restorePreservesSeparateConnectionsWithIdenticalSettings() {
+        val other = profile.copy(id = "second-profile-id",
+            endpoint = profile.endpoint.copy(credentialId = "second-endpoint-id"))
+        val bytes = HostProfileBackup.encode(listOf(profile, other))
+        val backup = HostProfileBackup.decode(bytes.inputStream())
+        val restored = backup.newProfiles(emptyList())
+        assertEquals(2, restored.size)
+        assertNotEquals(restored[0].id, restored[1].id)
+        assertNotEquals(restored[0].endpoint.credentialId, restored[1].endpoint.credentialId)
+        assertEquals(bytes.decodeToString(), HostProfileBackup.encode(restored).decodeToString())
+
+        val added = backup.newProfiles(listOf(profile)).single()
+        assertNotEquals(profile.id, added.id)
+        assertTrue(backup.newProfiles(listOf(profile, added)).isEmpty())
+    }
+
+    @Test fun legacySavedProfileAndVersionOneBackupUseTheSameDefaults() {
+        val stored = wireJson.decodeFromString<HostProfile>(
+            """{"name":"Legacy","endpoint":{"host":"old.example","username":"operator"}}""",
+        )
+        val versionOne = """
+            {
+                "format": "ghub-ssh-profiles",
+                "version": 1,
+                "profiles": [
+                    {
+                        "name": "Legacy",
+                        "endpoint": {"host":"old.example","port":22,"username":"operator","auth":"PRIVATE_KEY"},
+                        "jumps": [],
+                        "codexPath": "codex",
+                        "socketPath": "",
+                        "defaultCwd": ""
+                    }
+                ]
+            }
+        """.trimIndent()
+        val restored = HostProfileBackup.decode(versionOne.byteInputStream()).newProfiles(emptyList()).single()
+        assertEquals(HostProfileBackup.encode(listOf(stored)).decodeToString(),
+            HostProfileBackup.encode(listOf(restored)).decodeToString())
+    }
+
+    @Test fun exportRejectsProfilesItWouldNotRestore() {
+        val invalid = profile.copy(jumps = listOf(profile.jumps.first().copy(port = 0)))
+        assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.encode(listOf(profile, invalid)) }
     }
 
     @Test fun decodeRejectsUnsupportedVersionsInvalidPortsAndCredentialFields() {
@@ -84,6 +131,21 @@ class HostProfileBackupTest {
         val json = HostProfileBackup.encode(listOf(profile)).decodeToString()
         val altered = json.replace("first.example", "first\\n.example")
         assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.decode(altered.byteInputStream()) }
+    }
+
+    @Test fun v1RejectsControlCharactersAndExcessiveJumpChainsForImportAndExport() {
+        val json = HostProfileBackup.encode(listOf(profile)).decodeToString()
+        val corrupt = listOf("Example server", "alice", "first.example", "/opt/bin/codex", "/tmp/codex.sock",
+            "/home/operator/project").map { text -> json.replace(text, text + "\\u0000") }
+        for (data in corrupt) {
+            assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.decode(data.byteInputStream()) }
+        }
+        for (host in listOf(profile.copy(name = "Misleading\nname"), profile.copy(jumps = List(33) { profile.jumps.first() }))) {
+            assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.encode(listOf(host)) }
+        }
+        val limit = profile.copy(jumps = List(32) { profile.jumps.first() })
+        val max = HostProfileBackup.encode(listOf(limit))
+        assertEquals(32, HostProfileBackup.decode(max.inputStream()).newProfiles(emptyList()).single().jumps.size)
     }
 
     @Test fun decodeRejectsOversizedFiles() {

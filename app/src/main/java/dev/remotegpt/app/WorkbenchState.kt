@@ -30,7 +30,7 @@ fun projectPath(path: String) = path.trimEnd('/').ifEmpty { if (path.startsWith(
 fun projectName(path: String) = projectPath(path).substringAfterLast('/').ifBlank { if (path == "/") tr(R.string.ui_root_directory) else tr(R.string.ui_ungrouped) }
 data class ProjectFiles(val path: String, val entries: List<RemoteFile> = emptyList())
 data class ThreadProblem(
-    val detail: String, val unavailable: Boolean = false, val readOnly: Boolean = false,
+    val detail: String, val unavailable: Boolean = false, val writerConflict: Boolean = false,
     val diagnostic: String = "", val syncFailed: Boolean = false,
 )
 data class HostWorkspace(
@@ -43,8 +43,6 @@ data class HostWorkspace(
     val archived: Boolean = false, val loadingThreads: Boolean = false,
     val selectedThread: String? = null, val conversations: Map<String, Conversation> = emptyMap(),
     val selectedSummary: ThreadSummary? = null,
-    // Metadata only. Parents outside the current page are not extra selectable threads.
-    val forkSources: Map<String, ThreadSummary> = emptyMap(),
     val threadProblems: Map<String, ThreadProblem> = emptyMap(),
     /** Ephemeral history reads that reconcile push events with the daemon snapshot. */
     val historySyncingThreads: Set<String> = emptySet(),
@@ -55,6 +53,7 @@ data class HostWorkspace(
     val archivingThreads: Set<String> = emptySet(), val threadListRevision: Long = 0,
     val projects: List<ProjectProfile> = emptyList(), val selectedProject: String? = null,
     val hiddenProjects: Set<String> = emptySet(),
+    val projectThreads: Map<String, ThreadSummary> = emptyMap(),
     /** Process-local remote image files used by inline conversation previews. */
     val imagePreviews: Map<String, String> = emptyMap(),
     val imageLoading: Set<String> = emptySet(),
@@ -75,6 +74,9 @@ data class HostWorkspace(
     val openingTerminalProjects: Set<String> = emptySet(),
     val loadingHistory: Boolean = false,
     val draftReadFailures: Set<String> = emptySet(),
+    val accountPlanType: String? = null,
+    val accountRateLimits: AccountRateLimits? = null,
+    val loadingAccountRateLimits: Boolean = false,
 )
 
 /** A parallel open can finish reading the old snapshot after the user starts editing. */
@@ -107,18 +109,21 @@ sealed interface ConnectionPrompt {
     data class Keyboard(val challenge: KeyboardPrompt, val answer: CompletableDeferred<List<String>>) : ConnectionPrompt
 }
 
-data class ClipboardRequest(val text: String?, val pasteInto: TerminalSession? = null)
+data class ClipboardRequest(val text: String?, val pasteInto: TerminalSession? = null, val fromRemote: Boolean = false)
 data class ArchiveUndo(val host: String, val summary: ThreadSummary,
     val token: String = java.util.UUID.randomUUID().toString()) {
     val thread get() = summary.id
     val title get() = summary.title
 }
+data class ProjectHideUndo(val host: String, val project: ProjectProfile,
+    val token: String = java.util.UUID.randomUUID().toString())
 data class WorkbenchState(
     val profiles: List<HostProfile> = emptyList(), val activeHost: String? = null,
     val workspaces: Map<String, HostWorkspace> = emptyMap(), val tab: WorkspaceTab = WorkspaceTab.SESSIONS,
-    val theme: String = "system", val backgroundKeepAlive: Boolean = false, val prompt: ConnectionPrompt? = null, val message: String? = null,
+    val theme: String = "system", val backgroundKeepAlive: Boolean = false, val keepAliveRequested: Boolean = false,
+    val prompt: ConnectionPrompt? = null, val message: String? = null,
     val previewImage: String? = null, val clipboardRequest: ClipboardRequest? = null,
-    val archiveUndo: ArchiveUndo? = null,
+    val archiveUndo: ArchiveUndo? = null, val projectHideUndo: ProjectHideUndo? = null,
     /** Every tray navigation, including repeated opens of the same thread. */
     val notificationNavigationId: String? = null,
     val terminalPreferences: TerminalPreferences = TerminalPreferences(),
@@ -129,5 +134,7 @@ data class WorkbenchState(
         ?: workspace.selectedSummary?.takeIf { it.id == workspace.selectedThread }
     val conversation get() = workspace.conversations[workspace.selectedThread]
     val draft get() = workspace.drafts[workspace.selectedThread] ?: Draft()
-    val project get() = workspace.projects.firstOrNull { it.path == workspace.selectedProject }
+    val project get() = workspace.selectedProject?.let { path ->
+        workspace.projects.firstOrNull { it.path == path } ?: ProjectProfile(path)
+    }
 }

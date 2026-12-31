@@ -1,5 +1,7 @@
 package dev.remotegpt.app.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -35,7 +37,12 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
     var input by remember { mutableStateOf<ByteArray?>(null) }
     // A lost in-memory password (e.g. activity recreation) must never downgrade an export.
     var pending by remember { mutableStateOf<CharArray?>(null) }
-    DisposableEffect(Unit) { onDispose { pending?.fill(0.toChar()) } }
+    DisposableEffect(Unit) {
+        onDispose {
+            pending?.fill('\u0000')
+            input?.fill(0)
+        }
+    }
     val plain = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportServerBackup(uri)
     }
@@ -43,7 +50,7 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
         val password = pending
         pending = null
         when {
-            uri == null -> password?.fill(0.toChar())
+            uri == null -> password?.fill('\u0000')
             password == null -> vm.message(tr(R.string.ui_server_backup_export_failed))
             else -> vm.exportServerBackup(uri, password)
         }
@@ -52,6 +59,7 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
         if (uri != null) scope.launch {
             try {
                 input = withContext(Dispatchers.IO) {
+                    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
                     context.contentResolver.openInputStream(uri)?.use { readLimited(it, ServerBackup.MAX_BYTES) }
                         ?: error("Source unavailable")
                 }
@@ -62,15 +70,33 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
     val file = input
     if (exporting || file != null) {
         BackupDialog(exporting, file == null || ServerBackup.encrypted(file),
-            close = { exporting = false; input = null },
+            close = { exporting = false; input?.fill(0); input = null },
             confirm = { password, overwrite ->
                 if (file == null) {
                     pending = requireNotNull(password)
-                    full.launch("codetern-ssh.ghub")
-                } else vm.importServerBackup(file, password, overwrite)
+                    try { full.launch("codetern-ssh.ghub") }
+                    catch (_: ActivityNotFoundException) {
+                        pending?.fill('\u0000')
+                        pending = null
+                        vm.message(tr(R.string.ui_server_backup_export_failed))
+                    }
+                } else {
+                    input = null // The transfer owns the buffer until it completes.
+                    vm.importServerBackup(file, password, overwrite)
+                }
             })
     }
-    return BackupActions({ plain.launch("codetern-ssh.json") }, { exporting = true }, { open.launch(arrayOf("*/*")) })
+    return BackupActions(
+        plain = {
+            try { plain.launch("codetern-ssh.json") }
+            catch (_: ActivityNotFoundException) { vm.message(tr(R.string.ui_server_backup_export_failed)) }
+        },
+        full = { exporting = true },
+        restore = {
+            try { open.launch(arrayOf("*/*")) }
+            catch (_: ActivityNotFoundException) { vm.message(tr(R.string.ui_server_backup_import_failed)) }
+        },
+    )
 }
 
 @Composable private fun BackupDialog(

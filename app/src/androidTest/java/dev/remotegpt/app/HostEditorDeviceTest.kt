@@ -1,6 +1,8 @@
 package dev.remotegpt.app
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,7 +53,11 @@ class HostEditorDeviceTest {
         val editor = editor()
         var saves = 0
         compose.setContent { WorkbenchTheme { HostEditorForm(editor, onClose = {}, onSave = { _, _, done -> saves++; done(true) }) } }
-        compose.onNodeWithText(tr(R.string.ui_connection_name)).performTextReplacement("Renamed")
+        // Exercise draft editing without starting a system keyboard animation
+        // that would scroll the focused name field while tapping the next row.
+        compose.onNode(hasText(tr(R.string.ui_connection_name)) and hasSetTextAction())
+            .performSemanticsAction(SemanticsActions.SetText) { setText -> assertTrue(setText(AnnotatedString("Renamed"))) }
+        compose.runOnIdle { assertEquals("Renamed", editor.profile?.name) }
         compose.onNodeWithText(tr(R.string.ui_jump_hosts)).performScrollTo().performClick()
         compose.onNodeWithText(tr(R.string.ui_add_jump_host)).performClick()
         compose.onNodeWithContentDescription(tr(R.string.ui_back)).performClick()

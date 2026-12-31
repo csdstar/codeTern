@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenSshConfigTest {
+    @Test fun privateKeyReadIsBoundedAndWipesItsOnlyBufferEvenOnFailure() {
+        val kind = "OPENSSH PRIVATE KEY"
+        val header = "-----BEGIN $kind-----\n"
+        val footer = "\n-----END $kind-----\n"
+        val text = header + "x".repeat(65_536 - header.length - footer.length) + footer
+        for (data in listOf(text, text + " ", "invalid")) {
+            val input = object : java.io.ByteArrayInputStream(data.encodeToByteArray()) {
+                lateinit var buffer: ByteArray
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    if (::buffer.isInitialized) assertSame(buffer, bytes)
+                    buffer = bytes
+                    return super.read(bytes, offset, minOf(length, 257))
+                }
+            }
+            if (data == text) assertTrue(readPrivateKey(input) == text)
+            else assertThrows(IllegalArgumentException::class.java) { readPrivateKey(input) }
+            assertEquals(65_537, input.buffer.size)
+            assertTrue(input.buffer.all { it == 0.toByte() })
+        }
+    }
+
     @Test fun onlyDirectUnambiguousPrivateKeyNamesCanBeLinked() {
         assertEquals("example_identity", identityFileName("~/.ssh/example_identity"))
         assertEquals("test key", identityFileName("""~\.ssh\test key"""))
@@ -60,11 +81,32 @@ class OpenSshConfigTest {
         assertEquals(listOf("alice", "bob"), jumps.map { it.username })
         assertEquals(listOf(10022, 2222), jumps.map { it.port })
         assertEquals(3, train.keys.size)
-        val mapped = mapOf("~/.ssh/key" to Credential(privateKey = "synthetic-test-value"))
+        val mapped = mapOf("~/.ssh/key" to Credential(privateKey = "synthetic-test-value", password = "unused"))
         val plan = config.plan(setOf("train"), mapped, emptyList(), "")
         assertEquals(3, plan.secrets.size)
+        assertTrue(plan.secrets.values.all { it.password.isEmpty() && it.privateKey.isNotBlank() })
         assertTrue(config.plan(setOf("train"), emptyMap(), emptyList(), "").secrets.isEmpty())
         assertTrue(config.plan(setOf("train"), mapped, listOf(train.profile.copy(defaultCwd = "/custom")), "").hosts.isEmpty())
+    }
+
+    @Test fun explicitJumpChainOverridesEachIntermediateRouteButRespectsFirstHopConfig() {
+        val config = OpenSshConfig.parse("""
+            Host target
+                ProxyJump first,middle,relay
+            Host first
+                ProxyJump entry
+            Host middle
+                HostName middle.example
+                ProxyJump first
+            Host relay
+                ProxyJump other
+            Host *
+                User member
+        """.trimIndent())
+        val routes = config.entries.associate { it.profile.name to it.profile.jumps.map { hop -> hop.host } }
+        assertEquals(listOf("entry", "first", "middle.example", "relay"), routes["target"])
+        assertEquals(listOf("entry", "first"), routes["middle"])
+        assertEquals(listOf("other"), routes["relay"])
     }
 
     @Test fun proxyDirectivesShareFirstMatchAcrossBlocksAndWithinOneBlock() {
@@ -282,6 +324,40 @@ class OpenSshConfigTest {
         assertEquals("gpu", profile.endpoint.username)
         assertEquals("hop", profile.jumps.single().username)
         assertEquals("~/.ssh/one", config.entries.first().keys.values.single())
+    }
+
+    @Test fun oversizedExpansionsNeverProducePartialIdentityPaths() {
+        val config = OpenSshConfig.parse("""
+            Host target
+                HostName ${"x".repeat(255)}
+                IdentityFile ~/.ssh/${"%h".repeat(100)}
+            Host missing
+                IdentityFile ~/.ssh/${"%r".repeat(100)}
+        """.trimIndent())
+        assertTrue(config.partial)
+        assertTrue(config.entries.first().keys.isEmpty())
+        val entry = config.entries.last()
+        assertTrue(entry.keysFor("x".repeat(255)).isEmpty())
+        assertEquals("~/.ssh/" + "x".repeat(100), entry.keysFor("x").values.single())
+    }
+
+    @Test fun sharedKeysAreCountedOnceForEachStoredCopy() {
+        val config = OpenSshConfig.parse((1..129).joinToString("\n") { "Host demo$it" } +
+            "\nHost *\nUser demo\nIdentityFile ~/.ssh/example")
+        val names = config.entries.map { it.profile.name }
+        val linked = mapOf("~/.ssh/example" to Credential(privateKey = "x".repeat(65_536)))
+        assertTrue(config.fitsCredentialBudget(names.take(1).toSet(), linked, ""))
+        assertFalse(config.fitsCredentialBudget(names.toSet(), linked, ""))
+        assertThrows(IllegalArgumentException::class.java) { config.plan(names.toSet(), linked, emptyList(), "") }
+    }
+
+    @Test fun unknownAliasesAndOversizedUtf8AreRejected() {
+        val config = OpenSshConfig.parse("Host valid\nUser demo")
+        assertThrows(IllegalArgumentException::class.java) {
+            config.plan(setOf("other"), emptyMap(), emptyList(), "")
+        }
+        val unicode = "Host valid\n# " + "测试".repeat(100_000)
+        assertThrows(IllegalArgumentException::class.java) { OpenSshConfig.parse(unicode) }
     }
 
     @Test fun invalidFilesDoNotProduceAliases() {

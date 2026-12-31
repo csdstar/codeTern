@@ -23,12 +23,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.remotegpt.app.R
 import dev.remotegpt.app.tr
+import kotlinx.coroutines.launch
 
 /** Only this on-demand view lays out the whole original Markdown in one selection domain. */
 @Composable internal fun ReplyReader(source: String, close: () -> Unit) {
     // Do not serialize a large reply into the activity saved-state Bundle.
     val field = remember(source) { TextFieldState(source, TextRange.Zero) }
     val scroll = rememberScrollState()
+    val snackbars = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var drag by remember { mutableStateOf<Offset?>(null) }
     val edge = with(LocalDensity.current) { 40.dp.toPx() }
@@ -83,11 +86,16 @@ import dev.remotegpt.app.tr
                     IconButton(onClick = close) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close)) }
                     Text(tr(R.string.chat_select_reply), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { field.edit { selection = TextRange(0, length) } }) { Text(tr(R.string.chat_select_all)) }
-                    ConversationCopyButton(source, tr(if (rangeNow.collapsed) R.string.chat_copy_reply else R.string.chat_copy_selection),
-                        range = rangeNow.takeUnless { it.collapsed })
+                    CompositionLocalProvider(LocalWorkbenchMessage provides { message ->
+                        scope.launch { snackbars.showSnackbar(message, withDismissAction = true) }
+                    }) {
+                        ConversationCopyButton(source, tr(if (rangeNow.collapsed) R.string.chat_copy_reply else R.string.chat_copy_selection),
+                            range = rangeNow.takeUnless { it.collapsed })
+                    }
                 }
                 Text(tr(R.string.chat_select_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                WorkbenchSnackbarHost(snackbars)
                 BasicTextField(
                     state = field, readOnly = true, scrollState = scroll,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),

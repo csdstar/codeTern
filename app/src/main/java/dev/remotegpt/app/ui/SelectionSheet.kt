@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
@@ -22,7 +23,13 @@ import dev.remotegpt.app.ConnectionStatus
 import dev.remotegpt.app.R
 import dev.remotegpt.app.tr
 
-internal data class SelectionOption(val id: String, val label: String, val detail: String? = null, val connection: ConnectionStatus? = null)
+internal data class SelectionOption(
+    val id: String,
+    val label: String,
+    val detail: String? = null,
+    val connection: ConnectionStatus? = null,
+    val enabled: Boolean = true,
+)
 
 /** Every bottom sheet in the app: menus, pickers and editors share one surface.
  * It sits one level above the dark canvas; using the page surface for both the
@@ -40,10 +47,11 @@ internal data class SelectionOption(val id: String, val label: String, val detai
     title: String, options: List<SelectionOption>, selected: String?, onSelect: (String) -> Unit,
     onDismiss: () -> Unit, hint: String? = null, emptyText: String? = null,
     onRefresh: (() -> Unit)? = null, refreshEnabled: Boolean = true,
+    refreshLabel: String = tr(R.string.ui_reload_models),
 ) {
     WorkbenchBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        SelectionList(title, options, selected, onSelect, hint, emptyText, onRefresh, refreshEnabled)
+        SelectionList(title, options, selected, onSelect, hint, emptyText, onRefresh, refreshEnabled, refreshLabel = refreshLabel)
     }
 }
 
@@ -51,6 +59,7 @@ internal data class SelectionOption(val id: String, val label: String, val detai
     title: String, options: List<SelectionOption>, selected: String?, onSelect: (String) -> Unit,
     hint: String? = null, emptyText: String? = null,
     onRefresh: (() -> Unit)? = null, refreshEnabled: Boolean = true,
+    refreshLabel: String = tr(R.string.ui_reload_models),
     footer: (@Composable () -> Unit)? = null,
 ) {
     val selectedIndex = options.indexOfFirst { it.id == selected }
@@ -68,7 +77,7 @@ internal data class SelectionOption(val id: String, val label: String, val detai
             verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
             if (onRefresh != null) IconButton(onClick = { onRefresh() }, enabled = refreshEnabled) {
-                Icon(WorkbenchIcons.Refresh, tr(R.string.ui_reload_models), Modifier.size(20.dp))
+                Icon(WorkbenchIcons.Refresh, refreshLabel, Modifier.size(20.dp))
             }
         }
         if (hint != null) Text(hint, Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp),
@@ -88,9 +97,10 @@ internal data class SelectionOption(val id: String, val label: String, val detai
 @Composable internal fun SelectionRow(option: SelectionOption, selected: Boolean, onClick: () -> Unit) {
     val stackedStatus = LocalDensity.current.fontScale > 1.3f || with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 360.dp
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+        .alpha(if (option.enabled) 1f else 0.38f)
         .clip(MaterialTheme.shapes.small)
         .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .86f) else androidx.compose.ui.graphics.Color.Transparent)
-        .selectable(selected, role = Role.RadioButton, onClick = { onClick() })
+        .selectable(selected, enabled = option.enabled, role = Role.RadioButton, onClick = { onClick() })
         .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {

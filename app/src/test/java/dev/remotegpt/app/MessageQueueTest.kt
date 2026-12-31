@@ -111,7 +111,7 @@ class MessageQueueTest {
             check(initial.copy(results = mapOf("A" to ResultReceipt("t1", status))))
         check(initial.copy(historySyncingThreads = setOf("A")))
         check(initial.copy(selectedThread = "A"))
-        check(initial.copy(threadProblems = mapOf("A" to ThreadProblem("occupied", readOnly = true))))
+        check(initial.copy(threadProblems = mapOf("A" to ThreadProblem("occupied", writerConflict = true))))
         check(initial.copy(threads = listOf(ThreadSummary("A", "", "", archived = true))))
         check(initial.copy(stoppingTurns = mapOf("A" to "t1")))
         check(initial.copy(conversations = mapOf("A" to Conversation("A", activeTurn = "t2"))))

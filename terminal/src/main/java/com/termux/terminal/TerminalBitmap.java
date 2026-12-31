@@ -102,28 +102,7 @@ public class TerminalBitmap {
      * - https://developer.android.com/guide/topics/manifest/application-element#largeHeap
      * - https://developer.android.com/topic/performance/memory
      */
-    public static final int MAX_BITMAP_SIZE = initMaxBitmapSize();
-    private static int initMaxBitmapSize() {
-        // Synced with `RecordingCanvas.MAX_BITMAP_SIZE`.
-        // - https://cs.android.com/android/platform/superproject/+/android-16.0.0_r1:frameworks/base/graphics/java/android/graphics/RecordingCanvas.java;l=42-50
-        int defaultSize =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ?
-                    150 * 1024 * 1024 : // 150 MB
-                    100 * 1024 * 1024;  // 100 MB
-
-        Properties systemProperties = AndroidUtils.getSystemProperties(LOG_TAG);
-        String maxTextureSizeString = systemProperties.getProperty("ro.hwui.max_texture_allocation_size");
-
-        if (maxTextureSizeString == null) return defaultSize;
-
-        try {
-            int maxTextureSize = Integer.parseInt(maxTextureSizeString);
-            return maxTextureSize > 0 ? maxTextureSize : defaultSize;
-        }
-        catch (Exception e) {
-            return defaultSize;
-        }
-    }
+    public static final int MAX_BITMAP_SIZE = 16 * 1024 * 1024; // 16 MB conservative cap; avoids /system/bin/getprop on UI thread.
 
 
 
@@ -431,8 +410,8 @@ public class TerminalBitmap {
 
         Bitmap newBitmap;
         try {
-            int newBitmapSize = bitmapWidth * bitmapHeight * 4;
-            if (newBitmapSize < 0 || newBitmapSize > MAX_BITMAP_SIZE) {
+            long newBitmapSize = (long) bitmapWidth * (long) bitmapHeight * 4L;
+            if (bitmapWidth <= 0 || bitmapHeight <= 0 || newBitmapSize <= 0 || newBitmapSize > MAX_BITMAP_SIZE) {
                 Logger.logError(client, logTag, "The new " + label + " bitmap after resize with" +
                     " width " + bitmapWidth + " and height " + bitmapHeight +
                     " has size " + newBitmapSize + " greater than max bitmap size " + MAX_BITMAP_SIZE);

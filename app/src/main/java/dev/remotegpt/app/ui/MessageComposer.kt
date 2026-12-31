@@ -71,6 +71,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
     canExecutePlan: Boolean = false, onExecutePlan: () -> Unit = {},
     draftReady: Boolean = true,
     onCommand: (String) -> Unit = { command -> onText("$command ") },
+    onRetryAttachment: (String) -> Unit = {},
 ) {
     val edit = draft.edit
     val inputDraft = draft.composerDraft()
@@ -158,31 +159,51 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                     Text(tr(R.string.ui_cancel))
                 }
             }
-            if (inputDraft.attachments.isNotEmpty()) LazyRow(
-                contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(inputDraft.attachments, key = { it.id }) { attachment ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.small, modifier = Modifier.width(248.dp)) {
-                        Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (attachment.image && attachment.localUri.isNotBlank()) ImageThumbnail(
-                                attachment.localUri, attachment.name, Modifier.size(48.dp),
-                            ) else Icon(WorkbenchIcons.AttachFile, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Column(Modifier.weight(1f)) {
-                                Text(attachment.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                                Text(attachment.error ?: when (attachment.state) {
-                                    "uploading" -> tr(R.string.ui_uploading)
-                                    "ready" -> tr(R.string.ui_ready)
-                                    else -> tr(R.string.ui_upload_failed)
-                                }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-                                    color = if (attachment.state == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = { onRemoveAttachment(attachment.id) }, enabled = editable, modifier = Modifier.size(48.dp)) {
-                                Icon(WorkbenchIcons.Close, tr(R.string.ui_remove_attachment, attachment.name), Modifier.size(16.dp))
+            if (inputDraft.attachments.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(inputDraft.attachments, key = { it.id }) { attachment ->
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.small, modifier = Modifier.width(248.dp)) {
+                            Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                    if (attachment.image && attachment.localUri.isNotBlank()) ImageThumbnail(
+                                        attachment.localUri, attachment.name, Modifier.size(48.dp),
+                                    ) else Icon(WorkbenchIcons.AttachFile, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (attachment.state == "uploading") {
+                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(attachment.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                                    Text(attachment.error ?: when (attachment.state) {
+                                        "uploading" -> tr(R.string.ui_uploading)
+                                        "ready" -> tr(R.string.ui_ready)
+                                        else -> tr(R.string.ui_upload_failed)
+                                    }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                                        color = if (attachment.state == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (attachment.state == "failed" && attachment.localUri.isNotBlank()) {
+                                    IconButton(onClick = { onRetryAttachment(attachment.id) }, enabled = editable && online, modifier = Modifier.size(48.dp)) {
+                                        Icon(WorkbenchIcons.Refresh, tr(R.string.ui_retry_upload), Modifier.size(18.dp))
+                                    }
+                                }
+                                IconButton(onClick = { onRemoveAttachment(attachment.id) }, enabled = editable, modifier = Modifier.size(48.dp)) {
+                                    Icon(WorkbenchIcons.Close, tr(R.string.ui_remove_attachment, attachment.name), Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
+                }
+                if (inputDraft.attachments.any { it.state == "failed" }) {
+                    Text(
+                        tr(R.string.ui_attachment_failed_hint),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
             val hasContent = inputDraft.text.isNotBlank() || inputDraft.attachments.isNotEmpty()
@@ -217,9 +238,9 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                 if (commandAction) TextButton(onClick = { haptic(false); onSend() }, enabled = online && !stopping) {
                     Text(tr(R.string.ui_run_slash_command))
                 } else {
-                    TextButton(onClick = { haptic(false); onSteer() }, enabled = online,
+                    TextButton(onClick = { haptic(false); onSteer() }, enabled = online && !stopping,
                         modifier = Modifier.semantics { contentDescription = tr(R.string.ui_steer_task) }) { Text(tr(R.string.ui_steer_short)) }
-                    TextButton(onClick = { haptic(false); onQueue() }, enabled = online,
+                    TextButton(onClick = { haptic(false); onQueue() }, enabled = online && !stopping,
                         modifier = Modifier.semantics { contentDescription = tr(R.string.ui_queue_message) }) { Text(tr(R.string.ui_queue_short)) }
                 }
             }
@@ -275,7 +296,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                                 else -> MaterialTheme.colorScheme.surface
                             }, Motion.short(), label = "send-tint")
                             val glyph = when {
-                                inputDraft.delivery == "sending" && !running -> 2
+                                stopping || (inputDraft.delivery == "sending" && !running) -> 2
                                 running -> 1
                                 else -> 0
                             }
@@ -313,10 +334,16 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             SheetAction(tr(R.string.ui_choose_file), WorkbenchIcons.AttachFile, enabled = editable && online) { attachmentsMenu = false; onFile() }
         }
     }
-    if (modeMenu) SelectionSheet(tr(R.string.ui_mode_title),
-        listOf(SelectionOption("default", tr(R.string.ui_mode_execute)), SelectionOption("plan", tr(R.string.ui_mode_plan))),
-        inputDraft.mode ?: "default", onSelect = { onMode(it); onDismissModeMenu() }, onDismiss = onDismissModeMenu,
-        hint = if (modes.isEmpty()) tr(R.string.ui_mode_unavailable) else tr(R.string.ui_mode_hint))
+    if (modeMenu && editable) {
+        val modesAvailable = modes.isNotEmpty()
+        SelectionSheet(tr(R.string.ui_mode_title),
+            listOf(
+                SelectionOption("default", tr(R.string.ui_mode_execute), enabled = "default" in modes),
+                SelectionOption("plan", tr(R.string.ui_mode_plan), enabled = "plan" in modes),
+            ),
+            inputDraft.mode ?: "default", onSelect = { onMode(it); onDismissModeMenu() }, onDismiss = onDismissModeMenu,
+            hint = if (!modesAvailable) tr(R.string.ui_mode_unavailable) else tr(R.string.ui_mode_hint))
+    }
     if (optionsMenu && editable) ModelReasoningSheet(
         models = models.ifEmpty { modelOptions.map { it.id to it.name } }, selected = inputDraft.model,
         current = currentModel, effort = level, overrideEffort = inputDraft.effort,
@@ -343,7 +370,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                     color = Color.Transparent,
                     shape = MaterialTheme.shapes.small,
                 ) {
-                    Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(command, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Text(description, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -359,6 +386,9 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
 @Composable internal fun PermissionPickerSheet(current: dev.remotegpt.app.PermissionSettings, onApply: (String, String) -> Unit, onDismiss: () -> Unit) {
     var approval by remember(current) { mutableStateOf(current.approval) }
     var sandbox by remember(current) { mutableStateOf(current.sandbox) }
+    var confirmDanger by remember { mutableStateOf(false) }
+    val newlyDangerous = (sandbox == "danger-full-access" && current.sandbox != "danger-full-access") ||
+        (approval == "never" && current.approval != "never")
     WorkbenchBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -397,13 +427,28 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             }
             Spacer(Modifier.height(8.dp))
             Button(
-                onClick = { onApply(approval, sandbox); onDismiss() },
+                onClick = {
+                    if (newlyDangerous) confirmDanger = true
+                    else { onApply(approval, sandbox); onDismiss() }
+                },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 48.dp),
             ) {
                 Text(tr(R.string.ui_save))
             }
         }
     }
+    if (confirmDanger) AlertDialog(
+        onDismissRequest = { confirmDanger = false },
+        title = { Text(tr(R.string.ui_permission_danger_confirm_title)) },
+        text = { Text(tr(R.string.ui_permission_danger_confirm_body)) },
+        confirmButton = {
+            TextButton(
+                onClick = { confirmDanger = false; onApply(approval, sandbox); onDismiss() },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) { Text(tr(R.string.ui_confirm)) }
+        },
+        dismissButton = { TextButton(onClick = { confirmDanger = false }) { Text(tr(R.string.ui_cancel)) } },
+    )
 }
 
 @Composable private fun PermissionOptionRow(label: String, detail: String, selected: Boolean, risky: Boolean, onClick: () -> Unit) {

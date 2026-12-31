@@ -33,14 +33,24 @@ class RemoteConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as RemoteApplication
+        val launchedForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_LAUNCH, false) == true
         if (intent?.action == ACTION_STOP) app.keepAliveRequested = false
         if (!app.keepAliveRequested) {
+            // If Android started this service via startForegroundService() and a stop raced ahead,
+            // fulfill the startForeground() contract briefly before stopping to prevent a crash.
+            if (launchedForeground && !running) {
+                createChannel()
+                if (promoteToForeground(notification(null))) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                }
+            }
             stopSelf(startId)
             return START_NOT_STICKY
         }
         if (running) return START_STICKY
         createChannel()
         if (!promoteToForeground(notification(null))) {
+            app.keepAliveRequested = false
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -54,6 +64,11 @@ class RemoteConnectionService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout reached for type=$fgsType; stopping cleanly")
+        stopSelf(startId)
     }
 
     private fun promoteToForeground(notification: Notification): Boolean = try {
@@ -117,14 +132,23 @@ class RemoteConnectionService : Service() {
         private const val CHANNEL_ID = "remote_connection"
         private const val NOTIFICATION_ID = 40
         private const val ACTION_STOP = "dev.remotegpt.app.STOP_BACKGROUND_CONNECTION"
+        private const val EXTRA_FOREGROUND_LAUNCH = "dev.remotegpt.app.extra.FOREGROUND_LAUNCH"
 
         fun start(context: Context) {
-            (context.applicationContext as RemoteApplication).keepAliveRequested = true
-            requestStart(context)
+            val app = context.applicationContext as RemoteApplication
+            app.keepAliveRequested = true
+            try {
+                requestStart(context)
+            } catch (e: Throwable) {
+                app.keepAliveRequested = false
+                throw e
+            }
         }
 
         internal fun requestStart(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, RemoteConnectionService::class.java))
+            val intent = Intent(context, RemoteConnectionService::class.java)
+                .putExtra(EXTRA_FOREGROUND_LAUNCH, true)
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {

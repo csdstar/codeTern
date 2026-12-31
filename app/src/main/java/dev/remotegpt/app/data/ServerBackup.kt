@@ -1,5 +1,6 @@
 package dev.remotegpt.app.data
 
+import dev.remotegpt.app.HostProfilePolicy
 import dev.remotegpt.client.AuthKind
 import dev.remotegpt.client.Credential
 import dev.remotegpt.client.HostProfile
@@ -14,61 +15,76 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** A plan never reuses local IDs supplied by a file. Credentials are staged before the Room commit. */
+/** Only newly allocated credential IDs may be touched until all host rows are committed in Room. */
 internal class RestorePlan(
     val hosts: List<HostProfile>, val secrets: Map<String, Credential>,
     val retiredIds: Set<String>, val replacements: Set<String>, val skipped: Int,
-)
+) {
+    // The caller keeps this short commit non-cancellable. No picker or password prompt runs here.
+    suspend fun commit(save: (String, Credential) -> Unit, remove: (String) -> Unit, writeHosts: suspend () -> Unit): Boolean {
+        val staged = mutableListOf<String>()
+        try {
+            for ((id, value) in secrets) {
+                staged += id // A storage provider can report failure even after writing.
+                save(id, value)
+            }
+            writeHosts()
+        } catch (e: Exception) {
+            staged.forEach { runCatching { remove(it) } }
+            throw e
+        }
+        // Never roll back committed host rows if deletion of an unreferenced encrypted record fails.
+        var clean = true
+        for (id in retiredIds) {
+            try { remove(id) } catch (_: Exception) { clean = false }
+        }
+        return clean
+    }
+}
 
 // Keep credentials out of HostProfile, Room, Intent extras and saved state.
 @Serializable private class PortableSecret(val key: String, val password: String, val passphrase: String) {
-    fun forEndpoint(endpoint: SshEndpoint) = when (endpoint.auth) {
-        AuthKind.PASSWORD -> Credential(password = password)
-        AuthKind.PRIVATE_KEY -> Credential(privateKey = key, passphrase = passphrase)
-        AuthKind.INTERACTIVE -> Credential()
-    }
+    fun forEndpoint(endpoint: SshEndpoint) =
+        HostProfilePolicy.scrubCredential(endpoint.auth, Credential(key, password, passphrase))
 }
 
 @Serializable private class Payload(val settings: String, val credentials: List<List<PortableSecret>>)
 
 internal class ServerBackup private constructor(
-    private val profiles: List<HostProfile>, private val credentials: List<List<PortableSecret>>?,
+    private val settings: HostProfileBackup, private val credentials: List<List<PortableSecret>>?,
 ) {
-    private fun HostProfile.route() = (jumps + endpoint).map { it.copy(credentialId = "") }
-    private fun HostProfile.identity() = name to route()
-    private fun HostProfile.settings() = copy(id = "", jumps = route().dropLast(1), endpoint = endpoint.copy(credentialId = ""))
+    private fun HostProfile.route() = name to (jumps + endpoint).map { it.copy(credentialId = "") }
 
     fun plan(existing: List<HostProfile>, overwrite: Boolean): RestorePlan {
-        val known = existing.mapTo(mutableSetOf()) { it.settings() }
-        val byRoute = existing.groupBy { it.identity() }
-        val seen = mutableSetOf<HostProfile>()
+        val entries = settings.indexedProfiles(if (overwrite) emptyList() else existing)
+        val byRoute = if (overwrite) existing.groupBy { it.route() } else emptyMap()
         val replacements = mutableSetOf<String>()
         val writes = mutableMapOf<String, Credential>()
-        val hosts = mutableListOf<HostProfile>()
-        profiles.forEachIndexed { index, incoming ->
-            val settings = incoming.settings()
-            if (!seen.add(settings)) return@forEachIndexed
-            if (!overwrite && settings in known) return@forEachIndexed
-            val matches = byRoute[incoming.identity()].orEmpty()
-            val old = if (overwrite) {
-                val exact = matches.filter { it.settings() == settings }
-                val candidates = exact.ifEmpty { matches }
-                require(candidates.size <= 1) { "Ambiguous existing route" }
-                candidates.singleOrNull()
-            } else null
-            if (old != null) require(replacements.add(old.id)) { "Ambiguous incoming route" }
+        val hosts = entries.map { (index, incoming) ->
+            val matches = byRoute[incoming.route()].orEmpty()
+            val exact = matches.filter { it.codexPath == incoming.codexPath &&
+                it.socketPath == incoming.socketPath && it.defaultCwd == incoming.defaultCwd }
+            val candidates = exact.ifEmpty { matches }
+            if (candidates.size > 1) throw AmbiguousRestore()
+            val old = candidates.singleOrNull()
+            if (old != null && !replacements.add(old.id)) throw AmbiguousRestore()
             val prior = old?.let { it.jumps + it.endpoint }
             val endpoints = (incoming.jumps + incoming.endpoint).mapIndexed { i, endpoint ->
-                val credential = credentials?.get(index)?.get(i)?.forEndpoint(endpoint)
-                if (credential == null || credential == Credential()) prior?.get(i) ?: endpoint
-                else endpoint.also { writes[it.credentialId] = credential }
+                val secret = credentials?.get(index)?.get(i)?.forEndpoint(endpoint)
+                if (endpoint.auth == AuthKind.INTERACTIVE) endpoint
+                else if (secret == null || HostProfilePolicy.shouldRemoveSecret(endpoint.auth, secret) ||
+                    endpoint.auth == AuthKind.PRIVATE_KEY && secret.privateKey.isBlank()) {
+                    prior?.get(i) ?: endpoint
+                } else endpoint.also { writes[it.credentialId] = secret }
             }
-            hosts += incoming.copy(id = old?.id ?: incoming.id, endpoint = endpoints.last(), jumps = endpoints.dropLast(1))
+            incoming.copy(id = old?.id ?: incoming.id, endpoint = endpoints.last(), jumps = endpoints.dropLast(1))
         }
         fun ids(list: List<HostProfile>) = list.flatMap { it.jumps + it.endpoint }.mapTo(mutableSetOf()) { it.credentialId }
         val retired = ids(existing) - ids(existing.filterNot { it.id in replacements } + hosts)
-        return RestorePlan(hosts, writes, retired, replacements, profiles.size - hosts.size)
+        return RestorePlan(hosts, writes, retired, replacements, settings.profileCount - hosts.size)
     }
+
+    class AmbiguousRestore : IllegalArgumentException()
 
     companion object {
         const val MAX_BYTES = 8 * 1024 * 1024
@@ -79,10 +95,10 @@ internal class ServerBackup private constructor(
         private const val NONCE = 12
         private val random = SecureRandom()
 
-        fun encrypted(file: ByteArray) = file.size >= magic.size && file.copyOfRange(0, magic.size).contentEquals(magic)
+        fun encrypted(file: ByteArray) = file.size >= magic.size && magic.indices.all { file[it] == magic[it] }
 
         private fun cipher(mode: Int, password: CharArray, salt: ByteArray, iv: ByteArray): Cipher {
-            require(password.size in 10..512)
+            require(password.size in 10..512 && password.any { !it.isWhitespace() })
             val spec = PBEKeySpec(password, salt, 600_000, 256)
             val bytes = try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
                 finally { spec.clearPassword() }
@@ -97,11 +113,15 @@ internal class ServerBackup private constructor(
         fun encrypt(profiles: List<HostProfile>, password: CharArray, read: (String) -> Credential): ByteArray {
             val salt = ByteArray(SALT).also(random::nextBytes)
             val iv = ByteArray(NONCE).also(random::nextBytes)
+            var budget = MAX_BYTES
             val payload = Payload(HostProfileBackup.encode(profiles).decodeToString(), profiles.map { host ->
                 (host.jumps + host.endpoint).map { endpoint ->
-                    val secret = if (endpoint.auth == AuthKind.INTERACTIVE) Credential() else read(endpoint.credentialId)
-                    val key = endpoint.auth == AuthKind.PRIVATE_KEY
-                    PortableSecret(if (key) secret.privateKey else "", if (key) "" else secret.password, if (key) secret.passphrase else "")
+                    val secret = if (endpoint.auth == AuthKind.INTERACTIVE) Credential()
+                        else HostProfilePolicy.scrubCredential(endpoint.auth, read(endpoint.credentialId))
+                    // Bound the materialized credentials even when many profiles share a large key.
+                    budget -= secret.privateKey.length + secret.password.length + secret.passphrase.length
+                    require(budget >= 0)
+                    PortableSecret(secret.privateKey, secret.password, secret.passphrase)
                 }
             })
             val plain = Json.encodeToString(payload).encodeToByteArray()
@@ -115,7 +135,7 @@ internal class ServerBackup private constructor(
             require(file.size <= MAX_BYTES)
             if (!encrypted(file)) {
                 require(password == null)
-                return ServerBackup(HostProfileBackup.decode(file.inputStream()).allProfiles(), null)
+                return ServerBackup(HostProfileBackup.decode(file.inputStream()), null)
             }
             val nonceStart = header.size + SALT
             val start = nonceStart + NONCE
@@ -125,10 +145,9 @@ internal class ServerBackup private constructor(
                 .doFinal(file, start, file.size - start)
             try {
                 val payload = Json.decodeFromString<Payload>(plain.decodeToString(throwOnInvalidSequence = true))
-                val profiles = HostProfileBackup.decode(payload.settings.byteInputStream()).allProfiles()
-                require(payload.credentials.size == profiles.size)
-                profiles.forEachIndexed { i, profile -> require(payload.credentials[i].size == profile.jumps.size + 1) }
-                return ServerBackup(profiles, payload.credentials)
+                val settings = HostProfileBackup.decode(payload.settings.byteInputStream())
+                settings.validateCredentialCounts(payload.credentials.map { it.size })
+                return ServerBackup(settings, payload.credentials)
             } finally { plain.fill(0) }
         }
     }

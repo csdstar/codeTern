@@ -4,9 +4,9 @@ CodeTern is distributed under GPL-3.0-only.
 
 ## Origin and modifications
 
-CodeTern is an independently maintained derivative of [GHub](https://github.com/iawnix/GHub) by iawnix and contributors, based on version 0.1.64 (revision eae987b). GHub is distributed under GPL-3.0-only. Original notices and applicable third-party licenses are retained.
+CodeTern is an independently maintained derivative of [GHub](https://github.com/iawnix/GHub) by iawnix and contributors, originally based on version 0.1.64 (revision eae987b) and updated to [revision 1a8bd1b](https://github.com/iawnix/GHub/commit/1a8bd1bb79224f7de57d054ca2a309affaf0ac7e). GHub is distributed under GPL-3.0-only. Original notices and applicable third-party licenses are retained.
 
-The CodeTern contributors modified this work on 2026-12-28 and 2026-12-29. Changes include the Android identity and artwork, session selection, search, execution summaries, access recovery, message queues, model and reasoning controls, interactive questions, file editing, and SSH import and backup. The SSH profile format also incorporates work by Infinifar in [GHub PR 22](https://github.com/iawnix/GHub/pull/22).
+The CodeTern contributors modified this work on 2026-12-28, 2026-12-29 and 2026-12-31. Changes include the Android identity and artwork, session selection, search, execution summaries, access recovery, message queues, model and reasoning controls, interactive questions, file editing, SSH import and backup, mobile history synchronization and session status. Changes by Infinifar include the SSH profile format, fork grouping, quota display and dynamic tool handling in [GHub PRs 19–23](https://github.com/iawnix/GHub/pulls?q=is%3Apr+author%3AInfinifar). Shared socket and writer-conflict support follows [GHub PR 25](https://github.com/iawnix/GHub/pull/25). The complete Git history retains the original commits and attribution.
 
 CodeTern is independent of OpenAI. Codex is a trademark of OpenAI. This software comes without warranty to the extent permitted by law. The GPL-3.0-only license is included with the source and in the app.
 

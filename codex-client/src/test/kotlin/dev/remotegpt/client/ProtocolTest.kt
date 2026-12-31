@@ -22,7 +22,7 @@ private class FixtureTransport(override var isOpen: Boolean = true) : MessageTra
 }
 
 class ProtocolTest {
-    @Test fun dynamicToolRejectionDoesNotEchoArgumentsOrGrantPermission() = runTest {
+    @Test fun observingDynamicToolsDoesNotEchoArgumentsOrClaimTheReply() = runTest {
         val transport = FixtureTransport()
         val rpc = RpcClient(transport)
         rpc.connect()
@@ -30,11 +30,10 @@ class ProtocolTest {
         val request = (rpc.events.receive() as RpcEvent.Request).request
         assertEquals("desktop.draw", request.unavailableToolLabel)
         assertFalse(request.supportedApproval)
+        val sentBefore = transport.sent.size
         rpc.rejectUnsupported(request)
-        val reply = transport.sent.last()
-        assertEquals(-32601, reply.obj("error")["code"]?.jsonPrimitive?.int)
-        assertFalse(reply.containsKey("result"))
-        assertFalse(reply.toString().contains("private-payload"))
+        assertEquals(sentBefore, transport.sent.size)
+        assertFalse(transport.sent.any { "private-payload" in it.toString() })
         rpc.close()
     }
 
@@ -129,7 +128,7 @@ class ProtocolTest {
         val transport = FixtureTransport()
         val rpc = RpcClient(transport)
         rpc.connect()
-        val result = async { CodexApi(rpc).rateLimits() }
+        val result = async { CodexApi(rpc).accountRateLimits() }
         yield()
         val request = transport.sent.last()
         assertEquals("account/rateLimits/read", request.string("method"))
@@ -137,7 +136,7 @@ class ProtocolTest {
         transport.respond(request, buildJsonObject {
             putJsonObject("rateLimits") { putJsonObject("primary") { put("usedPercent", 27) } }
         })
-        assertEquals(27, result.await().single().usedPercent)
+        assertEquals(27, result.await()?.primary?.usedPercent)
         assertEquals(listOf("account/rateLimits/read"), transport.sent.drop(2).map { it.string("method") })
         rpc.close()
     }
@@ -163,6 +162,23 @@ class ProtocolTest {
         assertNull(wireJson.decodeFromString<FileEdit>("""{"path":"example","diff":"raw"}""").lineCounts)
     }
 
+    @Test fun `thread summaries carry source thread ids alongside their real cwd`() {
+        val cwd = "/home/dev/.codex/worktrees/6a45/project-name"
+        val raw = buildJsonObject {
+            put("id", "fork")
+            put("cwd", cwd)
+            put("forkedFromId", "parent")
+        }
+        val summary = threadSummary(raw)
+        assertEquals("parent", summary.forkedFromId)
+        assertEquals(cwd, summary.cwd)
+        assertEquals(summary, wireJson.decodeFromString<ThreadSummary>(wireJson.encodeToString(ThreadSummary.serializer(), summary)))
+        assertNull(threadSummary(JsonObject(raw - "forkedFromId")).forkedFromId)
+        assertNull(threadSummary(JsonObject(raw + ("forkedFromId" to JsonNull))).forkedFromId)
+        assertNull(threadSummary(JsonObject(raw + ("forkedFromId" to JsonPrimitive("fork")))).forkedFromId)
+        assertNull(wireJson.decodeFromString<ThreadSummary>("""{"id":"old","title":"Old","cwd":"/project"}""").forkedFromId)
+    }
+
     @Test fun savedImagesAndToolFailuresKeepTheirMeaning() {
         val image = Timeline.parseItem(buildJsonObject {
             put("id", "i"); put("type", "imageGeneration"); put("savedPath", "/result.png")
@@ -179,7 +195,12 @@ class ProtocolTest {
     @Test fun restoreFailuresRetainTheirRecoveryCategory() {
         assertEquals(RestoreFailure.NETWORK, restoreFailure(java.net.SocketException()))
         assertEquals(RestoreFailure.SERVER, restoreFailure(DaemonNotRunning()))
+        for (error in listOf(SharedSocketUnavailable(), SharedSocketAccessDenied(), SharedSocketInUse(), SharedSocketNotReady())) {
+            assertEquals(RestoreFailure.SERVER, restoreFailure(Exception(error)))
+        }
         assertEquals(RestoreFailure.MISSING, restoreFailure(ThreadUnavailable("t", Exception())))
+        assertEquals(RestoreFailure.MISSING, restoreFailure(RpcException(-32600, "no rollout found for thread id t", "thread/resume")))
+        assertEquals(RestoreFailure.PROTOCOL, restoreFailure(RpcException(-32600, "thread t already has an active writer", "initialize")))
         assertEquals(RestoreFailure.PROTOCOL, restoreFailure(UnsupportedServer("old")))
         assertEquals(RestoreFailure.PROTOCOL, restoreFailure(RpcException(-32601, "unknown method")))
         assertEquals(RestoreFailure.OTHER, restoreFailure(Exception("unknown")))
@@ -197,14 +218,34 @@ class ProtocolTest {
             put("code", -32600)
             put("message", "thread t already has an active writer")
         }).toString())
+        val conflict = assertIs<RpcException>(opening.await().exceptionOrNull())
+        assertTrue(conflict.isThreadWriterConflict())
+        assertEquals(RestoreFailure.WRITER, restoreFailure(Exception(conflict)))
+        // The app decides whether to observe. Resuming by itself does not consume the error
+        // or silently open a second, independent read-only state.
+        assertEquals(listOf("thread/resume"), t.sent.drop(2).map { it.string("method") })
+        val read = async { api.savedHistory("t", Conversation("t"), append = false, polling = false) }
         yield()
-        assertEquals("thread/read", t.sent.last().string("method"))
-        t.respond(t.sent.last(), buildJsonObject { putJsonObject("thread") { put("id", "t") } })
-        val opened = opening.await().getOrThrow()
-        assertEquals("t", opened.summary.id)
-        assertEquals(-32600, opened.conflict?.code)
-        assertEquals(listOf("thread/resume", "thread/read"), t.sent.drop(2).map { it.string("method") })
+        t.respond(t.sent.last(), wireJson.parseToJsonElement("""
+            {"data":[{"id":"turn","status":"completed","items":[{"id":"m","type":"agentMessage","text":"saved"}]}]}
+        """).jsonObject)
+        assertEquals("saved", Timeline.history("t", read.await()).items.single().text)
+        assertEquals(listOf("thread/resume", "thread/turns/list"), t.sent.drop(2).map { it.string("method") })
         rpc.close()
+    }
+
+    @Test fun mismatchedResumedThreadIsNeverReturnedAsWritable() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val result = async { runCatching { CodexApi(rpc).resumeOrReadEmpty("requested") } }
+            yield()
+            transport.respond(transport.sent.last(), buildJsonObject { putJsonObject("thread") { put("id", "another") } })
+            val failure = assertIs<ClientStateException>(result.await().exceptionOrNull())
+            assertEquals(ClientErrorCode.THREAD_ID_MISMATCH, failure.code)
+            assertEquals(RestoreFailure.PROTOCOL, restoreFailure(failure))
+            assertEquals(listOf("thread/resume"), transport.sent.drop(2).map { it.string("method") })
+        }
     }
 
     @Test fun writerConflictIsNotInferredFromAllInvalidRequestErrors() = runTest {
@@ -217,9 +258,97 @@ class ProtocolTest {
             put("code", -32600)
             put("message", "configuration missing")
         }).toString())
-        assertIs<RpcException>(opening.await().exceptionOrNull())
+        val error = assertIs<RpcException>(opening.await().exceptionOrNull())
+        assertFalse(error.isThreadWriterConflict())
+        assertEquals(RestoreFailure.PROTOCOL, restoreFailure(error))
         assertEquals("thread/resume", t.sent.last().string("method"))
         rpc.close()
+    }
+
+    @Test fun `a thread writer conflict leaves the shared connection usable`() = runTest {
+        val transport = FixtureTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        val restore = async { runCatching { api.resumeOrReadEmpty("locked-thread") } }
+        yield()
+        val request = transport.sent.last()
+        assertEquals("thread/resume", request.string("method"))
+        transport.incoming(jsonObject("id" to request["id"], "error" to buildJsonObject {
+            put("code", -32603)
+            put("message", "failed to resume thread: thread-store conflict: thread locked-thread already has an active writer")
+        }).toString())
+        assertTrue(assertIs<RpcException>(restore.await().exceptionOrNull()).isThreadWriterConflict())
+        assertTrue(rpc.isConnected)
+        assertEquals(1, transport.sent.count { it.string("method")?.startsWith("thread/") == true })
+
+        val other = async { api.read("another-thread") }
+        yield()
+        transport.respond(transport.sent.last(), buildJsonObject { put("threadId", "another-thread") })
+        assertEquals("another-thread", other.await().string("threadId"))
+        rpc.close()
+    }
+
+    @Test fun `saved history refreshes the latest turn without resuming or writing`() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            fun page(vararg ids: String) = buildJsonObject {
+                put("nextCursor", "older")
+                putJsonArray("data") { ids.forEach { id -> addJsonObject {
+                    put("id", id); put("status", "completed")
+                    putJsonArray("items") { addJsonObject {
+                        put("id", "reply"); put("type", "agentMessage"); put("text", "Updated $id")
+                    } }
+                } } }
+            }
+            suspend fun respond(limit: Int, data: JsonObject, cursor: String? = null) {
+                yield()
+                val request = transport.sent.last()
+                assertEquals("thread/turns/list", request.string("method"))
+                val params = request.obj("params")
+                assertEquals("locked", params.string("threadId"))
+                assertEquals("full", params.string("itemsView"))
+                assertEquals("desc", params.string("sortDirection"))
+                assertEquals(limit.toString(), params.string("limit"))
+                assertEquals(cursor, params.string("cursor"))
+                transport.respond(request, data)
+            }
+            var current = Conversation("locked")
+            val first = async { api.savedHistory("locked", current, append = false, polling = false) }
+            respond(20, page("b", "a"))
+            current = Timeline.history("locked", first.await())
+            current = current.copy(items = current.items.map { it.copy(text = "cached") })
+            val same = async { api.savedHistory("locked", current, append = false, polling = true) }
+            respond(1, page("b"))
+            current = Timeline.refresh(current, current, Timeline.history("locked", same.await()))
+            assertEquals(listOf("cached", "Updated b"), current.items.map { it.text })
+            val changed = async { api.savedHistory("locked", current, append = false, polling = true) }
+            respond(1, page("d"))
+            respond(20, page("d", "c", "b"))
+            current = Timeline.refresh(current, current, Timeline.history("locked", changed.await()))
+            assertEquals(listOf("a", "b", "c", "d"), current.items.map { it.turnId })
+            val more = async { api.savedHistory("locked", current, append = true, polling = false) }
+            respond(20, page("start"), "older")
+            assertEquals("start", Timeline.older(current, Timeline.history("locked", more.await())).items.first().turnId)
+            for (incomplete in listOf(jsonObject(), page(), jsonObject("data" to JsonArray(listOf(jsonObject("id" to str("d"))))))) {
+                val failed = async { runCatching { api.savedHistory("locked", current, append = false, polling = false) } }
+                respond(20, incomplete)
+                assertIs<IllegalStateException>(failed.await().exceptionOrNull())
+            }
+            assertEquals(List(8) { "thread/turns/list" }, transport.sent.drop(2).map { it.string("method") })
+        }
+    }
+
+    @Test fun `writer errors are recognized without matching unrelated RPC failures`() {
+        assertTrue(RpcException(-32600, "thread a-123 already has an active writer", "thread/resume").isThreadWriterConflict())
+        assertTrue(RpcException(-32603, "thread-store conflict: thread a-123 already has an active writer", "turn/start").isThreadWriterConflict())
+        for (method in listOf("thread/name/set", "thread/resume", "turn/start", "turn/steer")) {
+            assertFalse(RpcException(-32603, "thread-store conflict: stale metadata revision", method).isThreadWriterConflict())
+        }
+        assertFalse(RpcException(-32603, "thread a-123 already has an active writer", "initialize").isThreadWriterConflict())
+        assertFalse(RpcException(-32600, "no rollout found for thread id a-123", "thread/resume").isThreadWriterConflict())
     }
 
     @Test fun `plan and execute turns carry real mode settings while ordinary turns inherit`() = runTest {
@@ -300,6 +429,86 @@ class ProtocolTest {
         t.respond(t.sent.last(), buildJsonObject { }); clearing.await()
         assertTrue(t.sent.none { it.string("method") == "turn/start" })
         rpc.close()
+    }
+
+    @Test fun `Pro account rate limits prefer the Codex bucket and keep independent limits separate`() = runTest {
+        val transport = FixtureTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        val reading = async { CodexApi(rpc).accountRateLimits() }
+        yield()
+        val request = transport.sent.last()
+        assertEquals("account/rateLimits/read", request.string("method"))
+        transport.respond(request, wireJson.parseToJsonElement("""
+            {
+              "rateLimits": {"planType": "pro", "primary": {"usedPercent": 90}},
+              "rateLimitsByLimitId": {
+                "example-model": {
+                  "limitId": "example-model", "limitName": " Example model ",
+                  "planType": "pro", "primary": {"usedPercent": 85}
+                },
+                "codex": {
+                  "planType": "pro",
+                  "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1790000000},
+                  "secondary": {"usedPercent": 0, "windowDurationMins": 10080, "resetsAt": null}
+                }
+              }
+            }
+        """).jsonObject)
+        assertEquals(
+            AccountRateLimits(RateLimitWindow(25, 300, 1790000000), RateLimitWindow(0, 10080, null),
+                planType = "pro", additionalBuckets = listOf(
+                    AccountRateLimitBucket("example-model", "Example model", RateLimitWindow(85, null, null), null),
+                )),
+            reading.await(),
+        )
+        rpc.close()
+    }
+
+    @Test fun `legacy quota can report a single window and missing quotas remain unavailable`() {
+        fun parse(json: String) = parseAccountRateLimits(wireJson.parseToJsonElement(json).jsonObject)
+
+        assertEquals(AccountRateLimits(null, RateLimitWindow(50, null, null)),
+            parse("""{"rateLimits":{"primary":null,"secondary":{"usedPercent":50}}}"""))
+        assertNull(parse("""{"rateLimits":{"primary":{"windowDurationMins":300}}}"""))
+        assertEquals(AccountRateLimits(null, null, additionalBuckets = listOf(
+            AccountRateLimitBucket("another-meter", null, RateLimitWindow(25, null, null), null),
+        )), parse("""{"rateLimits":{"limitId":"another-meter","primary":{"usedPercent":25}}}"""))
+        assertNull(parse("""{"rateLimits":{"limitId":true,"primary":{"usedPercent":25}}}"""))
+        assertNull(parse("""{"rateLimits":null,"rateLimitsByLimitId":null}"""))
+    }
+
+    @Test fun `independent-only quotas tolerate missing labels and deduplicate the legacy mirror and aliases`() {
+        val limits = assertNotNull(parseAccountRateLimits(wireJson.parseToJsonElement("""
+            {
+              "rateLimits": {"limitId": "example-model", "planType": "promax", "primary": {"usedPercent": 99}},
+              "rateLimitsByLimitId": {
+                "codex": {"limitId": "third-meter", "primary": {"usedPercent": 5}},
+                "example-alias": {"limitId": "example-model", "primary": {"usedPercent": 22}},
+                "example-model": {"limitName": "  ", "primary": {"usedPercent": 0, "resetsAt": 0}},
+                "invalid": {"limitName": "Invalid", "primary": {"usedPercent": -1}},
+                "invalid-type": "unavailable"
+              }
+            }
+        """).jsonObject))
+
+        assertNull(limits.primary)
+        assertNull(limits.secondary)
+        assertEquals("promax", limits.planType)
+        assertEquals(listOf(
+            AccountRateLimitBucket("example-model", null, RateLimitWindow(0, null, null), null),
+            AccountRateLimitBucket("third-meter", null, RateLimitWindow(5, null, null), null),
+        ), limits.additionalBuckets)
+    }
+
+    @Test fun `quota plan metadata remains available without usage windows`() {
+        fun parsePlan(plan: String) = parseAccountRateLimits(wireJson.parseToJsonElement(
+            """{"rateLimits":{"planType":"$plan"},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":null}}}}""",
+        ).jsonObject)
+
+        assertEquals(AccountRateLimits(null, null, planType = "prolite"), parsePlan("prolite"))
+        assertEquals(AccountRateLimits(null, null, planType = "future_plan"), parsePlan("future_plan"))
+        assertNull(parsePlan("unknown"))
     }
 
     @Test fun `traffic sizes match UTF8 without exposing message contents`() = runTest {
@@ -549,6 +758,46 @@ class ProtocolTest {
         rpc.rejectUnsupported(req)
         assertEquals(-32601, t.sent.last().obj("error")["code"]?.jsonPrimitive?.int)
         assertFalse(t.sent.last().containsKey("result")); rpc.close()
+    }
+
+    @Test fun `dynamic tools display their qualified name without taking the shared request`() = runTest {
+        val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect()
+        val sentBeforeCall = t.sent.toList()
+        t.incoming("""{"id":78,"method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","callId":"call","namespace":"desktop","tool":"choose","arguments":{"value":"private"}}}""")
+        val request = (rpc.events.receive() as RpcEvent.Request).request
+        assertTrue(request.isDynamicToolCall)
+        assertFalse(request.supportedApproval)
+        assertNull(request.userQuestions)
+        assertEquals("desktop.choose", request.dynamicToolName)
+        assertEquals("choose", request.copy(params = JsonObject(request.params - "namespace")).dynamicToolName)
+        assertNull(request.copy(params = JsonObject(request.params - "tool")).dynamicToolName)
+        assertNull(request.copy(method = "future/request").dynamicToolName)
+
+        rpc.rejectUnsupported(request)
+        assertEquals(sentBeforeCall, t.sent)
+
+        t.incoming("""{"method":"serverRequest/resolved","params":{"requestId":78,"threadId":"thread"}}""")
+        assertEquals("serverRequest/resolved", assertIs<RpcEvent.Notification>(rpc.events.receive()).method)
+        rpc.rejectUnsupported(request)
+        assertEquals(sentBeforeCall, t.sent)
+        assertTrue(rpc.isConnected)
+        rpc.close()
+    }
+
+    @Test fun `stop a turn while a dynamic tool request is waiting`() = runTest {
+        val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect()
+        t.incoming("""{"id":78,"method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","tool":"desktop"}}""")
+        assertTrue(assertIs<RpcEvent.Request>(rpc.events.receive()).request.isDynamicToolCall)
+
+        val stopped = async { CodexApi(rpc).interrupt("thread", "turn") }
+        yield()
+        val stop = t.sent.last()
+        assertEquals("turn/interrupt", stop.string("method"))
+        assertEquals("thread", stop.obj("params").string("threadId"))
+        assertEquals("turn", stop.obj("params").string("turnId"))
+        t.respond(stop, buildJsonObject {})
+        stopped.await()
+        rpc.close()
     }
 
     @Test fun `transport disconnection releases pending requests`() = runTest {

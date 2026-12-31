@@ -39,8 +39,8 @@ class SwipeArchiveRowTest {
 
     @Test fun onlineReadOnlyUnavailableAndOtherThreadProblemsBlockArchiveOnlyForThatSession() {
         assertTrue(online.canSwipeArchive(thread))
-        for (problem in listOf(ThreadProblem("occupied", readOnly = true),
-            ThreadProblem("gone", unavailable = true), ThreadProblem("sync", syncFailed = true), ThreadProblem("other"))) {
+        for (problem in listOf(ThreadProblem("occupied", writerConflict = true),
+            ThreadProblem("gone", unavailable = true), ThreadProblem("sync"))) {
             assertFalse(online.copy(threadProblems = mapOf("a" to problem)).canSwipeArchive(thread))
             assertTrue(online.copy(threadProblems = mapOf("other" to problem)).canSwipeArchive(thread))
         }

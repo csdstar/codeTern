@@ -77,6 +77,7 @@ class DesignPreviewActivity : androidx.appcompat.app.AppCompatActivity() {
     if (initialScreen == "math") { MathGallery(); return@WorkbenchTheme }
     if (initialScreen == "markdown") { MarkdownGallery(); return@WorkbenchTheme }
     if (initialScreen == "code") { CodeGallery(); return@WorkbenchTheme }
+    if (initialScreen == "chat-reading") { ConversationReadingGallery(); return@WorkbenchTheme }
     if (initialScreen.startsWith("terminal")) { TerminalGallery(initialScreen == "terminal-multi"); return@WorkbenchTheme }
     val projects = listOf(ProjectProfile("/home/dev/codetern", "CodeTern"), ProjectProfile("/home/dev/website", "个人网站"), ProjectProfile("/home/dev/api-service", "API 服务"))
     val threads = listOf(
@@ -101,7 +102,7 @@ class DesignPreviewActivity : androidx.appcompat.app.AppCompatActivity() {
     if (screen == "settings") { SettingsScreen(theme, 1, false, back, {}, { screen = "hosts" }, {}, {}, {}, {}); return@WorkbenchTheme }
     if (screen == "hosts") {
         HostsScreen(listOf(sampleHost), mapOf("demo" to sampleWorkspace), back, { screen = "host" },
-            onAdd = {}, onExport = {}, onFullExport = {}, onImport = {})
+            onAdd = {}, onExport = {}, onImport = {}, onFullExport = {}, onConfig = {})
         return@WorkbenchTheme
     }
     if (screen == "host") { HostDetailsScreen(sampleHost, sampleWorkspace, back, {}, {}, {}); return@WorkbenchTheme }

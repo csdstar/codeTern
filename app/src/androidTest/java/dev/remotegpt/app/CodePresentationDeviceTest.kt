@@ -59,11 +59,11 @@ class CodePresentationDeviceTest {
             executionStatus = "failed", commandExecution = CommandExecutionDetails(command, exitCode = 1))
         compose.setContent { WorkbenchTheme { Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { TurnContent(listOf(item), false, {}) } } }
         compose.onNodeWithText("BUILD FAILED").assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.ui_failed_operations_view_details, 1)).performClick()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.ui_failed_operations_count, 1, 1)).performClick()
         compose.onNodeWithText(label(R.string.ui_command_execution)).performClick()
         awaitText("BUILD FAILED")
         compose.onNodeWithText("BUILD FAILED").assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.ui_failed_operations_view_details, 1)).performScrollTo().performClick()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.ui_failed_operations_count, 1, 1)).performScrollTo().performClick()
         compose.onNodeWithText("BUILD FAILED").assertDoesNotExist()
     }
 

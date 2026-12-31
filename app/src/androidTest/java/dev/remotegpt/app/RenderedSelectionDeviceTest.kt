@@ -22,10 +22,10 @@ class RenderedSelectionDeviceTest {
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as RemoteApplication
     private val formula = "\\[\\frac{a}{b}\\]"
     private val inline = "\\(x_i^2\\)"
-    private fun render(text: String) {
+    private fun render(text: String, next: TimelineItem? = null) {
         val item = TimelineItem("answer", "turn", "agentMessage", text, true)
         val ws = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = "history",
-            conversations = mapOf("history" to Conversation("history", listOf(item))))
+            conversations = mapOf("history" to Conversation("history", listOfNotNull(item, next))))
         val state = WorkbenchState(activeHost = "local", workspaces = mapOf("local" to ws))
         compose.setContent { WorkbenchTheme { ChatScreen(state, app.workbench(), {}, {}, {}) } }
         compose.waitUntil(12_000) {
@@ -40,6 +40,20 @@ class RenderedSelectionDeviceTest {
             (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                 .primaryClip!!.getItemAt(0).text.toString()
         }
+    }
+
+    @Test fun draggingIntoAnotherReplyWithTheSameItemIdStopsAtTheTurnBoundary() {
+        render("Alpha\n\n$formula", TimelineItem("answer", "other-turn", "agentMessage", "Next reply", true))
+        val first = compose.onNodeWithText("Alpha", useUnmergedTree = true)
+        val next = compose.onNodeWithText("Next reply", useUnmergedTree = true)
+        val offset = next.fetchSemanticsNode().boundsInRoot.center - first.fetchSemanticsNode().boundsInRoot.topLeft
+        first.performTouchInput {
+            down(Offset(3f, center.y))
+            advanceEventTime(800)
+            moveTo(offset, 80)
+            up()
+        }
+        assertEquals("Alpha\n\n$formula", copy())
     }
 
     @Test fun longPressOnDisplayMathCopiesItsOriginalDelimiters() {

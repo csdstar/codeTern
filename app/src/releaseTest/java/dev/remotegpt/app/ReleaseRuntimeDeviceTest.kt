@@ -37,7 +37,7 @@ class ReleaseRuntimeDeviceTest {
         try {
             click("release-code")
             click("Release code fixture")
-            click(label("ui_failed_operations_view_details", 1))
+            click(quantityLabel("ui_failed_operations_count", 1))
             click(label("ui_command_execution"))
             find(label("ui_exit_code", 7))
             click(label("ui_copy_command"))
@@ -195,6 +195,14 @@ class ReleaseRuntimeDeviceTest {
         val id = context.resources.getIdentifier(name, "string", context.packageName)
         check(id != 0) { "Missing UI resource: $name" }
         return context.getString(id, *args)
+    }
+
+    @android.annotation.SuppressLint("DiscouragedApi")
+    private fun quantityLabel(name: String, count: Int): String {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = context.resources.getIdentifier(name, "plurals", context.packageName)
+        check(id != 0) { "Missing UI resource: $name" }
+        return context.resources.getQuantityString(id, count, count)
     }
 
     private fun assertClipboard(expected: String) {

@@ -2,6 +2,7 @@ package dev.remotegpt.app
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,6 +17,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.remotegpt.client.ServerRequest
 import dev.remotegpt.client.string
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** What the task notifier should change in the system tray. Pure data, so the diffing is unit-testable. */
 internal sealed interface TaskNotice {
@@ -27,9 +34,12 @@ internal sealed interface TaskNotice {
     }
 
     data class Attention(val host: String, val thread: String, val title: String, val hostName: String,
-        val requestKey: String, val stableId: String, val question: Boolean, val detail: String?,
+        /** Null after reconnect if the request cannot be replayed because the thread is read-only. */
+        val requestKey: String?, val stableId: String, val question: Boolean, val detail: String?,
         /** A replay of an already announced request (for example after a reconnect): refresh without alerting. */
-        val silent: Boolean) : TaskNotice {
+        val silent: Boolean,
+        /** Only allow direct notification approval for short single-line commands without write/network escalation. */
+        val canApproveDirectly: Boolean = true) : TaskNotice {
         override val tag get() = attentionTag(host, stableId)
     }
 
@@ -64,11 +74,21 @@ internal class TaskNotificationTracker {
     private val results = mutableMapOf<String, String>()
     /** Attention tags already seen (posted, or shown in-app while foreground). */
     private val knownAttention = mutableMapOf<String, String>() // tag -> thread
-    /** Attention tags currently in the tray -> request key their actions target. */
-    private val postedAttention = mutableMapOf<String, String>()
+    /** Refresh a posted action silently if its request key or write access changes. */
+    private val postedAttention = mutableMapOf<String, Pair<String?, Boolean>>()
 
     fun update(state: WorkbenchState, foreground: Boolean): List<TaskNotice> {
         val notices = mutableListOf<TaskNotice>()
+        // Prune tracking entries for removed hosts so memory cannot grow without bound.
+        val activeHosts = state.workspaces.keys
+        results.keys.removeAll { key -> key.substringBefore('\u0000') !in activeHosts }
+        knownAttention.keys.filter { tag ->
+            val host = tag.removePrefix("attention:").substringBefore(':')
+            host !in activeHosts
+        }.forEach { tag ->
+            knownAttention.remove(tag)
+            if (postedAttention.remove(tag) != null) notices += TaskNotice.Dismiss(tag)
+        }
         state.workspaces.forEach { (host, ws) ->
             val hostName = state.profiles.firstOrNull { it.id == host }?.name.orEmpty()
             val viewing = foreground && state.activeHost == host && state.tab == WorkspaceTab.SESSIONS
@@ -105,7 +125,9 @@ internal class TaskNotificationTracker {
                 val thread = request.threadId
                 val inView = viewing && ws.selectedThread == thread
                 val notice = TaskNotice.Attention(host, thread, title(thread), hostName, request.key, stableId,
-                    question, requestDetail(request, question), silent = tag in knownAttention)
+                    question, requestDetail(request, question), silent = tag in knownAttention,
+                    canApproveDirectly = !ws.observing(thread) && canApproveDirectly(request, question))
+                val action = request.key to notice.canApproveDirectly
                 when {
                     inView -> {
                         knownAttention[tag] = thread
@@ -113,10 +135,10 @@ internal class TaskNotificationTracker {
                     }
                     tag !in knownAttention -> {
                         knownAttention[tag] = thread
-                        if (!foreground) { postedAttention[tag] = request.key; notices += notice }
+                        if (!foreground) { postedAttention[tag] = action; notices += notice }
                     }
-                    postedAttention[tag]?.let { it != request.key } == true -> {
-                        postedAttention[tag] = request.key
+                    postedAttention[tag]?.let { it != action } == true -> {
+                        postedAttention[tag] = action
                         notices += notice
                     }
                 }
@@ -125,6 +147,20 @@ internal class TaskNotificationTracker {
             // replay/history events have been applied, not merely when the transport is online.
             if (ws.connection == ConnectionStatus.ONLINE) {
                 val prefix = TaskNotice.attentionTag(host, "")
+                // There is no replay on this connection when another client holds the writer.
+                // Replace obsolete notification actions without keeping the old command or request key.
+                for ((tag, thread) in knownAttention) {
+                    if (!tag.startsWith(prefix) || tag in currentTags || thread !in ws.attentionSyncingThreads ||
+                        !ws.observing(thread) || tag !in postedAttention) continue
+                    if (viewing && ws.selectedThread == thread) {
+                        postedAttention.remove(tag)
+                        notices += TaskNotice.Dismiss(tag)
+                    } else if (postedAttention[tag]?.first != null) {
+                        postedAttention[tag] = null to false
+                        notices += TaskNotice.Attention(host, thread, title(thread), hostName, null, tag.removePrefix(prefix),
+                            question = false, detail = null, silent = true, canApproveDirectly = false)
+                    }
+                }
                 knownAttention.filter { (tag, thread) -> tag.startsWith(prefix) && tag !in currentTags &&
                     thread !in ws.attentionSyncingThreads }.keys.toList().forEach { tag ->
                     knownAttention -= tag
@@ -142,9 +178,26 @@ internal class TaskNotificationTracker {
             return if (request.threadId.isNotBlank() && !item.isNullOrBlank()) "${request.threadId}:$item" else request.key
         }
 
-        fun requestDetail(request: ServerRequest, question: Boolean): String? =
-            if (question) request.userQuestions?.firstOrNull()?.question
-            else request.command ?: request.reason
+        fun requestDetail(request: ServerRequest, question: Boolean): String? {
+            if (question) return request.userQuestions?.firstOrNull()?.question
+            val primary = request.command ?: request.reason
+            val contextLines = buildList {
+                primary?.takeIf { it.isNotBlank() }?.let(::add)
+                request.workingDirectory?.takeIf { it.isNotBlank() }?.let { add("cwd: $it") }
+                request.writeRoot?.takeIf { it.isNotBlank() }?.let { add("write: $it") }
+                request.networkHost?.takeIf { it.isNotBlank() }?.let { add("network: $it") }
+            }
+            return contextLines.joinToString("\n").takeIf { it.isNotBlank() }
+        }
+
+        fun canApproveDirectly(request: ServerRequest, question: Boolean): Boolean {
+            if (question) return false
+            if (request.method != "item/commandExecution/requestApproval") return false
+            if (!request.writeRoot.isNullOrBlank() || !request.networkHost.isNullOrBlank()) return false
+            val cmd = request.command ?: return false
+            if (cmd.length > 160 || '\n' in cmd || '\r' in cmd) return false
+            return cmd.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
+        }
     }
 }
 
@@ -175,33 +228,53 @@ internal class TaskNotifier(private val context: Context) {
             .setSmallIcon(R.drawable.ic_notification)
             .setAutoCancel(true)
             .setGroup(GROUP)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setSubText(hostName.takeIf { it.isNotBlank() })
             .setContentIntent(openThreadIntent(context, tag, host, thread))
 
-    private fun result(notice: TaskNotice.Result) =
-        base(CHANNEL_RESULTS, notice.tag, notice.host, notice.thread, notice.hostName)
-            .setContentTitle(notice.title.ifBlank { tr(R.string.notify_session_fallback) })
-            .setContentText(tr(if (notice.failed) R.string.notify_task_failed else R.string.notify_task_completed))
-            .setCategory(if (notice.failed) NotificationCompat.CATEGORY_ERROR else NotificationCompat.CATEGORY_STATUS)
+    private fun publicVersion(channel: String, text: String): Notification =
+        NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
+    private fun result(notice: TaskNotice.Result): Notification {
+        val statusText = tr(if (notice.failed) R.string.notify_task_failed else R.string.notify_task_completed)
+        return base(CHANNEL_RESULTS, notice.tag, notice.host, notice.thread, notice.hostName)
+            .setContentTitle(notice.title.ifBlank { tr(R.string.notify_session_fallback) })
+            .setContentText(statusText)
+            .setPublicVersion(publicVersion(CHANNEL_RESULTS, statusText))
+            .setCategory(if (notice.failed) NotificationCompat.CATEGORY_ERROR else NotificationCompat.CATEGORY_STATUS)
+            .build()
+    }
+
     internal fun attention(notice: TaskNotice.Attention): android.app.Notification {
+        if (notice.requestKey == null) {
+            val text = tr(R.string.observer_detail)
+            return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName)
+                .setContentTitle(notice.title.ifBlank { tr(R.string.ui_session_active_on_another_client) })
+                .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPublicVersion(publicVersion(CHANNEL_ATTENTION, text)).setSilent(true).build()
+        }
         val title = tr(if (notice.question) R.string.notify_question_title else R.string.notify_approval_title,
             notice.title.ifBlank { tr(R.string.notify_session_fallback) })
-        val text = notice.detail?.takeIf { it.isNotBlank() }
-            ?: tr(if (notice.question) R.string.notify_question_fallback else R.string.notify_approval_fallback)
+        val fallback = tr(if (notice.question) R.string.notify_question_fallback else R.string.notify_approval_fallback)
+        val text = notice.detail?.takeIf { it.isNotBlank() } ?: fallback
         return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPublicVersion(publicVersion(CHANNEL_ATTENTION, fallback))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOnlyAlertOnce(true)
             .setSilent(notice.silent)
             .apply {
-                // Questions need typed or multi-choice answers; they open the conversation instead.
+                // Questions need typed or multi-choice answers; complex/escalated approvals must be reviewed in-app.
                 if (!notice.question) {
-                    if (Build.VERSION.SDK_INT >= 31) {
+                    if (Build.VERSION.SDK_INT >= 31 && notice.canApproveDirectly) {
                         addAction(NotificationCompat.Action.Builder(0, tr(R.string.ui_allow_once), approvalIntent(notice, "accept"))
                             .setAuthenticationRequired(true).build())
                         addAction(NotificationCompat.Action.Builder(0, tr(R.string.ui_approval_decline_continue), approvalIntent(notice, "decline"))
@@ -237,13 +310,21 @@ internal class TaskNotifier(private val context: Context) {
         const val EXTRA_REQUEST = "dev.remotegpt.app.extra.REQUEST"
         const val EXTRA_DECISION = "dev.remotegpt.app.extra.DECISION"
         const val EXTRA_TAG = "dev.remotegpt.app.extra.TAG"
+        const val EXTRA_NONCE = "dev.remotegpt.app.extra.NONCE"
+        internal val launchNonce: String = UUID.randomUUID().toString()
 
         fun createChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL_RESULTS, tr(R.string.notify_channel_results),
-                NotificationManager.IMPORTANCE_DEFAULT).apply { description = tr(R.string.notify_channel_results_description) })
+                NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = tr(R.string.notify_channel_results_description)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            })
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ATTENTION, tr(R.string.notify_channel_attention),
-                NotificationManager.IMPORTANCE_HIGH).apply { description = tr(R.string.notify_channel_attention_description) })
+                NotificationManager.IMPORTANCE_HIGH).apply {
+                description = tr(R.string.notify_channel_attention_description)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            })
         }
 
         fun openThreadIntent(context: Context, tag: String, host: String, thread: String): PendingIntent {
@@ -252,6 +333,7 @@ internal class TaskNotifier(private val context: Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(EXTRA_HOST, host)
                 .putExtra(EXTRA_THREAD, thread)
+                .putExtra(EXTRA_NONCE, launchNonce)
             return PendingIntent.getActivity(context, tag.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
@@ -263,16 +345,26 @@ class TaskNotificationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != TaskNotifier.ACTION_APPROVE) return
         // Defense in depth: direct background approval is supported only with authenticated actions.
-        if (Build.VERSION.SDK_INT < 31 || context.getSystemService(KeyguardManager::class.java).isDeviceLocked ||
-            context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT < 31 || keyguard.isDeviceLocked || keyguard.isKeyguardLocked) return
         val host = intent.getStringExtra(TaskNotifier.EXTRA_HOST) ?: return
         val key = intent.getStringExtra(TaskNotifier.EXTRA_REQUEST) ?: return
         val decision = intent.getStringExtra(TaskNotifier.EXTRA_DECISION)?.takeIf { it in setOf("accept", "decline") } ?: return
         val workbench = (context.applicationContext as RemoteApplication).workbench()
-        // On success the request becomes "submitted" and the tracker dismisses the notification;
-        // the daemon's serverRequest/resolved confirms it. Offline, the request stays pending remotely.
-        if (!workbench.approveFromNotification(host, key, decision)) {
+        // Keep the receiver process alive briefly via goAsync() so the WebSocket write thread can flush the SSH packet.
+        val pendingResult = goAsync()
+        val ok = workbench.approveFromNotification(host, key, decision)
+        if (!ok) {
             Toast.makeText(context, tr(R.string.notify_approval_unavailable), Toast.LENGTH_LONG).show()
+            pendingResult.finish()
+            return
         }
+        receiverScope.launch {
+            try { delay(1_500) } finally { pendingResult.finish() }
+        }
+    }
+
+    private companion object {
+        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

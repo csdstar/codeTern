@@ -38,7 +38,7 @@ class DynamicToolCallDeviceTest {
             TurnContent(listOf(item), false, {})
         } } }
         compose.onNodeWithText(label(R.string.ui_execution_details_includes_unsupported_types)).assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.ui_failed_operations_view_details, 1)).performClick()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.ui_failed_operations_count, 1, 1)).performClick()
         compose.onNodeWithText("tools.search").performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.task_failed)).assertExists()
         compose.onNodeWithContentDescription(label(R.string.ui_copy_tool_arguments)).performScrollTo().performClick()

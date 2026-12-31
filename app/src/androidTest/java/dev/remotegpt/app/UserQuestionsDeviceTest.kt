@@ -103,6 +103,21 @@ class UserQuestionsDeviceTest {
         compose.onAllNodes(hasText(label(R.string.ui_question_skip)) and isEnabled()).assertCountEquals(0)
     }
 
+    @Test fun secretPageProtectsTheWholeRequestAndReleasesProtectionWhenItLeaves() {
+        val pending = mutableStateOf(PendingQuestions(request(listOf(scope, details.copy(isSecret = true)))))
+        var screenProtected = false
+        compose.setContent {
+            CompositionLocalProvider(LocalSecureScreen provides { screenProtected = it }) {
+                WorkbenchTheme { UserQuestionsCard(pending.value) {} }
+            }
+        }
+        compose.runOnIdle {
+            assertTrue(screenProtected)
+            pending.value = PendingQuestions(request(listOf(scope), epoch = "next"))
+        }
+        compose.runOnIdle { assertFalse(screenProtected) }
+    }
+
     @Test fun customAnswerSurvivesRecreationButSecretAnswerDoesNot() {
         val pending = mutableStateOf(PendingQuestions(request()))
         val restore = StateRestorationTester(compose)
@@ -122,7 +137,10 @@ class UserQuestionsDeviceTest {
         action(R.string.ui_question_submit).assertIsNotEnabled()
         input().performTextInput("Temporary sample text")
         action(R.string.ui_question_submit).assertIsEnabled()
+        action(R.string.ui_show_secret).performClick()
+        action(R.string.ui_hide_secret).assertIsDisplayed()
         restore.emulateSavedInstanceStateRestore()
+        action(R.string.ui_show_secret).assertIsDisplayed()
         action(R.string.ui_question_submit).assertIsNotEnabled()
     }
 

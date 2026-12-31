@@ -71,6 +71,20 @@ python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 
 `ssh_fixture.py` 同时运行审批与问答探针；问答探针仅在私有 fixture 中启用 `default_mode_request_user_input`，不改动用户配置。`UserQuestionsDeviceTest` 验证明确选择后提交、自由输入、页面恢复、秘密答案不保存和历史问答展示。
 
+### 共享控制 Socket 手动验收
+
+使用独立 Linux 测试用户或可丢弃的主机，以及独立 Android 预览包。准备 Codex 0.180.0，在桌面端和 CodeTern 使用同一个测试 SSH 用户。第一至第三项将 CodeTern 的服务 Socket 路径留空。
+
+| 场景 | 操作与预期 |
+|---|---|
+| 仅 ChatGPT 桌面端 | 通过桌面端 SSH 连接测试主机，创建一条测试会话。确认测试用户仅有桌面端持有默认 Socket。CodeTern 连接后应看到并能打开同一条会话。 |
+| 仅 Codex daemon | 退出测试桌面连接并用 `codex app-server daemon bootstrap` 启动常驻服务。在主机用 `codex --remote unix://` 创建测试会话。CodeTern 应能连接并打开该会话。 |
+| 默认 Socket 空闲 | 关闭测试桌面连接与测试 daemon。CodeTern 首次连接时应提供配置入口。确认一次后应执行 bootstrap 并自动重连。 |
+| 自定义 Socket | 在可丢弃主机上用 `codex app-server --listen unix:///absolute/path/to/app-server.sock` 启动独立监听，在 CodeTern 填入同一个绝对路径。核对 CodeTern 接入指定服务，并确认把路径改成不存在的地址时会提示检查该路径。 |
+| 会话写入冲突 | 在测试用户的两个 App Server 进程间共用会话库，使用不同的 Socket。让其中一个持有测试会话的写入权，再让 CodeTern 连另一个 Socket 并打开同一会话。确认 CodeTern 保持在线并显示「只读浏览」。让持有者继续保存消息，检查前台刷新及加载更早记录。切换会话、重连、点刷新图标都应保持只读，不发送草稿或队列，不停止任务、不处理审批。点「重试读写」应仍提示占用。由持有者正常释放写入权后再次点「重试读写」，确认恢复输入框、原草稿及最新消息。 |
+
+如需检查启动竞争，在 CodeTern 显示配置入口后先让另一个 App Server 建立默认监听，再确认配置。预期 CodeTern 在有限次数的探测内复用现在的服务，或给出 Socket 已占用的提示。若设置完成后始终无法探测到监听，应显示服务仍不可达，保留手动重试。记录测试版本、实际 Socket、`daemon version` 结果和 CodeTern 的最终状态。真实 ChatGPT 桌面端场景需要单独完成并记录。
+
 ## Android 完整工作流
 
 使用可丢弃的 API 35 模拟器。下列脚本会安装 QA 包并清空 `dev.codetern.qa` 的数据。测试主机还需要 `vim` 和 `tmux`。将示例中的 `ANDROID_SERIAL` 替换为目标测试模拟器的序列号。
@@ -125,12 +139,12 @@ ANDROID_SERIAL=emulator-5556 ORG_GRADLE_PROJECT_appVariant=qa \
 
 | 任务 | 环境与内容 |
 |---|---|
-| `build` | JVM 单元测试、Lint、QA 调试包与测试包的构建和清单检查 |
+| `build` | JVM 单元测试、隔离的 SSH/SFTP/PTY 集成测试、Lint、QA 调试包与测试包的构建和清单检查 |
 | `device` | API 29、35 模拟器上的 QA 常规设备回归 |
 | `release-device` | API 35 上的 QA Release、临时 SSH 与界面检查 |
 | `release` | [发布工作流](../.github/workflows/release.yml)由版本标签触发，复用检查流程并准备正式包及发布草稿 |
 
-请在当前 CodeTern 仓库的 Actions 页面查看对应提交的任务状态与测试报告。发布流程允许模拟器任务失败后继续生成草稿，发布前需单独核对设备报告。[上游 GHub v0.1.40 的历史运行记录](https://github.com/iawnix/GHub/actions/runs/41294841435)仅供回顾当时的检查流程。
+请在当前 CodeTern 仓库的 Actions 页面查看对应提交的任务状态与测试报告。发布工作流要求模拟器任务通过，发布前仍需检查设备报告。[上游 GHub v0.1.40 的历史运行记录](https://github.com/iawnix/GHub/actions/runs/41294841435)仅供回顾当时的检查流程。
 
 真机体验检查主要关注厂商输入法、TalkBack、相机、Wi-Fi / 蜂窝切换、长时间后台和内存表现。提交这类结果时，请记录设备、系统版本、操作步骤与观察时长，便于复现和比较。
 

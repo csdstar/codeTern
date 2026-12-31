@@ -11,11 +11,15 @@ import androidx.appcompat.app.AppCompatDelegate
 
 /** Local UI and operation messages share the same per-app Android locale. */
 internal object AppStrings {
-    private var application: Context? = null
+    @Volatile private var application: Context? = null
     private var cachedConfiguration: Configuration? = null
     private var localizedResources: Resources? = null
 
-    fun initialize(context: Context) { application = context.applicationContext }
+    @Synchronized fun initialize(context: Context) {
+        application = context.applicationContext
+        cachedConfiguration = null
+        localizedResources = null
+    }
 
     private fun resources(): Resources? {
         val context = application ?: return null

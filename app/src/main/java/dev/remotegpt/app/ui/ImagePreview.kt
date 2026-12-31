@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -81,11 +82,13 @@ private fun imageDimensions(path: String): IntSize? = runCatching {
             key(local, retryGeneration) {
                 var decoding by remember { mutableStateOf(true) }
                 Box(
-                    Modifier.size(naturalWidth * factor, naturalHeight * factor)
+                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .size(maxOf(48.dp, naturalWidth * factor), maxOf(48.dp, naturalHeight * factor))
                         .clip(shape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .border(1.dp, edge.copy(alpha = .1f), shape)
                         .clickable(role = Role.Button, onClickLabel = tr(R.string.ui_remote_image_preview), onClick = onOpen),
+                    contentAlignment = Alignment.Center,
                 ) {
                     AsyncImage(
                         model = File(local),
@@ -160,16 +163,37 @@ private fun imageDimensions(path: String): IntSize? = runCatching {
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var offsetX by remember(path) { mutableFloatStateOf(0f) }
     var offsetY by remember(path) { mutableFloatStateOf(0f) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
     var state by remember(path) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    fun clampX(value: Float, currentScale: Float): Float {
+        val max = ((currentScale - 1f) * (viewport.width / 2f)).coerceAtLeast(0f)
+        return value.coerceIn(-max, max)
+    }
+    fun clampY(value: Float, currentScale: Float): Float {
+        val max = ((currentScale - 1f) * (viewport.height / 2f)).coerceAtLeast(0f)
+        return value.coerceIn(-max, max)
+    }
     val reset = {
         scale = 1f
         offsetX = 0f
         offsetY = 0f
     }
-    val zoomIn = { scale = (scale + .5f).coerceAtMost(6f) }
-    val zoomOut = { scale = (scale - .5f).coerceAtLeast(1f); if (scale == 1f) reset() }
+    val zoomIn = {
+        val next = (scale + .5f).coerceAtMost(6f)
+        scale = next
+        offsetX = clampX(offsetX, next)
+        offsetY = clampY(offsetY, next)
+    }
+    val zoomOut = {
+        val next = (scale - .5f).coerceAtLeast(1f)
+        scale = next
+        if (next <= 1f) reset() else {
+            offsetX = clampX(offsetX, next)
+            offsetY = clampY(offsetY, next)
+        }
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize().systemBarsPadding().clip(androidx.compose.ui.graphics.RectangleShape)) {
+        Box(Modifier.fillMaxSize().systemBarsPadding().clip(androidx.compose.ui.graphics.RectangleShape).onSizeChanged { viewport = it }) {
             AsyncImage(
                 model = ImageRequest.Builder(context).data(File(path)).build(),
                 contentDescription = tr(R.string.ui_remote_image_preview),
@@ -185,14 +209,33 @@ private fun imageDimensions(path: String): IntSize? = runCatching {
                         )
                     }
                     .pointerInput(path) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 6f)
-                            val limit = (scale - 1f) * 720f
-                            offsetX = (offsetX + pan.x).coerceIn(-limit, limit)
-                            offsetY = (offsetY + pan.y).coerceIn(-limit, limit)
+                        detectTransformGestures { centroid, pan, zoom, _ ->
+                            val oldScale = scale
+                            val newScale = (oldScale * zoom).coerceIn(1f, 6f)
+                            val factor = if (oldScale > 0f) newScale / oldScale else 1f
+                            val centerX = viewport.width / 2f
+                            val centerY = viewport.height / 2f
+                            val nextX = (offsetX - (centroid.x - centerX)) * factor + (centroid.x - centerX) + pan.x
+                            val nextY = (offsetY - (centroid.y - centerY)) * factor + (centroid.y - centerY) + pan.y
+                            scale = newScale
+                            offsetX = clampX(nextX, newScale)
+                            offsetY = clampY(nextY, newScale)
                         }
                     }
-                    .pointerInput(path) { detectTapGestures(onDoubleTap = { reset() }) }
+                    .pointerInput(path) {
+                        detectTapGestures(onDoubleTap = { tap ->
+                            if (scale > 1.05f) {
+                                reset()
+                            } else {
+                                val target = 2.5f
+                                val centerX = viewport.width / 2f
+                                val centerY = viewport.height / 2f
+                                scale = target
+                                offsetX = clampX((centerX - tap.x) * (target - 1f), target)
+                                offsetY = clampY((centerY - tap.y) * (target - 1f), target)
+                            }
+                        })
+                    }
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -214,12 +257,14 @@ private fun imageDimensions(path: String): IntSize? = runCatching {
                 color = MaterialTheme.colorScheme.surfaceContainer) {
                 IconButton(onClick = onClose) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close), Modifier.size(22.dp)) }
             }
-            Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp), shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = zoomOut, enabled = scale > 1f) { Icon(WorkbenchIcons.TextDecrease, tr(R.string.ui_zoom_out)) }
-                    TextButton(onClick = reset, modifier = Modifier.semantics { contentDescription = tr(R.string.ui_reset_image_zoom) }) { Text(tr(R.string.ui_image_zoom_percent, (scale * 100).toInt())) }
-                    IconButton(onClick = zoomIn, enabled = scale < 6f) { Icon(WorkbenchIcons.TextIncrease, tr(R.string.ui_zoom_in)) }
+            if (state is AsyncImagePainter.State.Success) {
+                Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp), shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = zoomOut, enabled = scale > 1f) { Icon(WorkbenchIcons.TextDecrease, tr(R.string.ui_zoom_out)) }
+                        TextButton(onClick = reset, modifier = Modifier.semantics { contentDescription = tr(R.string.ui_reset_image_zoom) }) { Text(tr(R.string.ui_image_zoom_percent, (scale * 100).toInt())) }
+                        IconButton(onClick = zoomIn, enabled = scale < 6f) { Icon(WorkbenchIcons.TextIncrease, tr(R.string.ui_zoom_in)) }
+                    }
                 }
             }
         }

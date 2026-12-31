@@ -33,7 +33,7 @@ import dev.remotegpt.app.ConnectionStatus
             state = rememberTooltipState(),
             modifier = modifier,
         ) {
-            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.sizeIn(minWidth = 36.dp, minHeight = 36.dp), contentAlignment = Alignment.Center) {
                 StatusGlyph(icon, label, color)
             }
         }

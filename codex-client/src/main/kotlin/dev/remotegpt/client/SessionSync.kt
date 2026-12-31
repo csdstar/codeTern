@@ -24,6 +24,8 @@ class SessionSync {
     }
     private val entries = mutableMapOf<String, Entry>()
     private fun entry(id: String) = entries.getOrPut(id) { Entry() }
+    /** A late read must not publish its body across a close/attach boundary. */
+    fun subscriptionVersion(id: String) = entries[id]?.generation ?: 0L
     fun isSubscribed(id: String) = entries[id]?.subscribed == true
     fun isCurrent(id: String) = entries[id]?.let { it.subscribed && it.appliedRevision == it.revision } == true
     fun created(id: String) { entry(id).apply { changeSubscription(true); appliedRevision = revision } }

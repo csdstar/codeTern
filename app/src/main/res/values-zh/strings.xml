@@ -41,13 +41,12 @@
     <string name="ui_save_failed" formatted="false">保存失败</string>
     <string name="ui_unknown" formatted="false">未知</string>
     <string name="ui_unsupported_cli_version_the_minimum_is_the">CLI 版本不受支持：%1$s。最低兼容基线为 %2$s，不会自动升级或降级远端。</string>
-    <string name="ui_app_server_did_not_report_a_version">App Server 未报告版本。最低兼容基线为 %1$s，不会自动升级或降级远端。</string>
-    <string name="ui_unsupported_app_server_version_the_minimum_is">App Server 版本不受支持：%1$s。最低兼容基线为 %2$s，不会自动升级或降级远端。</string>
     <string name="ui_the_socket_did_not_report_a_supported">所连接的 Socket 未报告可识别的兼容 App Server 版本：%1$s。最低兼容基线为 %2$s。</string>
     <string name="ui_custom_model_provider" formatted="false">自定义模型提供方</string>
     <string name="ui_run_codex_login_on_the_server_first" formatted="false">请先在远端运行 codex login</string>
     <string name="ui_the_server_is_connected_but_session_sync" formatted="false">主机连接正常，但会话同步被拒绝。请切换会话，或重试同步。</string>
     <string name="ui_this_client_cannot_handle_no_permission_was">此客户端尚不支持 %1$s，未授予任何权限。请在 CLI 处理。</string>
+    <string name="ui_dynamic_tool_unavailable">CodeTern 无法运行 %1$s。请回到提供此工具的客户端继续或重试，例如 ChatGPT 桌面端。若要结束本轮，请选择「%2$s」。</string>
     <string name="ui_output_processing_is_behind_restoring_the_session" formatted="false">输出处理积压，正在恢复会话。</string>
     <string name="ui_connection_heartbeat_timed_out_reconnecting" formatted="false">连接心跳超时，正在重新连接。</string>
     <string name="ui_the_remote_proxy_closed_reconnecting" formatted="false">远端代理连接已关闭，正在重新连接。</string>
@@ -83,9 +82,9 @@
     <string name="ui_slash_plan_description" formatted="false">下一条消息使用计划模式</string>
     <string name="ui_slash_goal_description" formatted="false">编辑当前会话目标</string>
     <string name="ui_run_slash_command" formatted="false">执行斜杠指令</string>
-    <string name="ui_queue_count" formatted="false">%1$d 条待发送</string>
+    <string name="ui_queue_count">%1$d 条待发送</string>
     <string name="ui_queue_waiting" formatted="false">当前任务结束后，消息会按顺序发送。</string>
-    <string name="ui_queue_attachments" formatted="false">%1$d 个附件</string>
+    <string name="ui_queue_attachments">%1$d 个附件</string>
     <string name="ui_queue_short" formatted="false">排队</string>
     <string name="ui_steer_short" formatted="false">引导</string>
     <string name="ui_queue_message" formatted="false">将消息加入队列</string>
@@ -185,7 +184,7 @@
     <string name="ui_executable_path" formatted="false">可执行文件路径</string>
     <string name="ui_default_working_directory" formatted="false">默认工作目录</string>
     <string name="ui_service_socket_path_optional" formatted="false">服务 Socket 路径（可选）</string>
-    <string name="ui_leave_empty_to_use_the_default_shared" formatted="false">留空使用官方默认共享服务。</string>
+    <string name="ui_leave_empty_to_use_the_default_shared" formatted="false">留空使用默认共享 Socket。同一远端用户下，ChatGPT 桌面端与 Codex daemon 共用 ~/.codex。</string>
     <string name="ui_credentials_are_encrypted_on_this_device_host" formatted="false">凭据在本机加密保存，不会上传到其他服务。主机指纹将在连接时核对。</string>
     <string name="ui_delete_server_connection" formatted="false">删除此服务器配置</string>
     <string name="ui_delete_server_connection_160" formatted="false">删除服务器配置？</string>
@@ -219,7 +218,7 @@
     <string name="ui_connection_overview" formatted="false">连接概览</string>
     <string name="ui_servers" formatted="false">服务器</string>
     <string name="ui_server_backup_actions">SSH 备份选项</string>
-    <string name="ui_export_server_backup">普通备份（不含凭据）</string>
+    <string name="ui_export_server_backup">导出 SSH 设置（不含凭据）</string>
     <string name="ui_import_server_backup">恢复 SSH 备份</string>
     <string name="ui_server_backup_exported">已保存 SSH 备份，未包含密码、私钥或私钥口令。</string>
     <string name="ui_server_backup_export_failed">无法保存 SSH 备份。</string>
@@ -272,6 +271,16 @@
     <string name="ui_direct_connection" formatted="false">直连</string>
     <string name="ui_hops">%1$s 级</string>
     <string name="ui_remote_environment" formatted="false">远端环境</string>
+    <string name="ui_codex_usage_limits">Codex 主额度</string>
+    <string name="ui_independent_model_limits">独立模型额度</string>
+    <string name="ui_loading_usage_limits">正在读取额度…</string>
+    <string name="ui_usage_limits_unavailable">暂不可用</string>
+    <string name="ui_primary_usage_window">主要周期</string>
+    <string name="ui_secondary_usage_window">次要周期</string>
+    <string name="ui_usage_window_used">已用 %1$s</string>
+    <string name="ui_usage_window_remaining">剩余 %1$s</string>
+    <string name="ui_usage_window_reset">重置于 %1$s</string>
+    <string name="ui_usage_window_reset_unavailable">重置时间暂不可用</string>
     <string name="ui_available_after_connecting" formatted="false">连接后读取</string>
     <string name="ui_not_loaded" formatted="false">未读取</string>
     <string name="ui_app_server" formatted="false">应用服务（App Server）</string>
@@ -296,6 +305,8 @@
     <string name="ui_reasoning_level" formatted="false">思考强度</string>
     <string name="ui_this_model_does_not_offer_adjustable_reasoning" formatted="false">当前模型未提供可调整的思考强度。</string>
     <string name="ui_archived_sessions" formatted="false">归档会话</string>
+    <string name="ui_forked_session">分叉会话</string>
+    <string name="ui_forked_from">分叉自 %1$s</string>
     <string name="ui_projects" formatted="false">项目</string>
     <string name="ui_back_to_recent" formatted="false">返回最近</string>
     <string name="ui_archived" formatted="false">已归档</string>
@@ -407,7 +418,7 @@
     <string name="ui_rename_project" formatted="false">重命名项目</string>
     <string name="ui_project_name" formatted="false">项目名称</string>
     <string name="ui_set_up_the_official_daemon" formatted="false">配置官方常驻服务</string>
-    <string name="ui_this_runs_codex_app_server_daemon_bootstrap" formatted="false">将在当前主机运行 codex app-server daemon bootstrap，安装官方服务管理配置。不会升级 Codex，也不会停止已有任务。</string>
+    <string name="ui_this_runs_codex_app_server_daemon_bootstrap" formatted="false">CodeTern 会再次检查默认共享 Socket。如果没有 App Server 监听，将运行 codex app-server daemon bootstrap，随后重新连接。</string>
     <string name="ui_set_up_and_connect" formatted="false">配置并连接</string>
     <string name="ui_image_preview" formatted="false">图片预览</string>
     <string name="ui_remote_image_preview" formatted="false">远端图片预览</string>
@@ -426,8 +437,12 @@
     <string name="ui_disconnected" formatted="false">未连接</string>
     <string name="ui_language">语言</string>
     <string name="ui_archive_session">归档会话</string>
+    <string name="ui_show_archive_action">显示归档按钮</string>
+    <string name="ui_model_default">模型默认</string>
     <string name="ui_uncertain_delivery">发送状态待确认，请核对会话历史，不要重复发送。</string>
     <string name="ui_thread_unavailable_detail">远端找不到此会话，可能创建未完成或记录已失效。手机上的草稿和缓存仍保留。</string>
+    <string name="ui_session_active_on_another_client">会话正在其他客户端使用</string>
+    <string name="ui_thread_active_writer">其他客户端持有写入权限，仍可只读浏览已保存的消息。</string>
     <string name="task_running">运行中</string>
     <string name="task_completed">已完成</string>
     <string name="task_failed">执行失败</string>
@@ -617,7 +632,11 @@
     <string name="ui_copy_too_long">内容过长，无法直接复制到剪贴板。</string>
     <string name="ui_unsupported_timeline_item">此类型暂未完整显示：%1$s</string>
     <string name="ui_host_key_rejected_error">主机指纹未获确认，请核对后手动连接。</string>
-    <string name="ui_daemon_not_running_error">官方 App Server 尚未运行，可以在主机设置中配置常驻服务。</string>
+    <string name="ui_daemon_not_running_error">默认共享 Socket 上没有 App Server 正在监听。设置后台服务后即可连接。</string>
+    <string name="ui_shared_socket_unavailable">无法连接配置的 App Server Socket。请检查路径并确认对应的 App Server 已启动，然后重试。</string>
+    <string name="ui_shared_socket_in_use">已有其他 App Server 占用共享 Socket，CodeTern 暂时无法连接。请等该服务就绪后重试。</string>
+    <string name="ui_shared_socket_access_denied">SSH 用户无权访问 App Server Socket。请检查路径和权限，然后重试。</string>
+    <string name="ui_shared_socket_not_ready">设置命令已结束，但默认共享 Socket 仍不可达。请确认 App Server 已启动，然后重试。</string>
     <string name="ui_remote_command_failed_error">远端命令失败，请检查 Codex 可执行文件路径和服务状态。</string>
     <string name="ui_remote_command_timeout_error">远端命令超时，正在重新检查连接。</string>
     <string name="ui_proxy_connect_failed_error">无法连接官方 App Server proxy，请检查服务状态和版本。</string>
@@ -644,51 +663,9 @@
     <string name="session_unknown">无法恢复此会话，请查看详情后重试。已保留本地草稿。</string>
     <string name="session_error_details">错误详情</string>
     <string name="chat_execution_details">执行过程</string>
-    <string name="chat_viewed_images">查看了 %1$d 张图片</string>
-    <string name="chat_command_count">执行了 %1$d 条命令</string>
-    <string name="chat_other_count">其他事件 %1$d 条</string>
-    <string name="chat_prev">上一页</string>
-    <string name="chat_next">下一页</string>
-    <string name="chat_generated_image">生成的图片</string>
-    <string name="chat_select_reply">选择原文</string>
-    <string name="chat_copy_selection">复制选区</string>
-    <string name="chat_select_hint">长按选择文字，拖到边缘可继续滚动。</string>
-    <string name="chat_select_all">全选</string>
-    <string name="backup_full">加密完整备份</string>
-    <string name="backup_password">备份密码</string>
-    <string name="backup_repeat">确认备份密码</string>
-    <string name="backup_secret_hint">包含已保存的密码、私钥和私钥口令。请设置至少 10 个字符的独立备份密码，遗失后无法找回。</string>
-    <string name="backup_encrypted_hint">输入独立的备份密码，恢复连接及已保存的凭据。</string>
-    <string name="backup_plain_hint">普通备份只含连接配置。请确认文件来源可信，连接前核对远端程序路径。</string>
-    <string name="backup_overwrite">覆盖匹配的连接</string>
-    <string name="backup_overwrite_hint">仅更新名称、主机、端口、用户、认证方式和跳板路径都相同的离线连接。已有凭据仅在备份提供对应凭据时替换。</string>
-    <string name="backup_merge_hint">默认合并，跳过配置完全相同的连接。如需为已有连接恢复凭据，请勾选覆盖。</string>
-    <string name="backup_full_saved">加密完整备份已保存，请分开保管备份密码。</string>
-    <string name="backup_busy">正在备份或恢复，请稍后重试。</string>
-    <string name="backup_bad_password">备份密码错误或文件损坏，未修改现有连接。</string>
-    <string name="backup_disconnect">请先断开要覆盖的服务器，或取消勾选覆盖后合并。</string>
-    <string name="backup_import_plain">新增 %1$d 个，更新 %2$d 个，跳过 %3$d 个。连接前请补齐凭据。</string>
-    <string name="backup_import_full">新增 %1$d 个，更新 %2$d 个，跳过 %3$d 个。已恢复备份中可用的凭据。</string>
     <string name="ssh_handshake_reset">SSH 握手时连接被重置，尚未验证主机指纹和登录凭据。请检查网络、端口、VPN 或转发服务后重试。</string>
     <string name="ssh_transport_failure">SSH 传输失败，请检查网络、端口和跳板机后重试。</string>
-    <string name="ssh_config_import">导入 SSH config</string>
-    <string name="ssh_config_review">确认连接与私钥</string>
-    <string name="ssh_config_choose">已选 %1$d / %2$d。请核对主机地址和跳板路径。</string>
-    <string name="ssh_config_partial">已跳过 %1$d 项。仅提取常用连接参数与首个私钥路径。不执行 Include、命令或代理转发。</string>
-    <string name="ssh_config_clear">取消全选</string>
-    <string name="ssh_config_user">缺少 User 时使用的用户名</string>
-    <string name="ssh_config_confirm">将新增最多 %1$d 个连接，跳过已存在的配置。连接前请核对认证方式。</string>
-    <string name="ssh_config_key_hint">选择私钥所在文件夹，按文件名匹配所选主机和跳板机的私钥。必要时开启「显示隐藏文件」。也可逐个选择。确认导入后，CodeTern 会加密保存私钥副本。</string>
-    <string name="ssh_config_unlink">取消关联</string>
-    <string name="ssh_config_save">确认导入</string>
-    <string name="ssh_config_next">下一步</string>
-    <string name="ssh_config_result">已新增 %1$d 个，跳过 %2$d 个。还有 %3$d 处需补充私钥。</string>
-    <string name="ssh_config_failed">导入失败，请选择含具体 Host 别名的 UTF-8 SSH config 文件（不超过 512 KiB）。</string>
-    <string name="ssh_link_folder">从文件夹关联私钥</string>
-    <string name="ssh_link_result">本次已关联 %1$d / %2$d 个路径。请在下方核对，未匹配的私钥可单独选择。</string>
-    <string name="ssh_link_failed">无法读取文件夹，请重新选择或逐个选择私钥。</string>
     <string name="queue_item_moved">这条消息已离开队列，请先核对会话记录，避免重复发送。</string>
-    <string name="ui_cached_file_changes">仅缓存了部分文件修改，可刷新历史记录查看完整列表。</string>
     <string name="ui_handle_file_before_target_change">请先在文件页保存或关闭正在编辑的文件，再更换 SSH 目标。也可以新增连接。</string>
     <string name="ui_reloading_file">正在重新加载…</string>
     <string name="ui_discard_reload">放弃修改并重新加载</string>
@@ -762,4 +739,60 @@
     <string name="ui_local_draft_unreadable">无法读取本机草稿。已暂停编辑，原记录会保留。请重试或用兼容版本打开。</string>
     <string name="ui_codetern_purpose">通过 SSH 管理远端 Codex 会话</string>
     <string name="ui_codetern_origin">CodeTern 是在 iawnix 和贡献者开发的 GHub 基础上独立维护的 Android 客户端，遵循 GPL-3.0-only 许可。项目与 OpenAI 无隶属关系，未获其背书。</string>
+    <string name="ui_output_limit_exceeded_error">文件或输出超过大小限制。</string>
+    <string name="ui_clear_draft_before_editing_queued">编辑排队消息前，请先清空或发送当前草稿。</string>
+    <string name="ui_open_external_link">打开外部链接？</string>
+    <string name="ui_open_link">打开链接</string>
+    <string name="ui_unsupported_link_scheme">不支持打开此类型的链接。</string>
+    <string name="ui_cannot_open_link">没有可用于打开此链接的应用。</string>
+    <string name="ui_approval_command_truncated">命令预览已截断（共 %1$d 行），允许前请展开查看完整命令。</string>
+    <string name="ui_approval_hidden_chars_warning">命令包含不可见控制字符或双向文本控制符。</string>
+    <string name="ui_host_key_route">经由跳板路径：%1$s</string>
+    <string name="ui_clipboard_remote_origin">来自远端终端的剪贴板请求（共 %1$d 字符）</string>
+    <string name="ui_clipboard_preview_truncated">仅显示前 %1$d / %2$d 字符。</string>
+    <string name="ui_clipboard_paste_newline_warning">剪贴板包含换行符，粘贴后可能在终端中立即执行。</string>
+    <string name="ui_clipboard_empty">剪贴板为空。</string>
+    <string name="ui_permission_danger_confirm_title">开启高危权限？</string>
+    <string name="ui_permission_danger_confirm_body">这将允许远端代理在无常规安全确认的情况下访问文件或执行命令。</string>
+    <string name="ui_loading_directory">正在加载目录…</string>
+    <string name="ui_offline_files_title">服务器未连接</string>
+    <string name="ui_offline_files_body">连接服务器后即可浏览和编辑远端文件。</string>
+    <string name="ui_no_archived_projects">没有已归档会话</string>
+    <string name="ui_no_archived_projects_body">此服务器上已归档的会话会显示在这里。</string>
+    <string name="ui_offline_projects_body">连接后将加载此服务器上的项目和会话。</string>
+    <string name="ui_path_must_start_with_slash">路径必须以 / 开头</string>
+    <string name="ui_disconnect_confirm_title">断开服务器连接？</string>
+    <string name="ui_disconnect_confirm_body">当前打开的终端将关闭；远端正在执行的任务会继续在服务器上运行。</string>
+    <string name="ui_show_secret">显示密码</string>
+    <string name="ui_hide_secret">隐藏密码</string>
+    <string name="ui_retry_upload">重新上传</string>
+    <string name="ui_attachment_failed_hint">发送前请移除或重试上传失败的附件。</string>
+    <string name="ui_goal_budget_invalid">请输入大于 0 的 token 预算。</string>
+    <string name="ui_goal_readonly_hint">离线或归档会话中仅支持查看目标。</string>
+    <string name="ui_expanded">已展开</string>
+    <string name="ui_collapsed">已收起</string>
+    <plurals name="ui_queue_attachments_count">
+        <item quantity="other">%1$d 个附件</item>
+    </plurals>
+    <plurals name="ui_servers_count">
+        <item quantity="other">%1$d 台</item>
+    </plurals>
+    <plurals name="ui_hops_count">
+        <item quantity="other">%1$d 级</item>
+    </plurals>
+    <plurals name="ui_failed_operations_count">
+        <item quantity="other">%1$d 项执行失败 · 查看过程</item>
+    </plurals>
+    <plurals name="ui_commands_run_count">
+        <item quantity="other">已执行 %1$d 条命令 · 查看过程</item>
+    </plurals>
+    <plurals name="ui_events_count">
+        <item quantity="other">%1$d 条执行记录 · 查看过程</item>
+    </plurals>
+    <plurals name="ui_goal_tokens_count">
+        <item quantity="other">已使用 %1$d tokens</item>
+    </plurals>
+    <plurals name="ui_editor_lines_count">
+        <item quantity="other">%1$d 行</item>
+    </plurals>
 </resources>

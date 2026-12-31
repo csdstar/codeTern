@@ -36,17 +36,13 @@ CodeTern 通过 SSH 连接 Linux 开发机。你可以在手机上查看长时�
 需要 Android 10 或更新版本，以及可通过 SSH 访问、已安装 Codex CLI **0.164.0 或更新的 0.x 版本**的 Linux 主机。
 
 1. 在本仓库根目录按[构建说明](#从源码构建)生成并安装 APK。正式发行包与自用包的应用 ID 和签名相互独立。
-2. 在开发机完成 Codex 登录或模型提供方配置，启动 App Server：
-
-   ```sh
-   codex app-server daemon bootstrap
-   codex app-server daemon version
-   ```
-
-3. 在 CodeTern 的「设置 → 服务器」中添加 SSH 连接，核对主机指纹后连接。
+2. 在开发机完成 Codex 登录或模型提供方配置。已运行的 App Server 可直接复用。
+3. 在 CodeTern 的「设置 → 服务器」中添加或[导入 SSH 连接](docs/ssh-portability.md)，核对主机指纹后连接。
 4. 选择项目，打开已有会话或新建会话。
 
-电脑端使用 `codex --remote unix://` 连接同一用户的默认 daemon，即可与手机接续同一会话。多级跳板、Codex 路径和连接排障见[使用指南](docs/getting-started.md)。
+服务 Socket 路径留空时，CodeTern 连接当前持有默认共享 Socket 的 App Server。ChatGPT 桌面端与 Codex daemon 在同一远端用户下默认共用 `~/.codex`。如果默认 Socket 不可用，CodeTern 会引导你运行 `codex app-server daemon bootstrap`，完成后重新连接。`codex app-server daemon version` 可用于查看版本和排障。
+
+在开发机运行 `codex --remote unix://` 也可连接默认共享 Socket。多级跳板、自定义 Socket 和连接排障见[使用指南](docs/getting-started.md)。
 
 ## 工作方式
 
@@ -54,8 +50,9 @@ CodeTern 通过 SSH 连接 Linux 开发机。你可以在手机上查看长时�
 flowchart LR
     app["CodeTern · Android"] --> ssh["SSH"]
     ssh --> proxy["codex app-server proxy"]
-    proxy --> daemon["App Server daemon"]
-    cli["Codex CLI"] --> daemon
+    proxy --> server["共享 App Server"]
+    cli["Codex CLI"] --> server
+    desktop["ChatGPT 桌面端"] --> server
     ssh --> files["SFTP 文件操作"]
     ssh --> terminal["PTY 交互终端"]
 ```
@@ -87,6 +84,6 @@ Windows 使用 `gradlew.bat`。输出文件位于 `app/build/outputs/apk/release
 
 ## 许可证
 
-CodeTern 基于 GHub 0.1.64（`eae987b`）开发。CodeTern 贡献者于 2026 年 12 月 28 日至 29 日修改了会话界面、连接恢复、文件管理、SSH 配置迁移、应用标识与发布流程。原项目作者和贡献者的权利及许可声明保留。终端组件源自 [Termux](https://github.com/termux/termux-app)，SSH 配置迁移参考并包含 Infinifar 的 [GHub PR #22](https://github.com/iawnix/GHub/pull/22) 相关工作。
+CodeTern 最初基于 GHub 0.1.64（`eae987b`），已整合[上游修订 1a8bd1b](https://github.com/iawnix/GHub/commit/1a8bd1bb79224f7de57d054ca2a309affaf0ac7e)。CodeTern 贡献者于 2026 年 12 月 28 日、29 日和 31 日修改了会话界面、连接恢复、文件管理、SSH 配置迁移、应用标识与发布流程。原项目作者和贡献者的权利及许可声明保留。终端组件源自 [Termux](https://github.com/termux/termux-app)，SSH 配置迁移参考并包含 Infinifar 的 [GHub PR #22](https://github.com/iawnix/GHub/pull/22) 相关工作。
 
 本项目按 [GNU GPL 第 3 版](LICENSE) 分发，在法律允许的范围内不提供担保。详情见[第三方声明](THIRD_PARTY_NOTICES.md)、[终端组件说明](terminal/UPSTREAM.md)和[源码与发行要求](docs/releasing.md)。

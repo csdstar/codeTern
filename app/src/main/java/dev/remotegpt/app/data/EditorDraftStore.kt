@@ -1,13 +1,15 @@
 package dev.remotegpt.app.data
 
-import android.util.AtomicFile
 import dev.remotegpt.client.wireJson
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 
 @Serializable internal data class EditorDraft(val path: String, val original: String, val sha256: String, val text: String)
@@ -15,18 +17,45 @@ import kotlinx.serialization.encodeToString
 /** Private, backup-excluded storage; never put potentially large file contents in a Bundle. */
 internal class EditorDraftStore(private val directory: File) {
     private val mutex = Mutex()
-    private fun file(host: String) = AtomicFile(File(directory, host.replace(Regex("[^a-zA-Z0-9-]"), "_") + ".json"))
-    suspend fun read(host: String): EditorDraft? = withContext(Dispatchers.IO) { mutex.withLock {
-        val target = file(host)
-        if (!target.baseFile.exists()) null else wireJson.decodeFromString<EditorDraft>(target.readFully().decodeToString())
-    } }
-    suspend fun write(host: String, draft: EditorDraft?) = withContext(Dispatchers.IO) { mutex.withLock {
-        directory.mkdirs()
-        val target = file(host)
-        if (draft == null) target.delete() else {
-            val output = target.startWrite()
-            try { output.write(wireJson.encodeToString(draft).toByteArray()); target.finishWrite(output) }
-            catch (e: Throwable) { target.failWrite(output); throw e }
+    private fun baseFile(host: String) = File(directory, host.replace(Regex("[^a-zA-Z0-9-]"), "_") + ".json")
+
+    suspend fun read(host: String): EditorDraft? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val target = baseFile(host)
+            if (!target.exists()) return@withLock null
+            try {
+                wireJson.decodeFromString<EditorDraft>(target.readBytes().decodeToString())
+            } catch (_: SerializationException) {
+                runCatching { target.delete() }
+                null
+            } catch (_: IllegalArgumentException) {
+                runCatching { target.delete() }
+                null
+            }
         }
-    } }
+    }
+
+    suspend fun write(host: String, draft: EditorDraft?) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            directory.mkdirs()
+            val target = baseFile(host)
+            if (draft == null) {
+                target.delete()
+                return@withLock
+            }
+            val temp = File(directory, "${target.name}.${UUID.randomUUID()}.tmp")
+            try {
+                FileOutputStream(temp).use { out ->
+                    out.write(wireJson.encodeToString(draft).toByteArray())
+                    out.fd.sync()
+                }
+                if (!temp.renameTo(target)) {
+                    target.delete()
+                    if (!temp.renameTo(target)) throw java.io.IOException("Cannot commit editor draft")
+                }
+            } finally {
+                temp.delete()
+            }
+        }
+    }
 }
