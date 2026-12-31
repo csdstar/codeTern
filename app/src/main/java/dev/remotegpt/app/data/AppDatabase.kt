@@ -82,6 +82,13 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
     @Upsert suspend fun putHistorySource(row: HistorySourceRow)
     @Query("DELETE FROM history_sources WHERE hostId = :host")
     suspend fun forgetHistorySource(host: String)
+    /** Revoking an offline pointer must not look like a fresh migration. An unbound
+     * migration row disappears, but a known legacy owner keeps its exclusive claim. */
+    @Transaction suspend fun deactivateHistory(host: String) {
+        val old = historySource(host) ?: return
+        if (old.legacyOwner == null) forgetHistorySource(host)
+        else putHistorySource(old.copy(owner = null))
+    }
     @Query("SELECT * FROM history_entries WHERE space = :space AND threadId = :thread")
     suspend fun historyEntry(space: String, thread: String): HistoryEntryRow?
     @Upsert suspend fun putHistoryEntry(row: HistoryEntryRow)

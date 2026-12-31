@@ -192,6 +192,43 @@ class CodeTernMigrationDeviceTest {
         } finally { context.deleteDatabase(name) }
     }
 
+    @Test fun logoutNeverAssignsLegacyDataToAnUnverifiedReplacement() = runBlocking {
+        val profile = wireJson.decodeFromString<HostProfile>(hostJson)
+        val offline = ConversationScope.forProfile(profile, null)
+        val first = ConversationScope.forProfile(profile, "first")
+        val replacement = ConversationScope.forProfile(profile, "second")
+        for (previouslyBound in listOf(false, true)) {
+            val name = "history-legacy-logout-" + UUID.randomUUID() + ".db"
+            try {
+                seedVersionThree(name)
+                repeat(2) { pass ->
+                    val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                        .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
+                    try {
+                        val dao = database.workbench()
+                        val store = ConversationStore(database)
+                        if (pass == 0) {
+                            assertTrue(checkNotNull(store.load(offline, "thread")).legacy)
+                            if (previouslyBound) store.activate(first)
+                            store.deactivate(profile.id)
+                        }
+                        assertNull(store.load(offline, "thread"))
+                        assertEquals(DraftRow("demo", "thread", draftJson), dao.draft("demo", "thread"))
+                        assertTrue(dao.hasConversationRows("demo", "thread"))
+                        if (pass == 1) {
+                            store.activate(replacement)
+                            assertNull(store.load(offline, "thread"))
+                            assertNull(store.load(replacement, "thread"))
+                            store.activate(first)
+                            if (previouslyBound) assertTrue(checkNotNull(store.load(first, "thread")).legacy)
+                            else assertNull(store.load(first, "thread"))
+                        }
+                    } finally { database.close() }
+                }
+            } finally { context.deleteDatabase(name) }
+        }
+    }
+
     @Test fun interruptedResultMigrationRetriesWithoutLosingNewerRowsOrResurrectingDeletedOnes() = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         try {
