@@ -21,4 +21,6 @@
     <string name="history_return_to_anchor">Find position</string>
     <string name="history_anchor_gone">The saved turn is no longer in this history.</string>
     <string name="history_bulk_limit">Bulk loading paused for memory safety. Read earlier pages or individual outputs separately.</string>
+    <string name="history_permissions_pending">Waiting for the server to confirm permissions…</string>
+    <string name="history_permissions_unconfirmed">The permission change was not confirmed. Sending has paused. Check the session again before changing permissions.</string>
 </resources>

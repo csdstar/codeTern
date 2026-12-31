@@ -1042,7 +1042,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             val current = summary(host, thread)
                             if (current != null && event.params["threadSettings"] is JsonObject) {
                                 val next = current.withSettingsUpdate(event.params)
-                                rt.settingsVersions[thread] = (rt.settingsVersions[thread] ?: 0) + 1
+                                val settings = event.params.obj("threadSettings")
+                                if ("approvalPolicy" in settings && "sandboxPolicy" in settings)
+                                    rt.settingsVersions[thread] = (rt.settingsVersions[thread] ?: 0) + 1
                                 if (next !== current) rememberSummary(host, next)
                             }
                         }
@@ -2458,7 +2460,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
         check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
-        if (subscription != null) check(thread !in ui(host).staleHistory &&
+        if (subscription != null) check(thread !in ui(host).staleHistory && thread !in ui(host).updatingPermissions &&
             rt.sessions.canSend(thread, subscription, firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
@@ -2535,7 +2537,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun executePlan() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
-        if (ui(host).observing(thread)) return@perform
+        if (ui(host).observing(thread) || thread in ui(host).updatingPermissions) return@perform
         val draft = ui(host).drafts[thread] ?: return@perform
         if (draft.mode != "plan" || draft.edit != null || draft.delivery != "draft" ||
             draft.text.isNotBlank() || draft.attachments.isNotEmpty() || ui(host).conversations[thread]?.activeTurn != null) return@perform
@@ -2621,13 +2623,29 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val subscription = rt.sessions.subscriptionVersion(thread)
         val issued = (rt.settingsVersions[thread] ?: 0) + 1
         rt.settingsVersions[thread] = issued
-        writeThread(host, thread, rt, subscription) { rt.api.updatePermissions(thread, approval, sandbox) }
-        if (runtimes[host] !== rt || !rt.sessions.canSend(thread, subscription)) return@perform
-        // A newer server notification takes precedence. Older servers may only acknowledge the write.
-        if (rt.settingsVersions[thread] == issued) summary(host, thread)?.let {
-            rememberSummary(host, it.copy(approvalPolicy = approval, sandboxPolicy = sandbox))
+        try {
+            writeThread(host, thread, rt, subscription) {
+                update(host) { it.copy(updatingPermissions = it.updatingPermissions + thread, permissionEditorThread = null) }
+                rt.api.updatePermissions(thread, approval, sandbox)
+            }
+            if (runtimes[host] !== rt || !rt.sessions.canSend(thread, subscription)) return@perform
+            // A newer server notification takes precedence. Older servers may only acknowledge the write.
+            if (rt.settingsVersions[thread] == issued) summary(host, thread)?.let {
+                rememberSummary(host, it.copy(approvalPolicy = approval, sandboxPolicy = sandbox))
+            }
+        } catch (e: UncertainDelivery) {
+            if (runtimes[host] === rt && rt.sessions.canSend(thread, subscription) && rt.settingsVersions[thread] == issued) {
+                rt.localQueue.pause(thread)
+                rt.sessions.closed(thread)
+                rt.historyWindow.invalidate(thread)
+                rt.detailReads[thread]?.cancel()
+                update(host) { it.pendingPolicyUnknown(thread, tr(R.string.history_permissions_unconfirmed)) }
+                summary(host, thread)?.let { rememberSummary(host, it) }
+            }
+        } finally {
+            if (runtimes[host] === rt && rt.sessions.subscriptionVersion(thread) == subscription)
+                update(host) { it.copy(updatingPermissions = it.updatingPermissions - thread) }
         }
-        update(host) { if (it.permissionEditorThread == thread) it.copy(permissionEditorThread = null) else it }
     }
     fun reloadModels() = perform { host, rt ->
         val models = rt.api.models()
@@ -2681,7 +2699,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun send(appendWhenIdle: Boolean = false) = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
-        if (ui(host).observing(thread)) return@perform
+        if (ui(host).observing(thread) || thread in ui(host).updatingPermissions) return@perform
         val draft = ui(host).drafts[thread] ?: return@perform
         if (draft.delivery != "draft" || draft.edit != null) return@perform
         val command = sessionCommand(draft.text)
@@ -2952,7 +2970,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun sendInput(host: String, rt: Runtime, thread: String, edited: Boolean,
                                   queued: QueuedInput? = null, after: LocalQueue.Trigger? = null) {
         val ws = ui(host)
-        if (thread in ws.threadProblems || thread in ws.staleHistory ||
+        if (thread in ws.threadProblems || thread in ws.staleHistory || thread in ws.updatingPermissions ||
             (ws.selectedThread == thread && ws.loadingHistory) || thread in ws.historySyncingThreads) {
             message(tr(R.string.ui_restore_this_session_before_sending_your_draft)); return
         }

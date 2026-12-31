@@ -38,6 +38,7 @@ internal fun ResultReceipt?.completed(turn: String?) = this != null && status ==
 internal fun HostWorkspace.canEnqueue(thread: String, turn: String, id: String, localOnly: Boolean): Boolean {
     val draft = drafts[thread] ?: return false
     if (draft.pendingId != id || draft.delivery != "sending" || thread in threadProblems ||
+        thread in staleHistory || thread in updatingPermissions ||
         thread in stoppingTurns || thread in archivingThreads) return false
     // Storage or queue reconciliation may have suspended while the original turn ended.
     val active = conversations[thread]?.activeTurn

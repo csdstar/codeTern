@@ -116,7 +116,8 @@ import dev.remotegpt.client.*
     val settings = composerDraft.input().resolveSettings(ws.modelOptions, state.thread)
     val archived = state.thread?.archived == true
     val editableSession = ws.canEditSession(thread, archived || state.thread == null)
-    val permissions = state.thread.editorPermissions()
+    val updatingPolicy = thread in ws.updatingPermissions
+    val permissions = state.thread.takeUnless { updatingPolicy }.editorPermissions()
     val problem = ws.threadProblems[thread]
     val async = remember(state.conversation, draft.asyncQuestions, questions, observing, archived) {
         if (archived || observing) emptyMap() else ws.asyncBatches(thread).associateBy { it.itemId }
@@ -430,9 +431,10 @@ import dev.remotegpt.client.*
                 dock = {
                     if (editingQuestion == null) {
                         val backdrop = MaterialTheme.colorScheme.surface
-                        if (full || cached || missingPosition) Row(Modifier.fillMaxWidth().background(backdrop).padding(horizontal = 12.dp),
+                        if (full || cached || missingPosition || updatingPolicy) Row(Modifier.fillMaxWidth().background(backdrop).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(tr(when {
+                                updatingPolicy -> R.string.history_permissions_pending
                                 full -> R.string.history_loading_all
                                 missingPosition && busyTurn == "" -> R.string.history_fetching
                                 missingPosition -> R.string.history_anchor_earlier
@@ -503,7 +505,7 @@ import dev.remotegpt.client.*
                         goal = ws.goals[thread], onGoal = { vm.showGoalEditor() },
                         permissions = permissions, onPermissions = { vm.showPermissionEditor() },
                         onEffort = vm::selectEffort, onReloadModels = { vm.reloadModels() },
-                        online = outputConnected && problem == null && !ws.loadingHistory && !cached, archived = archived,
+                        online = outputConnected && problem == null && !ws.loadingHistory && !cached && !updatingPolicy, archived = archived,
                         onText = vm::draftText, onRemoveAttachment = vm::removeAttachment, onRetryAttachment = vm::retryAttachment, onModel = vm::selectModel,
                         onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = {
                             if (draft.edit == null && draft.queued.any { it.remoteId == null } &&

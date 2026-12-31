@@ -63,7 +63,7 @@ data class HostWorkspace(
     val projectFiles: Map<String, ProjectFiles> = emptyMap(), val projectTerminals: Map<String, String> = emptyMap(),
     val drafts: Map<String, Draft> = emptyMap(), val approvals: List<PendingApproval> = emptyList(),
     val pendingQuestions: List<PendingQuestions> = emptyList(),
-    val permissionEditorThread: String? = null,
+    val permissionEditorThread: String? = null, val updatingPermissions: Set<String> = emptySet(),
     val models: List<Pair<String, String>> = emptyList(), val model: String? = null,
     val modelOptions: List<ModelOption> = emptyList(),
     val collaborationModes: Set<String> = emptySet(), val modePickerThread: String? = null,

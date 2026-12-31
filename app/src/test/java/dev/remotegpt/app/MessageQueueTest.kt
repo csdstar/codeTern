@@ -98,6 +98,10 @@ class MessageQueueTest {
         val sending = initial.copy(drafts = mapOf("A" to pending),
             conversations = mapOf("A" to Conversation("A", activeTurn = "t1")))
         assertTrue(sending.canEnqueue("A", "t1", first.id, localOnly = false))
+        for (blocked in listOf(sending.copy(staleHistory = setOf("A")), sending.copy(updatingPermissions = setOf("A")))) {
+            assertFalse(blocked.canEnqueue("A", "t1", first.id, localOnly = false))
+            assertFalse(blocked.canEnqueue("A", "t1", first.id, localOnly = true))
+        }
         assertFalse(sending.canEnqueue("A", "other", first.id, localOnly = true))
         assertFalse(sending.canEnqueue("A", "t1", "unrelated", localOnly = true))
         val done = sending.copy(conversations = emptyMap())

@@ -94,7 +94,7 @@ internal fun HostWorkspace.withContextEvent(thread: String, method: String, para
 
 internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
     val old = contextUsage[thread]
-    return copy(staleHistory = staleHistory + thread,
+    return copy(staleHistory = staleHistory + thread, updatingPermissions = updatingPermissions - thread,
         permissionEditorThread = permissionEditorThread?.takeUnless { it == thread },
         goalEditorThread = goalEditorThread?.takeUnless { it == thread },
         contextUsage = if (old == null) contextUsage else contextUsage + (thread to old.copy(stale = true, compacting = false)))
@@ -102,6 +102,7 @@ internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
 
 internal fun HostWorkspace.withStaleConnection() = copy(
     staleHistory = staleHistory + conversations.keys, permissionEditorThread = null, goalEditorThread = null,
+    updatingPermissions = emptySet(),
     contextUsage = contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
     rateLimitsStale = true, loadingAccountRateLimits = false,
     loadingDetails = emptyMap(), loadingFullHistory = emptySet(),

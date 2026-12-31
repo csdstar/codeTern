@@ -21,6 +21,20 @@ class LocalQueueTest {
         for (item in draft.queued) add(item.id, trigger("a", "one"))
     }
 
+    @Test fun pendingAndUncertainPolicyNeverAdvanceTheLocalQueue() {
+        val pending = state.copy(updatingPermissions = setOf("a"))
+        assertFalse(pending.canEditSession("a", false))
+        assertNull(queue.claim(pending, "a", "one"))
+        assertNull(queue.claim(pending.copy(selectedThread = "b"), "a", "one"))
+        val failure = pending.pendingPolicyUnknown("a", "check permissions")
+        assertTrue(failure.updatingPermissions.isEmpty())
+        assertTrue("a" in failure.staleHistory)
+        assertTrue(failure.threadProblems.getValue("a").syncFailed)
+        assertNull(queue.claim(failure, "a", "one"))
+        assertEquals(state.drafts, failure.drafts)
+        assertNotNull(queue.claim(state.copy(updatingPermissions = setOf("b")), "a", "one"))
+    }
+
     @Test fun changingAccountWhilePersistingADraftRevokesAllLocalDispatchAuthority() {
         val waiting = requireNotNull(queue.waitingAfter(state, "a"))
         sync.verifiedEmpty("empty", sync.subscriptionVersion("empty"))

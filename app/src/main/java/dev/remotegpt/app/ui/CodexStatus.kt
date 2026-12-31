@@ -231,9 +231,10 @@ private fun compactStatus(
             ?: tr(R.string.codex_status_idle).takeIf { status == "idle" })
         StatusLine(R.string.codex_status_model, thread?.model.statusText())
         StatusLine(R.string.codex_status_reasoning, thread?.reasoningEffort.statusText())
-        // The permission editor includes local defaults. Only report policy fields confirmed by the server.
-        StatusLine(R.string.codex_status_approval, thread?.approvalPolicy.statusText())
-        StatusLine(R.string.codex_status_sandbox, thread?.sandboxPolicy.statusText())
+        val policy = thread.takeUnless { id in ws.updatingPermissions }
+        if (id in ws.updatingPermissions) StatusNote(tr(R.string.history_permissions_pending))
+        StatusLine(R.string.codex_status_approval, policy?.approvalPolicy.statusText())
+        StatusLine(R.string.codex_status_sandbox, policy?.sandboxPolicy.statusText())
         StatusLine(R.string.codex_status_directory, thread?.cwd.statusText())
         StatusLine(R.string.codex_status_id, id.statusText())
         StatusLine(R.string.ui_app_server, ws.serverVersion.statusText())

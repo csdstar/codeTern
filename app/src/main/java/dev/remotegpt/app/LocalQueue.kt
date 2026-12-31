@@ -33,6 +33,7 @@ internal class LocalQueue(private val sessions: SessionSync) {
         return trigger(thread, after.turn) == after && ws.connection == ConnectionStatus.ONLINE &&
             receipt.turnId == after.turn && receipt.status == "completed" &&
             thread !in ws.threadProblems && thread !in ws.stoppingTurns && thread !in ws.archivingThreads &&
+            thread !in ws.staleHistory && thread !in ws.updatingPermissions &&
             ws.threads.none { it.id == thread && it.archived } &&
             ws.selectedSummary?.let { it.id == thread && it.archived } != true &&
             thread !in ws.historySyncingThreads && thread !in ws.attentionSyncingThreads &&
