@@ -40,6 +40,9 @@ internal data class HistoryLimits(
 ) {
     init { require(maxAgeMs > 0 && maxEntries > 0 && maxBytes > 0) }
 
+    // Limit peak memory for one encrypted body, including all patched rows and its position.
+    val maxEntryBytes get() = minOf(maxBytes, 16L * 1024 * 1024)
+
     /** Input is newest access first. Reopening or scrolling never refreshes the body TTL. */
     fun evictions(entries: List<HistoryBudgetRow>, now: Long): List<HistoryBudgetRow> {
         var remaining = maxBytes
@@ -119,6 +122,9 @@ internal class ConversationStore(
         val row = encrypted ?: if (source.owner == source.legacyOwner)
             dao.historyEntry(source.hostId, thread) else null
         if (row == null || row.hostId != source.hostId || (encrypted == null) != (row.wrappedKey == null)) return null
+        // Never materialize an oversized pre-upgrade body on a memory-constrained device.
+        // It is left intact until a fresh encrypted checkpoint or normal expiry.
+        if (row.bytes !in 1..limits.maxEntryBytes) return null
         val rows = dao.conversationSnapshot(row.space, thread)
         if (encrypted == null && rows.header.isEmpty() && rows.items.isEmpty()) {
             val single = dao.conversation(row.space, thread) ?: return null
@@ -177,13 +183,16 @@ internal class ConversationStore(
     suspend fun isEmpty(scope: ConversationScope, thread: String): Boolean = withContext(Dispatchers.IO) {
         try {
             writes.withLock {
+                val active = source(scope)
+                if (active == null && dao.historySource(scope.hostId) != null) return@withLock false
                 val spaces = dao.historySpaces(scope.hostId, thread)
                 if (spaces.isEmpty()) {
-                    val owner = source(scope)?.owner
+                    val owner = active?.owner ?: scope.owner
                     return@withLock !dao.hasConversationRows(scope.hostId, thread) &&
                         (owner == null || !dao.hasConversationRows(owner, thread))
                 }
-                if (spaces.size != 1) return@withLock false
+                if (spaces.size != 1 || spaces.single() != scope.hostId &&
+                    dao.hasConversationRows(scope.hostId, thread)) return@withLock false
                 val body = loadLocked(scope, thread)?.conversation ?: return@withLock false
                 body.items.isEmpty() && body.activeTurn == null && body.nextCursor == null &&
                     body.historyTurns.isEmpty() && !body.historyTruncated
@@ -204,6 +213,12 @@ internal class ConversationStore(
             val id = space to thread
             val time = now()
             val fresh = entry?.takeIf { it.savedAt > time - limits.maxAgeMs }
+            // Lifecycle flushes may still see an unchanged, expired or LRU-evicted
+            // in-memory body. Such flushes cannot silently reset its retention clock.
+            if (fresh == null && previous != null && planConversationCache(previous, current).empty) {
+                if (entry != null) database.withTransaction { prune(time) }
+                return@withLock null
+            }
             val base = previous?.takeIf { fresh != null && baselines[id]?.matches(fresh, it) == true }
             val patch = planConversationCache(base, current)
             if (patch.empty) return@withLock patch
@@ -215,7 +230,7 @@ internal class ConversationStore(
             // mix ciphertext from different data keys in a single incremental write.
             if (existing == null && !patch.reset) return@withLock null
             val cipher = existing ?: HistoryCipher.forEntry(key, scope.target, space, thread, null)
-            val rows = cipher.sealPatch(space, thread, patch, limits.maxBytes) ?: return@withLock null
+            val rows = cipher.sealPatch(space, thread, patch, limits.maxEntryBytes) ?: return@withLock null
             val removed = patch.removed.map(::cacheTag)
             val saved = database.withTransaction {
                 // Scope/host deletion can race slow encryption. Check the same identity
@@ -232,7 +247,7 @@ internal class ConversationStore(
                 val kept = if (patch.reset) cipher.wrappedKey.length.toLong() + position.orEmpty().length
                     else checkNotNull(entry).bytes - replaced
                 val bytes = kept + rows.header.sumOf { it.json.length.toLong() } + rows.items.sumOf { it.json.length.toLong() }
-                if (bytes !in 1..limits.maxBytes) return@withTransaction null
+                if (bytes !in 1..limits.maxEntryBytes) return@withTransaction null
                 val updated = HistoryEntryRow(space, thread, scope.hostId, time, time, bytes, cipher.wrappedKey, position)
                 dao.patchConversation(space, thread, null, patch.reset, removed, rows.items)
                 if (rows.header.isNotEmpty()) dao.replaceConversationChunks(space, thread, rows.header)
@@ -265,7 +280,7 @@ internal class ConversationStore(
                 }
                 if (entry.position == encoded) return@withLock
                 val bytes = entry.bytes - entry.position.orEmpty().length + encoded.orEmpty().length
-                if (bytes !in 1..limits.maxBytes) return@withLock
+                if (bytes !in 1..limits.maxEntryBytes) return@withLock
                 database.withTransaction {
                     if (source(scope) == origin && unchanged(space, thread, entry)) {
                         dao.putHistoryEntry(entry.copy(position = encoded, bytes = bytes, accessedAt = time))
@@ -331,9 +346,9 @@ private fun HistoryCipher.restore(rows: ConversationCacheRows): Conversation? {
             append(decrypt("header", row.json, index))
         }
     }
-    val opened = ConversationCacheRows(listOf(first.copy(json = header)), rows.items.map {
-        it.copy(json = decrypt("item:${it.itemKey}", it.json, it.chunkIndex))
-    })
+    val opened = rows.copy(header = listOf(first.copy(json = header)))
     if (!opened.isIncremental()) return null
-    return decodeStoredConversation(opened, ::cacheTag)
+    return decodeStoredConversation(opened, ::cacheTag) { row ->
+        decrypt("item:${row.itemKey}", row.json, row.chunkIndex)
+    }
 }
