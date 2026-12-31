@@ -2,10 +2,12 @@ package dev.remotegpt.app.ui
 
 import dev.remotegpt.app.ConnectionStatus
 import dev.remotegpt.app.HostWorkspace
-import dev.remotegpt.app.observing
 import dev.remotegpt.client.AccountRateLimits
 import dev.remotegpt.client.CodexContextUsage
 import dev.remotegpt.client.RateLimitWindow
+
+internal fun HostWorkspace.staleSessionStatus(thread: String): Boolean =
+    connection != ConnectionStatus.ONLINE || loadingHistory || thread in staleHistory || thread in threadProblems
 
 /** Snapshots can outlive both their connection and their turn. A read-only history poll
  * does not subscribe to token notifications, even when reading the history succeeded. */
@@ -13,8 +15,7 @@ internal fun HostWorkspace.statusContext(): CodexContextUsage? {
     val thread = selectedThread ?: return null
     val usage = contextUsage[thread] ?: return null
     val turn = conversations[thread]?.activeTurn ?: results[thread]?.turnId?.takeIf(String::isNotBlank)
-    val outdated = connection != ConnectionStatus.ONLINE || observing(thread) || thread in staleHistory ||
-        threadProblems[thread] != null || (turn != null && turn != usage.turnId)
+    val outdated = staleSessionStatus(thread) || (turn != null && turn != usage.turnId)
     return if (outdated && !usage.stale) usage.copy(stale = true) else usage
 }
 

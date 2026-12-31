@@ -60,6 +60,17 @@ class CodexStatusTest {
         assertSame(complete, sample(complete, "new"))
     }
 
+    @Test fun staleActiveTurnAcceptsAReportAfterMissingTheNextStart() {
+        val before = assertNotNull(sample(turn(null, "t")))
+        val offline = before.copy(stale = true, compacting = false)
+        assertSame(before, sample(before, "next"))
+        val recovered = assertNotNull(sample(offline, "next", 100))
+        assertEquals("next", recovered.turnId)
+        assertFalse(recovered.stale)
+        assertEquals(68, recovered.remainingPercent)
+        assertSame(recovered, sample(recovered, "t", 101))
+    }
+
     @Test fun compactionAcceptsRecomputedUsageOnEitherSideOfTheCompletionMarker() {
         val prior = sample()
         val start = compact(prior, "started")
@@ -89,7 +100,11 @@ class CodexStatusTest {
             """)))
         }
         assertEquals(CodexAccount(null, null), parseCodexAccount(json("""{"account":{"type":"private","planType":"plus"}}""")))
-        assertNull(parseAccountRateLimits(json("""{"rateLimits":{"planType":"private"}}""")))
+        assertNull(parseAccountRateLimits(json("""{"rateLimits":{"planType":"private@example.com"}}""")))
+        val future = parseAccountRateLimits(json("""{"rateLimits":{"planType":"future_plan"}}"""))
+        assertEquals("future_plan", future?.planType)
+        assertNull(knownCodexPlan(future?.planType))
+        assertNull(parseCodexAccount(json("""{"account":{"type":"chatgpt","planType":"private"}}""")).planType)
     }
 
     @Test fun fullReadPrefersValidPublicMetadataAndRejectsInvalidIndependentIds() {

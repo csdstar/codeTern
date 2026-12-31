@@ -70,7 +70,10 @@ fun reduceCodexContext(
             else -> current.copy(active = true)
         }
     }
-    if (previous?.active == true && current == null) return previous
+    // After a disconnect the new turn's start can be missing from the notification stream.
+    // Its first usage report supersedes the stale active turn, not a live one.
+    if (previous?.active == true && current == null &&
+        !(previous.stale && method == "thread/tokenUsage/updated")) return previous
     val next = when (method) {
         "turn/completed" -> current?.copy(active = false, compacting = false) ?: return previous
         "item/started" -> {
@@ -97,7 +100,7 @@ fun reduceCodexContext(
             val total = usage.obj("total").tokens("totalTokens")
             if (used == null && total == null && window == null) return previous
             CodexContextUsage(turn, used, window, total, now, compacting = current?.compacting == true,
-                active = current?.active == true, compactionId = current?.compactionId)
+                active = previous?.active == true, compactionId = current?.compactionId)
         }
     }
     return if (next == previous) previous else next
