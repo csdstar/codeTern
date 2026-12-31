@@ -17,7 +17,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.remotegpt.client.ServerRequest
 import dev.remotegpt.client.string
-import java.util.UUID
+import java.security.MessageDigest
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +30,7 @@ internal sealed interface TaskNotice {
     val tag: String
 
     data class Result(val host: String, val thread: String, val title: String, val hostName: String,
-        val failed: Boolean) : TaskNotice {
+        val failed: Boolean, val nonce: String = "") : TaskNotice {
         override val tag get() = resultTag(host, thread)
     }
 
@@ -39,7 +40,7 @@ internal sealed interface TaskNotice {
         /** A replay of an already announced request (for example after a reconnect): refresh without alerting. */
         val silent: Boolean,
         /** Only allow direct notification approval for short single-line commands without write/network escalation. */
-        val canApproveDirectly: Boolean = true) : TaskNotice {
+        val canApproveDirectly: Boolean = true, val nonce: String = "") : TaskNotice {
         override val tag get() = attentionTag(host, stableId)
     }
 
@@ -48,10 +49,20 @@ internal sealed interface TaskNotice {
     companion object {
         fun resultTag(host: String, thread: String) = "result:$host:$thread"
         fun attentionTag(host: String, stableId: String) = "attention:$host:$stableId"
+        fun belongsTo(tag: String?, host: String) = tag != null &&
+            (tag.startsWith(resultTag(host, "")) || tag.startsWith(attentionTag(host, "")))
     }
 }
 
 internal data class TaskSummary(val running: Int, val approvals: Int, val questions: Int)
+
+internal fun WorkbenchState.acceptsTaskNotice(host: String, nonce: String?): Boolean =
+    !nonce.isNullOrEmpty() && workspaces[host]?.notificationNonce == nonce
+
+// Extras do not participate in PendingIntent matching. Keep FLAG_UPDATE_CURRENT
+// within one login without exposing the nonce in the intent identifier.
+internal fun taskIntentId(tag: String, nonce: String): String = Base64.getUrlEncoder().withoutPadding()
+    .encodeToString(MessageDigest.getInstance("SHA-256").digest("$nonce\u0000$tag".toByteArray()))
 
 internal fun taskSummary(state: WorkbenchState): TaskSummary {
     var running = 0; var approvals = 0; var questions = 0
@@ -70,6 +81,7 @@ internal fun taskSummary(state: WorkbenchState): TaskSummary {
  * thread and item, not by connection epoch) and only refresh the action target.
  */
 internal class TaskNotificationTracker {
+    private val sessions = mutableMapOf<String, String>()
     /** host + thread -> "turn:status" of the last terminal result, "" when none. */
     private val results = mutableMapOf<String, String>()
     /** Attention tags already seen (posted, or shown in-app while foreground). */
@@ -79,17 +91,26 @@ internal class TaskNotificationTracker {
 
     fun update(state: WorkbenchState, foreground: Boolean): List<TaskNotice> {
         val notices = mutableListOf<TaskNotice>()
-        // Prune tracking entries for removed hosts so memory cannot grow without bound.
-        val activeHosts = state.workspaces.keys
-        results.keys.removeAll { key -> key.substringBefore('\u0000') !in activeHosts }
-        knownAttention.keys.filter { tag ->
-            val host = tag.removePrefix("attention:").substringBefore(':')
-            host !in activeHosts
-        }.forEach { tag ->
-            knownAttention.remove(tag)
-            if (postedAttention.remove(tag) != null) notices += TaskNotice.Dismiss(tag)
+        // Conflation can skip the empty state between two logins. A dropped
+        // connection alone must not retire an approval still awaiting replay.
+        val retired = sessions.filter { (host, nonce) -> state.workspaces[host]?.notificationNonce != nonce }
+        if (retired.isNotEmpty()) {
+            results.entries.removeAll { (key, terminal) ->
+                val host = key.substringBefore('\u0000')
+                if (host !in retired) return@removeAll false
+                if (terminal.isNotEmpty()) notices += TaskNotice.Dismiss(TaskNotice.resultTag(host, key.substringAfter('\u0000')))
+                true
+            }
+            knownAttention.keys.filter { tag ->
+                tag.removePrefix("attention:").substringBefore(':') in retired
+            }.forEach { tag ->
+                knownAttention.remove(tag)
+                if (postedAttention.remove(tag) != null) notices += TaskNotice.Dismiss(tag)
+            }
+            sessions.keys.removeAll(retired.keys)
         }
         state.workspaces.forEach { (host, ws) ->
+            sessions[host] = ws.notificationNonce
             val hostName = state.profiles.firstOrNull { it.id == host }?.name.orEmpty()
             val viewing = foreground && state.activeHost == host && state.tab == WorkspaceTab.SESSIONS
             fun title(thread: String) = (ws.threads.firstOrNull { it.id == thread }
@@ -107,7 +128,8 @@ internal class TaskNotificationTracker {
                 when {
                     previous == null -> Unit // Baseline: restored or first synchronized.
                     terminal.isNotEmpty() && terminal != previous && !foreground ->
-                        notices += TaskNotice.Result(host, thread, title(thread), hostName, failed = terminal.endsWith(":failed"))
+                        notices += TaskNotice.Result(host, thread, title(thread), hostName,
+                            failed = terminal.endsWith(":failed"), nonce = ws.notificationNonce)
                     terminal.isEmpty() && previous?.isNotEmpty() == true -> notices += TaskNotice.Dismiss(tag)
                 }
                 if (viewing && ws.selectedThread == thread && terminal.isNotEmpty()) notices += TaskNotice.Dismiss(tag)
@@ -126,7 +148,8 @@ internal class TaskNotificationTracker {
                 val inView = viewing && ws.selectedThread == thread
                 val notice = TaskNotice.Attention(host, thread, title(thread), hostName, request.key, stableId,
                     question, requestDetail(request, question), silent = tag in knownAttention,
-                    canApproveDirectly = !ws.observing(thread) && canApproveDirectly(request, question))
+                    canApproveDirectly = !ws.observing(thread) && canApproveDirectly(request, question),
+                    nonce = ws.notificationNonce)
                 val action = request.key to notice.canApproveDirectly
                 when {
                     inView -> {
@@ -158,7 +181,7 @@ internal class TaskNotificationTracker {
                     } else if (postedAttention[tag]?.first != null) {
                         postedAttention[tag] = null to false
                         notices += TaskNotice.Attention(host, thread, title(thread), hostName, null, tag.removePrefix(prefix),
-                            question = false, detail = null, silent = true, canApproveDirectly = false)
+                            question = false, detail = null, silent = true, canApproveDirectly = false, nonce = ws.notificationNonce)
                     }
                 }
                 knownAttention.filter { (tag, thread) -> tag.startsWith(prefix) && tag !in currentTags &&
@@ -205,6 +228,13 @@ internal class TaskNotificationTracker {
 internal class TaskNotifier(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
 
+    /** Android can retain notices from a previous process that our in-memory tracker never saw. */
+    fun dismissHost(host: String) {
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .filter { it.id == NOTIFICATION_ID && TaskNotice.belongsTo(it.tag, host) }
+            .forEach { manager.cancel(it.tag, it.id) }
+    }
+
     fun apply(notices: List<TaskNotice>) {
         if (notices.isEmpty()) return
         val allowed = Build.VERSION.SDK_INT < 33 ||
@@ -223,14 +253,14 @@ internal class TaskNotifier(private val context: Context) {
         runCatching { manager.notify(tag, NOTIFICATION_ID, notification) }
     }
 
-    private fun base(channel: String, tag: String, host: String, thread: String, hostName: String) =
+    private fun base(channel: String, tag: String, host: String, thread: String, hostName: String, nonce: String) =
         NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setAutoCancel(true)
             .setGroup(GROUP)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setSubText(hostName.takeIf { it.isNotBlank() })
-            .setContentIntent(openThreadIntent(context, tag, host, thread))
+            .setContentIntent(openThreadIntent(context, tag, host, thread, nonce))
 
     private fun publicVersion(channel: String, text: String): Notification =
         NotificationCompat.Builder(context, channel)
@@ -242,7 +272,7 @@ internal class TaskNotifier(private val context: Context) {
 
     private fun result(notice: TaskNotice.Result): Notification {
         val statusText = tr(if (notice.failed) R.string.notify_task_failed else R.string.notify_task_completed)
-        return base(CHANNEL_RESULTS, notice.tag, notice.host, notice.thread, notice.hostName)
+        return base(CHANNEL_RESULTS, notice.tag, notice.host, notice.thread, notice.hostName, notice.nonce)
             .setContentTitle(notice.title.ifBlank { tr(R.string.notify_session_fallback) })
             .setContentText(statusText)
             .setPublicVersion(publicVersion(CHANNEL_RESULTS, statusText))
@@ -253,7 +283,7 @@ internal class TaskNotifier(private val context: Context) {
     internal fun attention(notice: TaskNotice.Attention): android.app.Notification {
         if (notice.requestKey == null) {
             val text = tr(R.string.observer_detail)
-            return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName)
+            return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName, notice.nonce)
                 .setContentTitle(notice.title.ifBlank { tr(R.string.ui_session_active_on_another_client) })
                 .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setPublicVersion(publicVersion(CHANNEL_ATTENTION, text)).setSilent(true).build()
@@ -262,7 +292,7 @@ internal class TaskNotifier(private val context: Context) {
             notice.title.ifBlank { tr(R.string.notify_session_fallback) })
         val fallback = tr(if (notice.question) R.string.notify_question_fallback else R.string.notify_approval_fallback)
         val text = notice.detail?.takeIf { it.isNotBlank() } ?: fallback
-        return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName)
+        return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName, notice.nonce)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -281,7 +311,7 @@ internal class TaskNotifier(private val context: Context) {
                             .setAuthenticationRequired(true).build())
                     } else {
                         addAction(0, tr(R.string.notify_review_approval),
-                            openThreadIntent(context, notice.tag, notice.host, notice.thread))
+                            openThreadIntent(context, notice.tag, notice.host, notice.thread, notice.nonce))
                     }
                 }
             }
@@ -291,6 +321,8 @@ internal class TaskNotifier(private val context: Context) {
     private fun approvalIntent(notice: TaskNotice.Attention, decision: String): PendingIntent {
         val intent = Intent(context, TaskNotificationReceiver::class.java)
             .setAction(ACTION_APPROVE)
+            .setIdentifier(taskIntentId("${notice.tag}:$decision", notice.nonce))
+            .putExtra(EXTRA_NONCE, notice.nonce)
             .putExtra(EXTRA_HOST, notice.host)
             .putExtra(EXTRA_REQUEST, notice.requestKey)
             .putExtra(EXTRA_DECISION, decision)
@@ -311,7 +343,6 @@ internal class TaskNotifier(private val context: Context) {
         const val EXTRA_DECISION = "dev.remotegpt.app.extra.DECISION"
         const val EXTRA_TAG = "dev.remotegpt.app.extra.TAG"
         const val EXTRA_NONCE = "dev.remotegpt.app.extra.NONCE"
-        internal val launchNonce: String = UUID.randomUUID().toString()
 
         fun createChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -327,13 +358,14 @@ internal class TaskNotifier(private val context: Context) {
             })
         }
 
-        fun openThreadIntent(context: Context, tag: String, host: String, thread: String): PendingIntent {
+        private fun openThreadIntent(context: Context, tag: String, host: String, thread: String, nonce: String): PendingIntent {
             val intent = Intent(context, MainActivity::class.java)
                 .setAction(Intent.ACTION_VIEW)
+                .setIdentifier(taskIntentId(tag, nonce))
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(EXTRA_HOST, host)
                 .putExtra(EXTRA_THREAD, thread)
-                .putExtra(EXTRA_NONCE, launchNonce)
+                .putExtra(EXTRA_NONCE, nonce)
             return PendingIntent.getActivity(context, tag.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
@@ -351,6 +383,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
         val key = intent.getStringExtra(TaskNotifier.EXTRA_REQUEST) ?: return
         val decision = intent.getStringExtra(TaskNotifier.EXTRA_DECISION)?.takeIf { it in setOf("accept", "decline") } ?: return
         val workbench = (context.applicationContext as RemoteApplication).workbench()
+        if (!workbench.state.value.acceptsTaskNotice(host, intent.getStringExtra(TaskNotifier.EXTRA_NONCE))) return
         // Keep the receiver process alive briefly via goAsync() so the WebSocket write thread can flush the SSH packet.
         val pendingResult = goAsync()
         val ok = workbench.approveFromNotification(host, key, decision)

@@ -73,8 +73,8 @@ class MainActivity : AppCompatActivity() {
         intent.removeExtra(TaskNotifier.EXTRA_HOST)
         intent.removeExtra(TaskNotifier.EXTRA_THREAD)
         intent.removeExtra(TaskNotifier.EXTRA_NONCE)
-        if (nonce != TaskNotifier.launchNonce || host == null || thread == null) return
-        vm.openFromNotification(host, thread)
+        if (host == null || thread == null || !vm.state.value.acceptsTaskNotice(host, nonce)) return
+        vm.openFromNotification(host, thread, nonce)
     }
     override fun onStart() {
         super.onStart()
