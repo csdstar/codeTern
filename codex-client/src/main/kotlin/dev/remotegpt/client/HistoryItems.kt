@@ -49,9 +49,14 @@ internal fun mergeHistoryItems(before: Conversation, live: Conversation, turnId:
     val known = prefix.mapTo(hashSetOf()) { it.id }
     check(entries.all { known.add(it.id) }) { "Repeated turn item" }
     val active = !prior.terminal || !target.terminal
-    // Persisted items for a new turn can lag behind the summary. Never turn an empty
-    // response into the deletion of a known prompt or a falsely complete page.
-    check(cursor != null || active || old.all { it.id in known }) { "Turn details are not available yet" }
+    // Persisted items can lag behind both summaries and turn/completed. Do not consume the
+    // final cursor until all known rows are present. Only an already terminal turn can be empty.
+    if (cursor == null) {
+        val emptyTurn = !active && current.isEmpty()
+        check((entries.isNotEmpty() || emptyTurn) && current.all { it.id in known }) {
+            "Turn details are not available yet"
+        }
+    }
     val indices = live.streamingSummaryIndices.toMutableMap()
     val body = reconcileItems(old.drop(count), current.drop(count), entries, preserve = active || cursor != null,
         sameConnection = true, terminal = target.terminal, snapshotIndices = partIndices, indices = indices)
