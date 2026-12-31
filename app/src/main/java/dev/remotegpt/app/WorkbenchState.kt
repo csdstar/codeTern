@@ -33,6 +33,9 @@ data class ThreadProblem(
     val detail: String, val unavailable: Boolean = false, val writerConflict: Boolean = false,
     val diagnostic: String = "", val syncFailed: Boolean = false,
 )
+/** Stable row identity, never a list index. A missing row may fall back to its turn. */
+data class ReadingAnchor(val itemKey: String, val offset: Int, val turnId: String? = null)
+
 data class HostWorkspace(
     val connection: ConnectionStatus = ConnectionStatus.OFFLINE, val error: String? = null,
     val reconnectAttempt: Int = 0,
@@ -77,6 +80,16 @@ data class HostWorkspace(
     val accountPlanType: String? = null,
     val accountRateLimits: AccountRateLimits? = null,
     val loadingAccountRateLimits: Boolean = false,
+    val accountType: String? = null,
+    val accountRateLimitsUpdatedAt: Long? = null,
+    val rateLimitsStale: Boolean = false,
+    val accountRateLimitError: Boolean = false,
+    val contextUsage: Map<String, CodexContextUsage> = emptyMap(),
+    val lastHistorySync: Map<String, Long> = emptyMap(),
+    val staleHistory: Set<String> = emptySet(),
+    val readingAnchors: Map<String, ReadingAnchor> = emptyMap(),
+    val loadingDetails: Map<String, String> = emptyMap(),
+    val loadingFullHistory: Set<String> = emptySet(),
 )
 
 /** A parallel open can finish reading the old snapshot after the user starts editing. */
@@ -98,7 +111,7 @@ fun canRemoveEmptyRecord(ws: HostWorkspace, thread: String): Boolean {
     val conversation = ws.conversations[thread]
     return ws.threadProblems[thread]?.unavailable == true && !ws.loadingHistory &&
         conversation?.items.isNullOrEmpty() && conversation?.activeTurn == null &&
-        conversation?.nextCursor == null && ws.results[thread]?.turnId.isNullOrEmpty() &&
+        conversation?.nextCursor == null && conversation?.historyTurns.isNullOrEmpty() && ws.results[thread]?.turnId.isNullOrEmpty() &&
         ws.results[thread]?.completedTurnId == null &&
         draft.text.isEmpty() && draft.attachments.isEmpty() && draft.delivery == "draft" && draft.pendingId == null &&
         draft.edit == null && draft.lastSubmission == null && draft.queued.isEmpty()
