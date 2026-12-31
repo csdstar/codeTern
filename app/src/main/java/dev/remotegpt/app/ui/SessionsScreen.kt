@@ -41,6 +41,7 @@ import dev.remotegpt.client.*
     val ws = state.workspace
     val thread = ws.selectedThread ?: return
     val observing = ws.observing(thread)
+    var showStatus by rememberSaveable(state.activeHost, thread) { mutableStateOf(false) }
     SideEffect { state.activeHost?.let { vm.conversationComposed(it, state.conversation) } }
     val timeline = remember(state.conversation?.items) {
         state.conversation?.let { Timeline.normalized(it).items }.orEmpty()
@@ -257,6 +258,12 @@ import dev.remotegpt.client.*
         onCancel = { vm.cancelInterruptedEdit() },
         onRefresh = { vm.refreshConversation() }, onResolveUncertain = { confirmRetry = true },
     )
+    if (showStatus) CodexStatusSheet(state,
+        onDismiss = { showStatus = false },
+        onRefresh = { state.activeHost?.let(vm::refreshAccountRateLimits) },
+        onPermissions = if (!observing && outputConnected && problem == null && !archived && !outputSyncing)
+            ({ vm.showPermissionEditor() }) else null,
+    )
     if (!observing && ws.goalEditorThread == thread) GoalEditorSheet(
         goal = ws.goals[thread], initialObjective = dev.remotegpt.client.sessionCommand(draft.text)
             ?.takeIf { it.name == "/goal" }?.argument.orEmpty(),
@@ -351,6 +358,7 @@ import dev.remotegpt.client.*
             ConversationViewport(modifier = Modifier.weight(1f), onBottomControls = onBottomControls,
                 topInset = if (problem != null) 0.dp else LocalWorkbenchTopInset.current,
                 dock = {
+                    if (editingQuestion == null) CodexStatusChip(state, onClick = { showStatus = true })
                     if (observing) return@ConversationViewport
                     if (archived) InfoCard(tr(R.string.ui_this_session_is_archived_restore_it_to), tr(R.string.ui_restore_session)) { vm.archive(thread, false) }
                     val bannerText = when {
@@ -396,6 +404,7 @@ import dev.remotegpt.client.*
                                 it.kind == "plan" && it.complete && it.turnId == timeline.lastOrNull()?.turnId
                             },
                         onExecutePlan = { vm.executePlan() },
+                        onStatus = { showStatus = true },
                         modes = ws.collaborationModes, onMode = vm::selectMode,
                         modeMenu = ws.modePickerThread == thread,
                         onOpenModeMenu = { vm.showModePicker() }, onDismissModeMenu = { vm.showModePicker(false) },

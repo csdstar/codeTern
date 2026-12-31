@@ -1,3 +1,5 @@
 <resources>
     <string name="history_new_connection">To keep existing sessions and drafts separate, add the new SSH target as a new connection.</string>
+    <string name="history_read_failed">Could not fetch this page. Saved messages are still available. Tap to try again.</string>
+    <string name="history_command_local">This command runs locally. Open it in the composer or edit the queued message.</string>
 </resources>

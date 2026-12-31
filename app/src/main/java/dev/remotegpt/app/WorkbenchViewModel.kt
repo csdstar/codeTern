@@ -42,6 +42,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val persistedThreads = mutableMapOf<String, ThreadSummary>()
         val polls = SessionPollSchedule()
         val sessions = SessionSync()
+        val historyWindow = HistoryWindow(api)
+        val detailReads = mutableMapOf<String, Job>()
+        val historyReaders = mutableMapOf<String, Int>()
         val localQueue = LocalQueue(sessions)
         val currentReads = Semaphore(1)
         val activeReads = Semaphore(2)
@@ -231,6 +234,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             if (after === before || after == before) all else all.copy(workspaces = all.workspaces + (host to after))
         }
         val current = ui(host)
+        if (current.selectedThread != previous.selectedThread)
+            previous.selectedThread?.let { runtimes[host]?.detailReads?.get(it)?.cancel() }
         val budget = memoryBudgets.getOrPut(host) { ConversationMemoryBudget() }
         (current.conversations.keys - previous.conversations.keys).forEach(budget::touch)
         if (current.selectedThread != previous.selectedThread) current.selectedThread?.let(budget::touch)
@@ -260,6 +265,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                                 conversationCheckpoints.cancel(host to thread)
                                 savedConversations.remove(host to thread)
                                 runtimes[host]?.sessions?.dirty(thread)
+                                runtimes[host]?.historyWindow?.invalidate(thread)
                                 update(host) { it.copy(conversations = it.conversations - thread) }
                             }
                         }
@@ -1378,7 +1384,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         savedConversations.keys.removeAll { it.first == host }
         activeHistory.remove(host)
         renderPending.remove(host)
-        runtimes[host]?.sessions?.clearHistory()
+        runtimes[host]?.let { current ->
+            current.detailReads.values.toList().forEach { it.cancel() }
+            current.sessions.clearHistory()
+            current.historyWindow.clear()
+        }
         update(host) { it.resetHistory() }
     }
 
@@ -1482,6 +1492,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                             }
                         }
+                        refreshQuotaIfDue(host, rt)
                         val candidates = pollTargets(host, rt)
                         val reads = rt.polls.reserve(candidates, rt.readingResults, now, foreground)
                         reads.forEach { target ->
@@ -1833,6 +1844,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             else errorText(error).take(500)
         if (writerConflict) runtimes[host]?.let { rt ->
             rt.sessions.closed(thread)
+            rt.historyWindow.invalidate(thread)
+            rt.detailReads[thread]?.cancel()
             rt.localQueue.pause(thread)
             rt.statusVersions[thread] = (rt.statusVersions[thread] ?: 0) + 1
             rt.polls.hint(thread, SystemClock.elapsedRealtime(), immediate = true)
@@ -1871,9 +1884,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 ) {
                     if (runtimes[host] !== rt) return@subscribeThread false
                     val version = rt.sessions.subscriptionVersion(thread)
+                    val proof = rt.historyWindow.beforeResume(ui(host).conversations[thread])
+                    if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
                     val resumed = rt.api.resumeOrReadEmpty(thread)
                     if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
                     if (resumed.id != thread) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
+                    rt.historyWindow.resumed(thread, proof, resumed.resumeItemsRevision)
                     if (resumed.awaitingFirstMessage) rt.sessions.verifiedEmpty(thread, version)
                     rememberSummary(host, resumed)
                     !resumed.awaitingFirstMessage
@@ -1931,7 +1947,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val detail = tr(if (failure == null) R.string.observer_detail else R.string.observer_sync_failed)
         val diagnostic = problem.diagnostic.substringBefore("\n") + (failure?.let { "\n" + errorText(it).take(320) } ?: "")
         val updated = problem.copy(detail = detail, syncFailed = failure != null, diagnostic = diagnostic)
-        if (updated != problem) update(host) { it.copy(threadProblems = it.threadProblems + (thread to updated)) }
+        if (updated != problem || failure != null) update(host) {
+            (if (failure != null) it.withStaleThread(thread) else it).copy(threadProblems = it.threadProblems + (thread to updated))
+        }
         if (failure != null) {
             record("snapshot_failed", failure.javaClass.simpleName)
             if (!polling) rt.polls.retry(thread, SystemClock.elapsedRealtime())
@@ -2075,57 +2093,193 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         loadConversationCache(host, thread)
     }
 
-    private suspend fun synchronizeHistory(host: String, thread: String, rt: Runtime, more: Boolean = false,
-        observing: Boolean = false, polling: Boolean = false) {
+    private suspend fun synchronizeHistory(
+        host: String, thread: String, rt: Runtime, more: Boolean = false, observing: Boolean = false,
+        polling: Boolean = false, full: Boolean = false,
+    ) {
         if (!observing && summary(host, thread)?.awaitingFirstMessage == true) return
         val subscription = rt.sessions.subscriptionVersion(thread)
+        val generation = conversationCacheGeneration
         fun currentAccess() = runtimes[host] === rt && rt.sessions.subscriptionVersion(thread) == subscription &&
-            ui(host).observing(thread) == observing && (!observing || !rt.sessions.isSubscribed(thread))
+            ui(host).observing(thread) == observing && (!observing || !rt.sessions.isSubscribed(thread)) &&
+            conversationCacheGeneration == generation
         if (!currentAccess()) return
-        if (!polling) update(host) { it.copy(historySyncingThreads = it.historySyncingThreads + thread) }
+        val showProgress = !polling && !more
+        if (showProgress) {
+            rt.historyReaders[thread] = (rt.historyReaders[thread] ?: 0) + 1
+            update(host) { it.copy(historySyncingThreads = it.historySyncingThreads + thread) }
+        }
+        var recoverDetails: String? = null
         try {
             rt.sessions.history(thread, more) {
                 if (!currentAccess()) return@history false
                 val started = SystemClock.elapsedRealtime()
                 loadConversationCache(host, thread)
                 if (!currentAccess()) return@history false
-                val generation = conversationCacheGeneration
                 val current = ui(host).conversations[thread] ?: Conversation(thread, baselineLoaded = false)
-                val append = more && current.baselineLoaded && !current.historyTruncated
-                if (append && current.nextCursor == null) return@history true
+                val reset = !rt.historyWindow.sameGeneration(thread, subscription)
+                val append = more && !reset && current.baselineLoaded && !current.historyTruncated
+                // Older reads must never turn an unverified cursor into a new latest-page baseline.
+                if (more && (!append || current.nextCursor == null)) return@history false
                 val beforeReceipt = ui(host).results[thread]
-                val response = if (observing) rt.api.savedHistory(thread, current, append, polling)
-                    else rt.api.history(thread, if (append) current.nextCursor else null)
+                val response = rt.historyWindow.read(current, append, observing, polling, full)
                 rt.rpc.awaitEventsApplied()
-                val page = withContext(Dispatchers.Default) { Timeline.history(thread, response) }
-                if (!currentAccess() || generation != conversationCacheGeneration) return@history false
+                if (!currentAccess()) return@history false
+                val page = response.body
+                fun reconcile(live: Conversation) = if (append) Timeline.older(live, page)
+                    else Timeline.refresh(current, live, page, verified = response.verified, reset = reset)
+                val atBarrier = ui(host).conversations[thread] ?: current
+                val prepared = withContext(Dispatchers.Default) { reconcile(atBarrier) }
+                if (!currentAccess()) return@history false
+                val latest = page.historyTurns.lastOrNull()
+                val now = System.currentTimeMillis()
                 update(host) { ws ->
+                    // Later deltas, completions and approvals may already have arrived during parsing.
                     val live = ws.conversations[thread] ?: current
-                    val merged = if (append) Timeline.older(live, page) else Timeline.refresh(current, live, page)
-                    val latest = response.array("data").firstOrNull() as? JsonObject
-                    val status = latest?.string("status").orEmpty()
-                    val results = if (!append && ws.results[thread] == beforeReceipt) ws.results + (thread to observeResult(beforeReceipt,
-                        latest?.string("id").orEmpty(), if (observing) snapshotStatus(status) else status,
-                        ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0)) else ws.results
-                    ws.copy(conversations = ws.conversations + (thread to merged), results = results)
+                    val merged = if (live === atBarrier) prepared else reconcile(live)
+                    val results = if (!append && latest != null && ws.results[thread] == beforeReceipt)
+                        ws.results + (thread to observeResult(beforeReceipt, latest.id,
+                            if (observing) snapshotStatus(latest.status) else latest.status,
+                            ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0)) else ws.results
+                    ws.copy(conversations = ws.conversations + (thread to merged), results = results,
+                        lastHistorySync = if (append) ws.lastHistorySync else ws.lastHistorySync + (thread to now),
+                        staleHistory = if (append) ws.staleHistory else ws.staleHistory - thread)
                 }
+                rt.historyWindow.applied(thread, subscription)
+                if (response.verified) syncTimings.increment("history_header_reuse")
                 if (polling && ui(host).conversations[thread] == current && ui(host).results[thread] == beforeReceipt)
                     return@history true
                 if (!append) {
                     rt.polls.pushed(thread, SystemClock.elapsedRealtime())
                     persistResults(host, thread)
+                    // Recover just one recent detail page; continue on explicit demand. Never make
+                    // history errors, review prompts or a blocked turn wait for the rest of the log.
+                    if (!polling && latest?.summary == true &&
+                        latest.status in setOf("inProgress", "failed", "interrupted")) recoverDetails = latest.id
                 }
                 persistConversation(host, thread, immediate = page.activeTurn == null)
                 timing(if (append) "history_older" else "history_latest", started)
                 true
             }
         } finally {
-            if (!polling && runtimes[host] === rt) update(host) { it.copy(historySyncingThreads = it.historySyncingThreads - thread) }
+            if (showProgress && runtimes[host] === rt) {
+                val left = (rt.historyReaders[thread] ?: 1) - 1
+                if (left == 0) {
+                    rt.historyReaders.remove(thread)
+                    update(host) { it.copy(historySyncingThreads = it.historySyncingThreads - thread) }
+                } else rt.historyReaders[thread] = left
+            }
         }
+        if (currentAccess() && ui(host).selectedThread == thread && state.value.chatVisible(host, foreground))
+            recoverDetails?.let { turn ->
+                val request = ui(host).conversations[thread]?.detailRequest(turn) as? DetailRequest.Items
+                if (request != null && request.cursor == null) readHistory(host, thread, request, automatic = true)
+            }
     }
-    fun loadOlder() = perform { id, rt ->
-        ui(id).selectedThread?.let { synchronizeHistory(id, it, rt, more = true, observing = ui(id).observing(it)) }
+
+    private suspend fun readDetailPage(host: String, thread: String, rt: Runtime, request: DetailRequest,
+        valid: () -> Boolean): Boolean {
+        var applied = false
+        rt.sessions.history(thread, more = true) {
+            if (!valid()) return@history false
+            val current = ui(host).conversations[thread] ?: return@history false
+            val check = when (request) {
+                is DetailRequest.Items -> current.detailRequest(request.turn, defer = request.defer)
+                is DetailRequest.Output -> current.detailRequest(request.turn, request.item)
+            }
+            if (check != request) return@history false
+            val response = rt.api.readDetail(current, request)
+            rt.rpc.awaitEventsApplied()
+            if (!valid()) return@history false
+            val live = ui(host).conversations[thread] ?: return@history false
+            val prepared = withContext(Dispatchers.Default) { request.merge(current, live, response) }
+            if (!valid()) return@history false
+            val latest = ui(host).conversations[thread] ?: return@history false
+            val after = if (latest === live) prepared else request.merge(current, latest, response)
+            if (after == latest) return@history false
+            update(host) { it.copy(conversations = it.conversations + (thread to after)) }
+            persistConversation(host, thread)
+            applied = true
+            true
+        }
+        return applied
     }
+
+    /** One owner per thread. A user can cancel a large download between pages or during an RPC. */
+    private fun readHistory(
+        host: String, thread: String, request: DetailRequest? = null, full: Boolean = false, automatic: Boolean = false,
+    ) {
+        val rt = runtimes[host] ?: return
+        val subscription = rt.sessions.subscriptionVersion(thread)
+        val generation = conversationCacheGeneration
+        val observer = ui(host).observing(thread)
+        fun valid(): Boolean {
+            val ws = ui(host)
+            return runtimes[host] === rt && ws.connection == ConnectionStatus.ONLINE && rt.rpc.isConnected &&
+                state.value.activeHost == host && ws.selectedThread == thread && thread !in ws.staleHistory &&
+                generation == conversationCacheGeneration && observer == ws.observing(thread) &&
+                subscription == rt.sessions.subscriptionVersion(thread) && rt.historyWindow.sameGeneration(thread, subscription)
+        }
+        if (!valid() || rt.detailReads[thread]?.isActive == true) return
+        val job = rt.scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val seen = mutableSetOf<DetailRequest>()
+                val cursors = mutableSetOf<String>()
+                while (isActive && valid()) {
+                    val current = ui(host).conversations[thread] ?: break
+                    val next = if (full) current.nextDetail() else request
+                    update(host) { ws -> ws.copy(loadingDetails = ws.loadingDetails + (thread to next?.turn.orEmpty()),
+                        loadingFullHistory = if (full) ws.loadingFullHistory + thread else ws.loadingFullHistory) }
+                    if (next != null) {
+                        check(seen.add(next)) { "Repeated detail cursor" }
+                        if (!readDetailPage(host, thread, rt, next, ::valid)) break
+                    } else {
+                        val cursor = current.nextCursor ?: break
+                        check(cursors.add(cursor)) { "Repeated history cursor" }
+                        synchronizeHistory(host, thread, rt, more = true, observing = observer, full = full)
+                        if (ui(host).conversations[thread]?.nextCursor == cursor) break
+                    }
+                    if (!full) break
+                    yield()
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                if (valid()) {
+                    record("history_detail_failed", e.javaClass.simpleName)
+                    if (!automatic) message(tr(R.string.history_read_failed))
+                    if (e is TimeoutCancellationException) checkConnection(host)
+                }
+            } finally {
+                if (rt.detailReads[thread] === currentCoroutineContext()[Job]) {
+                    rt.detailReads.remove(thread)
+                    if (runtimes[host] === rt) update(host) {
+                        it.copy(loadingDetails = it.loadingDetails - thread, loadingFullHistory = it.loadingFullHistory - thread)
+                    }
+                }
+            }
+        }
+        rt.detailReads[thread] = job
+        job.start()
+    }
+
+    internal fun loadTurnDetails(turn: String, item: String? = null) {
+        val host = state.value.activeHost ?: return
+        val thread = ui(host).selectedThread ?: return
+        val request = ui(host).conversations[thread]?.detailRequest(turn, item) ?: return
+        readHistory(host, thread, request)
+    }
+
+    fun loadOlder(full: Boolean = false) {
+        val host = state.value.activeHost ?: return
+        val thread = ui(host).selectedThread ?: return
+        readHistory(host, thread, full = full)
+    }
+
+    internal fun cancelHistoryLoad() {
+        val host = state.value.activeHost ?: return
+        runtimes[host]?.detailReads?.get(ui(host).selectedThread)?.cancel()
+    }
+
     fun refreshConversation() {
         val host = state.value.activeHost ?: return
         ui(host).selectedThread?.let { openThread(host, it, force = true) }
@@ -2368,6 +2522,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     if ("plan" !in ui(host).collaborationModes) { message(tr(R.string.ui_mode_unavailable)); return@perform }
                     updateDraft(host, thread) { it.copy(mode = "plan", text = command.argument) }
                 }
+                // Panels are opened by the composer. A stale callback must not send the command.
+                else -> { message(tr(R.string.history_command_local)); return@perform }
             }
         }
         if (appendWhenIdle || ui(host).conversations[thread]?.activeTurn != null) {
@@ -2625,7 +2781,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             message(tr(R.string.ui_edit_task_changed)); return
         }
         val input = if (edited) edit!!.input else queued?.input ?: draft.input()
-        if (edited && sessionCommand(input.text) != null) { message(tr(R.string.ui_edit_command_hint)); return }
+        if (sessionCommand(input.text) != null) {
+            val detail = tr(if (edited) R.string.ui_edit_command_hint else R.string.history_command_local)
+            if (queued != null) updateDraft(host, thread) { it.blockQueuedSend(queued, detail) }
+            message(detail)
+            return
+        }
         val settings = input.resolveSettings(ws.modelOptions, summary(host, thread))
         val problem = when {
             input.attachments.any { it.state != "ready" } -> R.string.ui_upload_interrupted_select_the_file_again
@@ -3169,7 +3330,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             trims.values.forEach { it.cancel() }; trims.clear()
             memoryBudgets.clear()
             savedConversations.clear()
-            runtimes.values.forEach { it.sessions.clearHistory() }
+            runtimes.values.forEach { rt ->
+                rt.detailReads.values.toList().forEach { it.cancel() }
+                rt.sessions.clearHistory()
+                rt.historyWindow.clear()
+            }
             mutable.update { all -> all.copy(workspaces = all.workspaces.mapValues { (_, ws) -> ws.resetHistory().copy(
                 threads = emptyList(), projectThreads = emptyMap(), nextThreads = null) }) }
             runtimes.values.forEach {

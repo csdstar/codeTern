@@ -1,0 +1,112 @@
+package dev.remotegpt.app
+
+import dev.remotegpt.client.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+
+internal data class HistoryPage(val body: Conversation, val verified: Boolean = false)
+
+/** Belongs to exactly one connection. No cursor or subscription proof survives replacement. */
+internal class HistoryWindow(private val api: CodexApi) {
+    private val synced = mutableMapOf<String, Long>()
+    private val proofs = mutableMapOf<String, Conversation>()
+
+    fun invalidate(thread: String) {
+        synced.remove(thread)
+        proofs.remove(thread)
+    }
+
+    fun clear() {
+        synced.clear()
+        proofs.clear()
+    }
+
+    fun sameGeneration(id: String, subscription: Long) = synced[id] == subscription
+    fun applied(id: String, subscription: Long) { synced[id] = subscription }
+
+    // Check every cached turn used by the viewport, up to the bounded disk window.
+    // Small replies cost less to re-read than two extra round trips and two header pages.
+    suspend fun beforeResume(cached: Conversation?): Conversation? {
+        if (cached == null || cached.itemsRevision.isNullOrBlank() || cached.historyTruncated ||
+            cached.activeTurn != null || cached.historyTurns.isEmpty() ||
+            cached.historyTurns.takeLast(4).any { !it.summary || it.status != "completed" }) return null
+        val size = cached.items.sumOf { it.text.length.toLong() }
+        if (size < 8_192 && cached.historyTurns.size <= 4) return null
+        return headers(cached.threadId, cached.historyTurns.size.coerceIn(4, 64))?.takeIf {
+            Timeline.canReuse(cached, it)
+        }
+    }
+
+    fun resumed(thread: String, before: Conversation?, revision: String?) {
+        proofs.remove(thread)
+        if (before != null && revision != null && revision == before.itemsRevision && before.threadId == thread)
+            proofs[thread] = before
+    }
+
+    private suspend fun headers(thread: String, limit: Int) = try {
+        parse(thread, api.historyHeaders(thread, limit = limit), summary = true)
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { null } // Optional preflight. Only an authoritative page can replace history.
+
+    suspend fun read(
+        cached: Conversation, append: Boolean, observing: Boolean, polling: Boolean, full: Boolean,
+    ): HistoryPage {
+        val id = cached.threadId
+        val before = proofs.remove(id)
+        if (!append && !observing && before != null && cached.itemsRevision == before.itemsRevision) {
+            val after = headers(id, before.historyTurns.size.coerceAtLeast(4))
+            if (after != null && Timeline.canReuse(cached, before, before.itemsRevision, after))
+                return HistoryPage(after, verified = true)
+        }
+        val whole = full && append
+        val raw = when {
+            whole -> api.history(id, cached.nextCursor, limit = 2)
+            observing -> api.savedHistory(id, cached, append, polling, summary = true)
+            else -> api.historySummary(id, if (append) cached.nextCursor else null, limit = if (append) 8 else 4,
+                allowFullFallback = !polling)
+        }
+        return HistoryPage(parse(id, raw, summary = !whole))
+    }
+
+    private suspend fun parse(id: String, raw: JsonObject, summary: Boolean) = withContext(Dispatchers.Default) {
+        Timeline.history(id, raw, summary)
+    }
+}
+
+/** One explicit read. Only identifiers from the selected, synchronized snapshot are accepted. */
+internal sealed interface DetailRequest {
+    val turn: String
+    data class Items(override val turn: String, val cursor: String?, val defer: Boolean) : DetailRequest
+    data class Output(override val turn: String, val item: String) : DetailRequest
+}
+
+internal fun Conversation.detailRequest(turn: String, item: String? = null, defer: Boolean = true): DetailRequest? {
+    if (!baselineLoaded || historyTruncated) return null
+    val header = historyTurns.singleOrNull { it.id == turn } ?: return null
+    if (item == null) return if (header.summary) DetailRequest.Items(turn, header.nextCursor, defer) else null
+    if (items.none { it.turnId == turn && it.id == item && it.outputDeferred }) return null
+    return DetailRequest.Output(turn, item)
+}
+
+internal suspend fun CodexApi.readDetail(before: Conversation, request: DetailRequest): JsonObject =
+    when (request) {
+        is DetailRequest.Items -> turnItems(before.threadId, request.turn, request.cursor, limit = 16,
+            deferOutput = request.defer, known = before)
+        is DetailRequest.Output -> readOutput(before.threadId, request.turn, request.item)
+    }
+
+internal fun DetailRequest.merge(before: Conversation, live: Conversation, response: JsonObject): Conversation =
+    when (this) {
+        is DetailRequest.Items -> Timeline.mergeTurnItems(before, live, turn, response)
+        is DetailRequest.Output -> Timeline.mergeOutput(before, live, turn, item, response)
+    }
+
+/** Most recent first, with exact continuation across interruptions. */
+internal fun Conversation.nextDetail(): DetailRequest? {
+    val turn = historyTurns.lastOrNull { it.summary }
+    if (turn != null) return detailRequest(turn.id, defer = false)
+    val missing = items.lastOrNull { it.outputDeferred } ?: return null
+    return detailRequest(missing.turnId, missing.id)
+}
