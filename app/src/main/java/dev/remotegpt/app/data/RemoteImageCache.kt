@@ -16,7 +16,7 @@ internal class RemoteImageCache(
     private val maxFiles: Int = 64,
 ) {
     private val mutex = Mutex()
-    private val inFlight = mutableMapOf<String, CompletableDeferred<File>>()
+    private val inFlight = mutableMapOf<Pair<String?, String>, CompletableDeferred<File>>()
     private val clearGeneration = AtomicLong(0)
 
     data class Entry(val file: File, val retained: Set<String>)
@@ -38,6 +38,7 @@ internal class RemoteImageCache(
         download: suspend (OutputStream) -> Unit,
     ): Entry = withContext(Dispatchers.IO) {
         val generation = clearGeneration.get()
+        val request = host to key
         val file = entryFile(key, host)
         // Fast path + in-flight deduplication under a short-lived lock; never hold mutex during SFTP I/O.
         var owner = false
@@ -49,12 +50,12 @@ internal class RemoteImageCache(
                 file.setLastModified(System.currentTimeMillis())
                 Entry(file, prune(setOfNotNull(protected(), file.absolutePath)))
             } else {
-                val existing = inFlight[key]
+                val existing = inFlight[request]
                 if (existing != null) {
                     waiter = existing
                 } else {
                     val created = CompletableDeferred<File>()
-                    inFlight[key] = created
+                    inFlight[request] = created
                     waiter = created
                     owner = true
                 }
@@ -76,11 +77,12 @@ internal class RemoteImageCache(
             temporary.outputStream().use { download(it) }
             ensureActive()
             val entry = mutex.withLock {
+                // A host can be revoked and immediately reused at the very same path.
+                if (clearGeneration.get() != generation || inFlight[request] !== waiter) {
+                    throw CancellationException("Image cache was cleared while downloading")
+                }
                 val parent = file.parentFile ?: directory
                 if (!parent.isDirectory && !parent.mkdirs()) throw java.io.IOException("Cannot create image cache")
-                if (clearGeneration.get() != generation) {
-                    throw java.io.IOException("Image cache was cleared while downloading")
-                }
                 if (!temporary.renameTo(file)) {
                     if (!file.exists()) throw java.io.IOException("Cannot store image preview")
                 }
@@ -94,17 +96,25 @@ internal class RemoteImageCache(
             throw e
         } finally {
             temporary.delete()
-            mutex.withLock {
-                if (inFlight[key] === waiter) inFlight.remove(key)
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (inFlight[request] === waiter) inFlight.remove(request)
+                    Unit
+                }
             }
         }
     }
 
     suspend fun clearHost(host: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            inFlight.keys.filter { it.first == host }.forEach { inFlight.remove(it)?.cancel() }
             val dir = hostDirectory(host)
             if (dir.isDirectory) {
-                dir.walkBottomUp().forEach { it.delete() }
+                dir.walkBottomUp().forEach {
+                    // An open .part may stay locked until its owner closes it. It is never a cache hit.
+                    if (!it.delete() && it.isFile && !it.name.endsWith(".part"))
+                        throw java.io.IOException("Cannot clear host image cache")
+                }
             }
         }
     }
@@ -112,6 +122,8 @@ internal class RemoteImageCache(
     suspend fun clear() = withContext(Dispatchers.IO) {
         clearGeneration.incrementAndGet()
         mutex.withLock {
+            inFlight.values.forEach { it.cancel() }
+            inFlight.clear()
             if (directory.isDirectory) {
                 directory.walkBottomUp().forEach { entry ->
                     if (entry != directory && !entry.delete() && entry.exists()) {

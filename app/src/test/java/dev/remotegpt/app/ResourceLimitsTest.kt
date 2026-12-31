@@ -114,4 +114,38 @@ class ResourceLimitsTest {
             assertTrue(directory.listFiles()!!.isEmpty())
         } finally { directory.deleteRecursively() }
     }
+
+    @Test fun clearingAHostDuringDownloadCannotReattachAnOldImageToANewLogin() = runBlocking {
+        val directory = Files.createTempDirectory("image-owner").toFile()
+        val cache = RemoteImageCache(directory)
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val old = async {
+            runCatching {
+                cache.get("same-path", { null }, host = "h1") { out ->
+                    out.write(1)
+                    started.complete(Unit)
+                    finish.await()
+                }
+            }
+        }
+        try {
+            withTimeout(10_000) {
+                started.await()
+                val other = cache.get("same-path", { null }, host = "h10") { it.write(3) }
+                cache.clearHost("h1")
+                val fresh = cache.get("same-path", { null }, host = "h1") { it.write(2) }
+                finish.complete(Unit)
+                assertTrue(old.await().isFailure)
+                assertArrayEquals(byteArrayOf(2), fresh.file.readBytes())
+                assertArrayEquals(byteArrayOf(3), other.file.readBytes())
+                val again = cache.get("same-path", { null }, host = "h1") { error("lost new image") }
+                assertEquals(fresh.file, again.file)
+            }
+        } finally {
+            finish.complete(Unit)
+            old.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
 }
