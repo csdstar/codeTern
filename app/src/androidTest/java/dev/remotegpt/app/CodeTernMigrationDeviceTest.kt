@@ -8,6 +8,9 @@ import dev.remotegpt.app.data.*
 import dev.remotegpt.client.*
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -271,5 +274,64 @@ class CodeTernMigrationDeviceTest {
         } finally {
             database.close()
         }
+    }
+
+    @Test fun accountChangeClearsOnlyTheHostsReceiptsAndCanRetryInterruptedLegacyCleanup() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = database.workbench()
+            val draft = DraftRow("demo", "thread", draftJson)
+            dao.putDraft(draft)
+            val active = ResultReceipt("old", "inProgress", 100)
+            val done = ResultReceipt("other", "completed", 200)
+            val legacy = mutableMapOf("demo" to mapOf("old" to active), "other" to mapOf("old" to done))
+            var interrupted = true
+            fun store() = ResultReceiptStore(dao, readLegacy = { legacy[it].orEmpty() }, clearLegacy = {
+                if (interrupted) throw IOException("Interrupted cleanup")
+                legacy.remove(it)
+            })
+            val current = store()
+            current.save("demo", "thread", active)
+            current.save("other", "thread", done)
+            try { current.clearHost("demo"); fail("Expected interrupted cleanup") }
+            catch (_: IOException) { }
+            assertEquals(1, dao.results("demo").size)
+            interrupted = false
+            current.clearHost("demo")
+            current.clearHost("demo")
+            assertEquals(setOf("other"), legacy.keys)
+            assertTrue(dao.results("demo").isEmpty())
+            assertEquals(draft, dao.draft("demo", "thread"))
+            val reopened = store()
+            assertTrue(reopened.loadHost("demo").isEmpty())
+            assertEquals(mapOf("old" to done, "thread" to done), reopened.loadHost("other"))
+        } finally { database.close() }
+    }
+
+    @Test fun accountChangeSerializesWithMigrationAndAlreadyQueuedReceiptWrites() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = database.workbench()
+            val active = ResultReceipt("active", "inProgress", 100)
+            val replacement = ResultReceipt("new", "completed", 200)
+            val resume = CompletableDeferred<Unit>()
+            var legacy = mapOf("old" to active)
+            val store = ResultReceiptStore(dao, readLegacy = {
+                val snapshot = legacy
+                resume.await()
+                snapshot
+            }, clearLegacy = { legacy = emptyMap() })
+            // Pause migration while holding the lock. The queued save belongs to the old account.
+            val migration = async(start = CoroutineStart.UNDISPATCHED) { store.loadHost("demo") }
+            val save = async(start = CoroutineStart.UNDISPATCHED) { store.save("demo", "thread", active) }
+            val clear = async(start = CoroutineStart.UNDISPATCHED) { store.clearHost("demo") }
+            resume.complete(Unit)
+            assertEquals(mapOf("old" to active), migration.await())
+            save.await()
+            clear.await()
+            assertTrue(store.loadHost("demo").isEmpty())
+            store.save("demo", "thread", replacement)
+            assertEquals(mapOf("thread" to replacement), store.loadHost("demo"))
+        } finally { database.close() }
     }
 }

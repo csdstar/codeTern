@@ -71,4 +71,51 @@ class ConversationCheckpointsTest {
         advanceUntilIdle()
         assertEquals(listOf("new"), writes)
     }
+
+    @Test fun disconnectTakesOnlyDirtyKeysForOneHostBeforeTheQuietPeriod() = runTest {
+        val writes = mutableListOf<Pair<String, String>>()
+        val checkpoints = ConversationCheckpoints<Pair<String, String>>(this, { testScheduler.currentTime },
+            { writes += it }, { throw it })
+        val first = "a" to "thread"
+        val other = "b" to "thread"
+        val second = "a" to "second"
+        val completed = "a" to "saved"
+        checkpoints.changed(completed, immediate = true)
+        checkpoints.changed(first)
+        checkpoints.changed(other)
+        advanceTimeBy(100)
+        checkpoints.changed(first)
+        checkpoints.changed(second, immediate = true) // Scheduled, not yet started.
+        val taken = checkpoints.takeMatching { it.first == "a" }
+        assertEquals(setOf(first, second), taken.toSet())
+        assertEquals(2, taken.size)
+        assertTrue(checkpoints.takeMatching { it.first == "a" }.isEmpty())
+        advanceUntilIdle()
+        assertEquals(listOf(completed, other), writes)
+        assertTrue(checkpoints.takeMatching { true }.isEmpty())
+    }
+
+    @Test fun disconnectLetsInFlightWriteFinishWithoutReplayingItOrRemovingReconnectedWork() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val writes = mutableListOf<String>()
+        var text = "initial"
+        val checkpoints = ConversationCheckpoints<String>(this, { testScheduler.currentTime }, {
+            val snapshot = text
+            gate.await()
+            writes += snapshot
+        }, { throw it })
+        checkpoints.changed("thread", immediate = true)
+        runCurrent()
+        text = "last delta"
+        checkpoints.changed("thread")
+        val offline = checkpoints.takeMatching { true }.associateWith { text }
+        text = "reconnected"
+        checkpoints.changed("thread")
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(mapOf("thread" to "last delta"), offline)
+        assertEquals(listOf("initial"), writes)
+        advanceUntilIdle()
+        assertEquals(listOf("initial", "reconnected"), writes)
+    }
 }
