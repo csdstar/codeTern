@@ -90,6 +90,8 @@ data class HostWorkspace(
     val readingAnchors: Map<String, ReadingAnchor> = emptyMap(),
     val loadingDetails: Map<String, String> = emptyMap(),
     val loadingFullHistory: Set<String> = emptySet(),
+    /** Process-local tray authority. Reconnects retain it, another login must never inherit it. */
+    internal val notificationNonce: String = "",
 )
 
 /** A parallel open can finish reading the old snapshot after the user starts editing. */

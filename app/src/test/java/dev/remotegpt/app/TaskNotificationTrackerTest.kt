@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,6 +36,53 @@ class TaskNotificationTrackerTest {
     private val running = ResultReceipt(turnId = "turn-1", status = "inProgress")
     private val completedUnread = ResultReceipt(turnId = "turn-1", status = "completed", completedTurnId = "turn-1")
     private val completedRead = completedUnread.copy(seenTurnId = "turn-1")
+
+    @Test fun logoutRetiresOnlyThatHostsNoticesEvenWhenTheLastUpdateIsOffline() {
+        val tracker = TaskNotificationTracker()
+        val initial = state(mapOf("t1" to running), approvals = listOf(approval("old")))
+        val other = "h10"
+        val alice = initial.workspace.copy(notificationNonce = "first-login")
+        val second = alice.copy(notificationNonce = "other-login")
+        val before = initial.copy(workspaces = mapOf(host to alice, other to second))
+        val posted = tracker.update(before, foreground = false)
+        assertEquals(2, posted.size)
+        assertEquals(alice.notificationNonce, (posted.first() as TaskNotice.Attention).nonce)
+        val done = before.copy(workspaces = before.workspaces.mapValues { (_, ws) ->
+            ws.copy(results = mapOf("t1" to completedUnread))
+        })
+        val completed = tracker.update(done, foreground = false)
+        assertEquals(2, completed.size)
+        assertEquals(second.notificationNonce, (completed.last() as TaskNotice.Result).nonce)
+        val disconnected = done.copy(workspaces = done.workspaces.mapValues { (_, ws) ->
+            ws.copy(connection = ConnectionStatus.RECONNECTING, approvals = emptyList())
+        })
+        assertTrue(tracker.update(disconnected, foreground = false).isEmpty())
+        assertTrue(disconnected.acceptsTaskNotice(host, alice.notificationNonce))
+        val replaced = disconnected.copy(workspaces = disconnected.workspaces +
+            (host to HostWorkspace(notificationNonce = "second-login")))
+        val dismissals = tracker.update(replaced, foreground = false)
+        assertEquals(setOf(TaskNotice.Dismiss(TaskNotice.resultTag(host, thread.id)),
+            TaskNotice.Dismiss(TaskNotice.attentionTag(host, "t1:item-1"))), dismissals.toSet())
+        assertTrue(tracker.update(replaced, foreground = false).isEmpty())
+        assertFalse(replaced.acceptsTaskNotice(host, alice.notificationNonce))
+        assertFalse(replaced.acceptsTaskNotice(host, second.notificationNonce))
+        assertTrue(replaced.acceptsTaskNotice(other, second.notificationNonce))
+        assertFalse(replaced.acceptsTaskNotice("missing", null))
+        assertFalse(initial.acceptsTaskNotice(host, ""))
+        assertTrue(TaskNotice.belongsTo(posted.first().tag, host))
+        assertTrue(TaskNotice.belongsTo(completed.first().tag, host))
+        assertFalse(TaskNotice.belongsTo(completed.last().tag, host))
+        assertFalse(TaskNotice.belongsTo(null, host))
+        // A conflated state update may go straight from one account to another.
+        val rebound = replaced.copy(workspaces = replaced.workspaces +
+            (host to done.workspace.copy(notificationNonce = "third-login")))
+        val notice = tracker.update(rebound, foreground = false).single() as TaskNotice.Attention
+        assertFalse(notice.silent)
+        assertEquals(host, notice.host)
+        assertEquals("third-login", notice.nonce)
+        assertFalse(taskIntentId(notice.tag, alice.notificationNonce) == taskIntentId(notice.tag, notice.nonce))
+        assertFalse(taskIntentId(notice.tag, notice.nonce).contains(notice.nonce))
+    }
 
     @Test fun restoredUnreadResultsAreABaselineNotABacklog() {
         val tracker = TaskNotificationTracker()

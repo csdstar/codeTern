@@ -247,7 +247,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val previous = ui(host)
         mutable.update { all ->
             val before = all.workspaces[host]
-            val candidate = block(before ?: HostWorkspace())
+            val candidate = block(before ?: HostWorkspace(notificationNonce = UUID.randomUUID().toString()))
             val stops = candidate.stoppingTurns.filterNot { (thread, turn) ->
                 candidate.results[thread]?.let { it.turnId == turn && it.status in setOf("interrupted", "completed", "failed") } == true
             }
@@ -1430,6 +1430,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         invalidateHistory(host)
         // Leave drafts and delivery fences untouched. A restored draft has no authority to send.
         update(host) { it.resetUsage().copy(
+            notificationNonce = UUID.randomUUID().toString(),
             selectedThread = null, selectedSummary = null, threads = emptyList(), projectThreads = emptyMap(),
             threadListRevision = it.threadListRevision + 1, nextThreads = null,
             results = emptyMap(), goals = emptyMap(),
@@ -1445,6 +1446,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun detachAccount(host: String) {
         // The marker also disables offline reads. Retire it only after both stores are clean.
         dao.beginAccountCleanup(host)
+        try { withContext(Dispatchers.IO) { taskNotifier.dismissHost(host) } }
+        catch (e: CancellationException) { throw e }
+        catch (e: RuntimeException) { record("notification_cleanup_failed", e.javaClass.simpleName) }
         resultStore.clearHost(host)
         dao.deleteThreads(host)
         app.settings.resetAccount(host)
@@ -3241,9 +3245,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Opens the conversation a notification refers to, switching server if needed. */
-    fun openFromNotification(host: String, thread: String) = viewModelScope.launch {
-        // A cold start from the tray arrives before saved servers are loaded from disk.
+    fun openFromNotification(host: String, thread: String,
+        nonce: String? = state.value.workspaces[host]?.notificationNonce) = viewModelScope.launch {
+        // A profile update can still be in progress. Revalidate after suspension.
         withTimeoutOrNull(10_000) { state.first { s -> s.profiles.any { it.id == host } && host in s.workspaces } } ?: return@launch
+        if (!state.value.acceptsTaskNotice(host, nonce)) return@launch
         if (state.value.activeHost != host) selectHost(host)
         mutable.update { it.copy(tab = WorkspaceTab.SESSIONS, previewImage = null,
             notificationNavigationId = UUID.randomUUID().toString()) }
