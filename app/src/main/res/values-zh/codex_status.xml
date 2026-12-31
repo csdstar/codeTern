@@ -1,0 +1,37 @@
+<resources>
+    <string name="codex_status_title">会话状态</string>
+    <string name="codex_status_remaining">剩余 · %1$s</string>
+    <string name="codex_status_context">上下文</string>
+    <string name="codex_status_compacting">压缩中</string>
+    <string name="codex_status_previous">上次记录</string>
+    <string name="codex_status_usage">窗口占用</string>
+    <string name="codex_status_effective">预计可用</string>
+    <string name="codex_status_cli">Codex CLI 估算可用比例时会扣除 %1$s 个基础 token。窗口占用按完整窗口计算。</string>
+    <string name="codex_status_cumulative">累计 token</string>
+    <string name="codex_status_waiting">实时接收任务时，服务端上报 token 用量后更新上下文。</string>
+    <string name="codex_status_stale_context">上次上报的上下文可能已过期。</string>
+    <string name="codex_status_last_report">上报于 %1$s</string>
+    <string name="codex_status_account">账户与额度</string>
+    <string name="codex_status_auth">登录方式</string>
+    <string name="codex_status_plan">套餐</string>
+    <string name="codex_status_refresh">刷新账户额度</string>
+    <string name="codex_status_no_quota">当前登录方式可能不提供 Codex 额度。</string>
+    <string name="codex_status_quota_failed">额度刷新失败，之前的数值可能已过期。</string>
+    <string name="codex_status_stale_quota">额度信息可能已过期。</string>
+    <string name="codex_status_expired">已过重置时间，请刷新以确认当前额度。</string>
+    <string name="codex_status_source">上下文用量和额度变化由 App Server 推送。手动刷新仅查询账户额度。</string>
+    <string name="codex_status_session">会话详情</string>
+    <string name="codex_status_state">任务</string>
+    <string name="codex_status_idle">空闲</string>
+    <string name="codex_status_model">模型</string>
+    <string name="codex_status_reasoning">推理强度</string>
+    <string name="codex_status_approval">审批策略</string>
+    <string name="codex_status_sandbox">沙箱模式</string>
+    <string name="codex_status_connection">连接</string>
+    <string name="codex_status_server">服务器</string>
+    <string name="codex_status_history">历史同步时间</string>
+    <string name="codex_status_id">会话 ID</string>
+    <string name="codex_status_directory">工作目录</string>
+    <string name="codex_status_session_snapshot">以下为上次同步的会话信息。</string>
+    <string name="codex_status_quota_short">额度</string>
+</resources>

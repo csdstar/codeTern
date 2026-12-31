@@ -475,7 +475,7 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
     }
 }
 
-@Composable internal fun AccountRateLimitCards(limits: AccountRateLimits?, loading: Boolean) {
+@Composable internal fun AccountRateLimitCards(limits: AccountRateLimits?, loading: Boolean, nowSeconds: Long? = null) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(tr(R.string.ui_codex_usage_limits), Modifier.semantics { heading() },
@@ -489,8 +489,8 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
                 }
             }
         } else {
-            RateLimitWindowCard(limits.primary, tr(R.string.ui_primary_usage_window))
-            RateLimitWindowCard(limits.secondary, tr(R.string.ui_secondary_usage_window))
+            RateLimitWindowCard(limits.primary, tr(R.string.ui_primary_usage_window), nowSeconds)
+            RateLimitWindowCard(limits.secondary, tr(R.string.ui_secondary_usage_window), nowSeconds)
         }
     }
     if (!loading && limits != null && limits.additionalBuckets.isNotEmpty()) {
@@ -500,10 +500,10 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
             limits.additionalBuckets.forEach { bucket ->
                 RateLimitSurface {
                     Text(bucket.name ?: bucket.id, style = MaterialTheme.typography.titleSmall)
-                    bucket.primary?.let { RateLimitWindowDetails(it, tr(R.string.ui_primary_usage_window)) }
+                    bucket.primary?.let { RateLimitWindowDetails(it, tr(R.string.ui_primary_usage_window), nowSeconds) }
                     bucket.secondary?.let {
                         if (bucket.primary != null) HorizontalDivider(color = colors.outlineVariant)
-                        RateLimitWindowDetails(it, tr(R.string.ui_secondary_usage_window))
+                        RateLimitWindowDetails(it, tr(R.string.ui_secondary_usage_window), nowSeconds)
                     }
                 }
             }
@@ -520,29 +520,32 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
     }
 }
 
-@Composable private fun RateLimitWindowCard(window: RateLimitWindow?, defaultTitle: String) {
+@Composable private fun RateLimitWindowCard(window: RateLimitWindow?, defaultTitle: String, nowSeconds: Long?) {
     RateLimitSurface {
         if (window == null) {
             Text(defaultTitle, style = MaterialTheme.typography.titleSmall)
             Text(tr(R.string.ui_usage_limits_unavailable),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        } else RateLimitWindowDetails(window, defaultTitle)
+        } else RateLimitWindowDetails(window, defaultTitle, nowSeconds)
     }
 }
 
+internal fun quotaDuration(minutes: Long, locale: Locale, compact: Boolean = false): String {
+    val measure = when {
+        minutes % 1_440 == 0L -> Measure(minutes / 1_440, MeasureUnit.DAY)
+        minutes % 60 == 0L -> Measure(minutes / 60, MeasureUnit.HOUR)
+        else -> Measure(minutes, MeasureUnit.MINUTE)
+    }
+    val width = if (compact) MeasureFormat.FormatWidth.NARROW else MeasureFormat.FormatWidth.WIDE
+    return MeasureFormat.getInstance(locale, width).format(measure)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun RateLimitWindowDetails(window: RateLimitWindow, defaultTitle: String) {
+@Composable private fun RateLimitWindowDetails(window: RateLimitWindow, defaultTitle: String, nowSeconds: Long?) {
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     val percent = NumberFormat.getPercentInstance(locale)
-    val duration = window.durationMinutes?.let { minutes ->
-        val measure = when {
-            minutes % 1_440 == 0L -> Measure(minutes / 1_440, MeasureUnit.DAY)
-            minutes % 60 == 0L -> Measure(minutes / 60, MeasureUnit.HOUR)
-            else -> Measure(minutes, MeasureUnit.MINUTE)
-        }
-        MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE).format(measure)
-    }
+    val duration = window.durationMinutes?.let { quotaDuration(it, locale) }
     val reset = window.resetsAt?.let { localResetTime(it, locale, ZoneId.systemDefault()) }
     val progress = (window.usedPercent / 100f).coerceIn(0f, 1f)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -561,6 +564,9 @@ internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, Stri
             style = MaterialTheme.typography.labelMedium)
         Text(reset?.let { tr(R.string.ui_usage_window_reset, it) } ?: tr(R.string.ui_usage_window_reset_unavailable),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (nowSeconds != null && window.expiredAt(nowSeconds)) {
+            Text(tr(R.string.codex_status_expired), color = colors.error, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

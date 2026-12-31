@@ -1,0 +1,37 @@
+<resources>
+    <string name="codex_status_title">Session status</string>
+    <string name="codex_status_remaining">Left · %1$s</string>
+    <string name="codex_status_context">Context</string>
+    <string name="codex_status_compacting">Compacting</string>
+    <string name="codex_status_previous">Last report</string>
+    <string name="codex_status_usage">Window usage</string>
+    <string name="codex_status_effective">Estimated remaining</string>
+    <string name="codex_status_cli">Codex CLI estimates available space after reserving %1$s baseline tokens. Window usage uses the full window.</string>
+    <string name="codex_status_cumulative">Cumulative tokens</string>
+    <string name="codex_status_waiting">Context updates during a live turn when the server reports token usage.</string>
+    <string name="codex_status_stale_context">This context report may be out of date.</string>
+    <string name="codex_status_last_report">Reported %1$s</string>
+    <string name="codex_status_account">Account and quotas</string>
+    <string name="codex_status_auth">Sign-in method</string>
+    <string name="codex_status_plan">Plan</string>
+    <string name="codex_status_refresh">Refresh account quotas</string>
+    <string name="codex_status_no_quota">This sign-in method may not provide Codex quotas.</string>
+    <string name="codex_status_quota_failed">Quota refresh failed. Any previous values may be out of date.</string>
+    <string name="codex_status_stale_quota">Quota information may be out of date.</string>
+    <string name="codex_status_expired">Reset time has passed. Refresh to confirm the new quota.</string>
+    <string name="codex_status_source">The App Server reports token usage and quota changes. Refresh checks account quotas only.</string>
+    <string name="codex_status_session">Session details</string>
+    <string name="codex_status_state">Task</string>
+    <string name="codex_status_idle">Idle</string>
+    <string name="codex_status_model">Model</string>
+    <string name="codex_status_reasoning">Reasoning effort</string>
+    <string name="codex_status_approval">Approval policy</string>
+    <string name="codex_status_sandbox">Sandbox</string>
+    <string name="codex_status_connection">Connection</string>
+    <string name="codex_status_server">Server</string>
+    <string name="codex_status_history">History synced</string>
+    <string name="codex_status_id">Session ID</string>
+    <string name="codex_status_directory">Working directory</string>
+    <string name="codex_status_session_snapshot">Showing the last synchronized session details.</string>
+    <string name="codex_status_quota_short">Quota</string>
+</resources>
