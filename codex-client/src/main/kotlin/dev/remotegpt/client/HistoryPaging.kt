@@ -206,6 +206,23 @@ private fun List<TimelineItem>.isSubsequenceOf(full: List<TimelineItem>): Boolea
 private fun TimelineItem.arrivedSince(old: TimelineItem?) =
     old == null || this != old && !(complete && !old.complete && copy(complete = false) == old)
 
+// A turn can finish without an item/completed event. In that case a command's last delta
+// or an MCP request with no result must not hide the action to fetch the saved output.
+private fun TimelineItem.hasOutputFor(saved: TimelineItem): Boolean {
+    if (!complete || executionStatus != "completed" || outputDeferred || failed || kind != saved.kind) return false
+    return when (kind) {
+        "commandExecution" -> {
+            val details = commandExecution ?: return false
+            text.isNotEmpty() && !details.outputTruncated &&
+                details.command != null && details.command == saved.commandExecution?.command
+        }
+        "mcpToolCall" -> try {
+            wireJson.parseToJsonElement(text).jsonObject.obj("result").array("content").isNotEmpty()
+        } catch (_: IllegalArgumentException) { false }
+        else -> false
+    }
+}
+
 /** Choose a server snapshot or an in-flight event per item, retaining the reasoning index of
  * the chosen text. Missing stream items stay before the next known item, not at the end. */
 internal fun reconcileItems(old: List<TimelineItem>, live: List<TimelineItem>, snapshot: List<TimelineItem>,
@@ -228,15 +245,14 @@ internal fun reconcileItems(old: List<TimelineItem>, live: List<TimelineItem>, s
         for (saved in snapshot) {
             addAll(preceding[saved.id].orEmpty())
             val active = current[saved.id]?.takeIf { sameConnection || it.arrivedSince(previous[it.id]) }
-            val changed = active != null && active != previous[saved.id]
+            val changed = active?.arrivedSince(previous[saved.id]) == true
             val selected = when {
                 active == null -> saved
-                changed && active.complete -> active
-                // A detail reload may defer a command whose full output already arrived via push.
-                saved.outputDeferred && !active.outputDeferred && active.complete && !active.failed &&
-                    active.kind == saved.kind && active.text.isNotEmpty() &&
-                    active.commandExecution?.outputTruncated != true &&
-                    active.commandExecution?.command == saved.commandExecution?.command -> active
+                changed && active.complete && active.failed -> active
+                saved.outputDeferred -> if (active.hasOutputFor(saved)) active else saved
+                changed && active.complete && !active.outputDeferred &&
+                    (active.kind != "commandExecution" && active.kind != "mcpToolCall" ||
+                        !saved.complete || active.hasOutputFor(saved)) -> active
                 saved.complete -> saved
                 saved.kind == "contextCompaction" && active.complete -> saved.copy(complete = true)
                 saved.text.startsWith(active.text) -> saved

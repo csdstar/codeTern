@@ -296,6 +296,74 @@ class HistoryPagingTest {
         assertEquals(removed, Timeline.mergeTurnItems(saved, removed, "a", details(cmd)))
     }
 
+    @Test fun completionFlagAloneMustNotOverwriteTheFinalReply() {
+        val before = history(turn("a", "inProgress", items = listOf(item("answer", "abc"))))
+        val done = Timeline.notification(before, "turn/completed", event("a", "completed"))
+        val saved = history(turn("a", items = listOf(item("answer", "abcdef"))))
+        assertEquals(saved.items, Timeline.refresh(before, done, saved).items)
+    }
+
+    @Test fun turnCompletionDoesNotPromoteACommandDeltaToFullOutput() {
+        val running = JsonObject((item("answer", "abc", "commandExecution") - "exitCode") +
+            ("status" to JsonPrimitive("inProgress")))
+        val before = history(turn("a", "inProgress", items = listOf(running)))
+        val extra = Timeline.notification(before, "item/commandExecution/outputDelta", delta("a", "d"))
+        val full = entry("a", item("answer", "abcdef", "commandExecution"))
+        val deferred = entry("a", item("answer", "", "commandExecution"), deferred = true)
+        for (live in listOf(before, extra)) {
+            val done = Timeline.notification(live, "turn/completed", event("a", "completed"))
+            val inline = Timeline.mergeTurnItems(before, done, "a", details(full))
+            assertEquals("abcdef", inline.items.single().text)
+            val pending = Timeline.mergeTurnItems(before, done, "a", details(deferred))
+            assertTrue(pending.items.single().outputDeferred)
+            assertEquals(inline, Timeline.mergeOutput(pending, pending, "a", "answer", details(full)))
+        }
+    }
+
+    @Test fun onlyRealOutputCanReplaceADeferredCommandOrMcpResult() {
+        for (kind in listOf("commandExecution", "mcpToolCall")) {
+            fun result(text: String) = JsonObject(item("tool", text, kind) + ("status" to JsonPrimitive("completed")))
+            val initial = history(turn("a", "inProgress", items = emptyList()))
+            val deferred = details(entry("a", result(""), deferred = true))
+            for (text in listOf("", "output")) {
+                val live = Timeline.notification(initial, "item/completed", jsonObject(
+                    "threadId" to str("t"), "turnId" to str("a"), "item" to result(text)))
+                val loaded = Timeline.mergeTurnItems(initial, live, "a", deferred)
+                assertEquals(text.isEmpty(), loaded.items.single().outputDeferred)
+                if (text.isNotEmpty()) assertEquals(live.items, loaded.items)
+                val inline = Timeline.mergeTurnItems(initial, live, "a", details(entry("a", result("output"))))
+                assertTrue("output" in inline.items.single().text)
+            }
+        }
+    }
+
+    @Test fun laggingDetailPageRemainsRetryableEvenWhenTheTurnJustCompleted() {
+        val prompt = item("user", "question", "userMessage")
+        val command = entry("a", item("cmd", "ok", "commandExecution"))
+        val answer = item("answer", "result")
+        val before = history(turn("a", "inProgress", items = listOf(prompt)))
+        val done = Timeline.notification(before, "turn/completed", event("a", "completed"))
+        for (state in listOf(before, done)) {
+            for (lagging in listOf(details(), details(command))) {
+                assertFailsWith<IllegalStateException> { Timeline.mergeTurnItems(before, state, "a", lagging) }
+            }
+        }
+        val part = Timeline.mergeTurnItems(before, before, "a", details(entry("a", prompt), cursor = "more"))
+        val live = Timeline.notification(part, "item/completed", jsonObject(
+            "threadId" to str("t"), "turnId" to str("a"), "item" to answer))
+        val finished = Timeline.notification(live, "turn/completed", event("a", "completed"))
+        assertFailsWith<IllegalStateException> { Timeline.mergeTurnItems(part, finished, "a", details(command)) }
+        assertEquals("more", finished.historyTurns.single().nextCursor)
+        val retry = Timeline.mergeTurnItems(finished, finished, "a", details(command, entry("a", answer)))
+        assertEquals(listOf("user", "cmd", "answer"), retry.items.map { it.id })
+        assertFalse(retry.historyTurns.single().summary)
+
+        val active = history(turn("a", "inProgress", items = emptyList()))
+        assertFailsWith<IllegalStateException> { Timeline.mergeTurnItems(active, active, "a", details()) }
+        val empty = history(turn("a", "failed", items = emptyList()))
+        assertFalse(Timeline.mergeTurnItems(empty, empty, "a", details()).historyTurns.single().summary)
+    }
+
     @Test fun deferredCommandAndMcpReadRequireTheExactTurnItemAndAnActualOutput() {
         for (kind in listOf("commandExecution", "mcpToolCall")) {
             val first = history(turn("a", items = emptyList()), turn("b", items = listOf(item("cmd"))))
