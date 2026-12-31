@@ -30,12 +30,7 @@ internal fun parseAccountRateLimits(response: JsonObject): AccountRateLimits? {
             ?: return@mapNotNull null
         RateLimitSnapshot(id, snapshot, mapKey = key)
     }.sortedWith(compareByDescending<RateLimitSnapshot> { it.mapKey == it.id }.thenBy { it.mapKey })
-    val legacy = (response["rateLimits"] as? JsonObject)?.let { snapshot ->
-        val limitId = snapshot["limitId"]
-        val id = snapshot.nonBlankString("limitId")
-            ?: CODEX_LIMIT_ID.takeIf { limitId == null || limitId == JsonNull }
-        id?.let { RateLimitSnapshot(it, snapshot) }
-    }
+    val legacy = response.singleRateLimit()
     // When the Codex bucket is absent, current servers mirror an independent bucket here.
     val snapshots = modern + listOfNotNull(legacy)
     val codex = snapshots.filter { it.id == CODEX_LIMIT_ID }
@@ -45,6 +40,41 @@ internal fun parseAccountRateLimits(response: JsonObject): AccountRateLimits? {
     val planType = codex.firstNotNullOfOrNull { it.planType } ?: snapshots.firstNotNullOfOrNull { it.planType }
     if (standard == null && additional.isEmpty() && planType == null) return null
     return AccountRateLimits(standard?.primary, standard?.secondary, planType, additional)
+}
+
+private fun JsonObject.singleRateLimit(): RateLimitSnapshot? {
+    val snapshot = this["rateLimits"] as? JsonObject ?: return null
+    val limitId = snapshot["limitId"]
+    val id = snapshot.nonBlankString("limitId")
+        ?: CODEX_LIMIT_ID.takeIf { limitId == null || limitId == JsonNull }
+        ?: return null
+    return RateLimitSnapshot(id, snapshot)
+}
+
+/**
+ * account/rateLimits/updated is a sparse change to one bucket. Nulls do not clear the
+ * other window or account metadata. A full account/rateLimits/read replaces the snapshot.
+ */
+fun mergeAccountRateLimits(previous: AccountRateLimits?, params: JsonObject): AccountRateLimits? {
+    val update = params.singleRateLimit() ?: return previous
+    val limits = previous ?: AccountRateLimits(null, null)
+    val plan = knownCodexPlan(update.planType) ?: limits.planType
+    val bucket = update.toBucket() ?: return if (plan == limits.planType) previous else limits.copy(planType = plan)
+    if (bucket.id == CODEX_LIMIT_ID) {
+        return limits.copy(primary = bucket.primary.merge(limits.primary),
+            secondary = bucket.secondary.merge(limits.secondary), planType = plan)
+    }
+    val old = limits.additionalBuckets.firstOrNull { it.id == bucket.id }
+    val merged = bucket.copy(name = bucket.name ?: old?.name,
+        primary = bucket.primary.merge(old?.primary), secondary = bucket.secondary.merge(old?.secondary))
+    val others = limits.additionalBuckets.filterNot { it.id == bucket.id }
+    return limits.copy(planType = plan, additionalBuckets = (others + merged).sortedBy { it.id })
+}
+
+private fun RateLimitWindow?.merge(previous: RateLimitWindow?): RateLimitWindow? {
+    if (this == null) return previous
+    if (previous == null || (durationMinutes != null && durationMinutes != previous.durationMinutes)) return this
+    return copy(durationMinutes = durationMinutes ?: previous.durationMinutes, resetsAt = resetsAt ?: previous.resetsAt)
 }
 
 private data class RateLimitSnapshot(val id: String, val fields: JsonObject, val mapKey: String? = null) {
