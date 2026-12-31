@@ -1045,11 +1045,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                                 return
                             }
                         }
-                        "thread/settings/updated" -> if (thread != null && !ui(host).observing(thread)) {
+                        "thread/settings/updated" -> if (thread != null &&
+                            (event.params["threadId"] as? JsonPrimitive)?.isString == true &&
+                            event.params["threadSettings"] is JsonObject) {
+                            // During a manual retry the reader can still be marked read-only or
+                            // lack a summary. A newer policy still invalidates its resume snapshot.
+                            rt.permissionChanges.observe(thread, event.params.obj("threadSettings"))
                             val current = summary(host, thread)
-                            if (current != null && event.params["threadSettings"] is JsonObject) {
+                            if (current != null && !ui(host).observing(thread)) {
                                 val next = current.withSettingsUpdate(event.params)
-                                rt.permissionChanges.observe(thread, event.params.obj("threadSettings"))
                                 if (next !== current) rememberSummary(host, if (ui(host).requiresPermissionCheck(thread))
                                     next.copy(approvalPolicy = null, sandboxPolicy = null) else next)
                             }
@@ -2073,31 +2077,34 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     rt.historyWindow.startAttachment(thread, cached)
                     val proof = rt.historyWindow.beforeResume(cached)
                     if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
-                    val resumed = rt.api.resumeOrReadEmpty(thread)
-                    if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
-                    if (resumed.id != thread) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
-                    if (!ui(host).canResumePermissions(thread, manualRefresh, resumed)) {
-                        message(tr(R.string.history_permissions_incomplete))
-                        return@subscribeThread false
-                    }
-                    // History and queue reconciliation may suspend or fail independently.
-                    // Keep their dispatch block, but accept later live policy updates.
-                    if (ui(host).requiresPermissionCheck(thread)) {
-                        cacheWrites.withLock {
-                            if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
-                            val stable = rt.permissionChanges.finishReview(thread) { pending ->
-                                app.settings.permissionCheck(host, thread, pending)
+                    val review = if (ui(host).requiresPermissionCheck(thread)) rt.permissionChanges.startReview(thread) else null
+                    val resumed = review.use {
+                        val snapshot = rt.api.resumeOrReadEmpty(thread)
+                        if (review != null) rt.rpc.awaitEventsApplied()
+                        if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
+                        if (snapshot.id != thread) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
+                        if (!ui(host).canResumePermissions(thread, manualRefresh, snapshot)) {
+                            message(tr(R.string.history_permissions_incomplete))
+                            return@subscribeThread false
+                        }
+                        if (review != null) {
+                            val stable = cacheWrites.withLock {
+                                rt.permissionChanges.finishReview(thread, review, current = {
+                                    currentIdentity() && rt.rpc.isConnected
+                                }) { pending -> app.settings.permissionCheck(host, thread, pending) }
                             }
                             if (!stable) {
-                                message(tr(R.string.history_permissions_unconfirmed))
+                                if (currentIdentity()) message(tr(R.string.history_permissions_unconfirmed))
                                 return@subscribeThread false
                             }
+                            // History and queue reconciliation may fail independently. Keep
+                            // their dispatch block, but accept later live policy updates.
+                            update(host) { ws ->
+                                val problem = ws.threadProblems.getValue(thread)
+                                ws.copy(threadProblems = ws.threadProblems + (thread to problem.copy(recheckPermissions = false)))
+                            }
                         }
-                        if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
-                        update(host) { ws ->
-                            val problem = ws.threadProblems.getValue(thread)
-                            ws.copy(threadProblems = ws.threadProblems + (thread to problem.copy(recheckPermissions = false)))
-                        }
+                        snapshot
                     }
                     rt.historyWindow.resumed(thread, proof, resumed.resumeItemsRevision)
                     if (resumed.awaitingFirstMessage) rt.sessions.verifiedEmpty(thread, version)

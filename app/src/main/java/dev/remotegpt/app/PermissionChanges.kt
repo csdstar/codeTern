@@ -5,6 +5,10 @@ import dev.remotegpt.client.SessionSync
 import dev.remotegpt.client.ThreadSummary
 import dev.remotegpt.client.UncertainDelivery
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 /** Owned by one connection on the state dispatcher. A notification describes current
@@ -13,26 +17,46 @@ internal class PermissionChanges(private val sessions: SessionSync, private val 
     private class Change(var reported: Boolean = false)
     private val active = mutableMapOf<String, Change>()
 
-    private val reviews = mutableMapOf<String, Any>()
+    private val reviews = mutableMapOf<String, Review>()
+
+    /** Observe the entire read, including the RPC and waiting for the storage lock. */
+    inner class Review internal constructor(private val thread: String) : AutoCloseable {
+        val subscription = sessions.subscriptionVersion(thread)
+        override fun close() {
+            if (reviews[thread] === this) reviews.remove(thread)
+        }
+    }
+
+    fun startReview(thread: String) = Review(thread).also { reviews[thread] = it }
 
     fun observe(thread: String, settings: JsonObject) {
         if ("approvalPolicy" in settings || "sandboxPolicy" in settings) reviews.remove(thread)
         if ("approvalPolicy" in settings && "sandboxPolicy" in settings) active[thread]?.reported = true
     }
 
-    /** A newer policy received while clearing the durable marker invalidates
-     * the resume snapshot. The subscription mutex serializes reviews per thread. */
-    suspend fun finishReview(thread: String, checkpoint: suspend (Boolean) -> Unit): Boolean {
-        val ticket = Any()
-        reviews[thread] = ticket
+    /** The caller holds the storage lock through the edit and any repair, so a new
+     * connection cannot restore an unchecked session between those operations. */
+    suspend fun finishReview(
+        thread: String, review: Review = startReview(thread), current: () -> Boolean = { true },
+        checkpoint: suspend (Boolean) -> Unit,
+    ): Boolean = review.use {
+        fun valid() = reviews[thread] === review && sessions.subscriptionVersion(thread) == review.subscription && current()
+        if (!valid()) return false
+        // A cancelled DataStore edit may have committed before returning.
+        suspend fun restoreMarker() = withContext(NonCancellable) { checkpoint(true) }
+        currentCoroutineContext().ensureActive()
         try {
             checkpoint(false)
-            if (reviews[thread] === ticket) return true
-            checkpoint(true)
-            return false
-        } finally {
-            if (reviews[thread] === ticket) reviews.remove(thread)
+            currentCoroutineContext().ensureActive()
+            if (valid()) return true
+        } catch (failure: Exception) {
+            try { restoreMarker() } catch (repair: Exception) {
+                if (repair !== failure) failure.addSuppressed(repair)
+            }
+            throw failure
         }
+        restoreMarker()
+        false
     }
 
     /** Called inside writeThread after checking the subscription. Return true only

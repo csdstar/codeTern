@@ -1,10 +1,13 @@
 package dev.remotegpt.app
 
 import dev.remotegpt.client.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
@@ -189,6 +192,71 @@ class PermissionChangesTest {
         val empty = HostWorkspace(drafts = mapOf("a" to Draft()), threadProblems = mapOf(
             "a" to ThreadProblem("unavailable", unavailable = true, recheckPermissions = true)))
         assertFalse(canRemoveEmptyRecord(empty, "a"))
+    }
+
+    @Test fun policyChangedDuringResumeCannotClearEvenBeforeTheStorageLock() = runTest {
+        val review = changes.startReview("a")
+        changes.observe("a", buildJsonObject { put("sandboxPolicy", "readOnly") })
+        assertFalse(changes.finishReview("a", review) { markers += it })
+        assertTrue(markers.isEmpty())
+
+        val next = changes.startReview("a")
+        changes.observe("b", report)
+        changes.observe("a", buildJsonObject { put("effort", "high") })
+        assertTrue(changes.finishReview("a", next) { markers += it })
+        assertEquals(listOf(false), markers)
+    }
+
+    @Test fun replacementRuntimeCannotAcceptAReviewAlreadyClearingStorage() = runTest {
+        var current = true
+        assertFalse(changes.finishReview("a", current = { current }) { pending ->
+            markers += pending
+            current = false
+        })
+        assertEquals(listOf(false, true), markers)
+        assertFalse(changes.finishReview("a", current = { false }) { fail("Retired connection wrote to storage") })
+    }
+
+    @Test fun subscriptionChangeDuringReviewCannotClearTheDurableCheck() = runTest {
+        sync.closed("a")
+        val clearing = CompletableDeferred<Unit>()
+        val review = async(start = CoroutineStart.UNDISPATCHED) {
+            changes.finishReview("a") { pending ->
+                markers += pending
+                if (!pending) clearing.await()
+            }
+        }
+        sync.closed("a") // thread/closed while the DataStore edit is suspended
+        clearing.complete(Unit)
+        assertFalse(review.await())
+        assertEquals(listOf(false, true), markers)
+    }
+
+    @Test fun cancelledReviewRestoresTheDurableCheckEvenIfStorageAlreadyCommitted() = runTest {
+        val markerCleared = CompletableDeferred<Unit>()
+        val review = launch(start = CoroutineStart.UNDISPATCHED) {
+            changes.finishReview("a") { pending ->
+                if (pending) currentCoroutineContext().ensureActive()
+                markers += pending
+                if (!pending) markerCleared.await()
+            }
+        }
+        review.cancelAndJoin()
+        assertTrue(review.isCancelled)
+        assertEquals(listOf(false, true), markers)
+    }
+
+    @Test fun aFailedRepairCannotHideExplicitReviewCancellation() = runTest {
+        val cancelled = CancellationException("review cancelled")
+        val diskError = java.io.IOException("storage not writable")
+        val failure = runCatching {
+            changes.finishReview("a") { pending ->
+                if (pending) throw diskError
+                throw cancelled
+            }
+        }.exceptionOrNull()
+        assertSame(cancelled, failure)
+        assertSame(diskError, cancelled.suppressed.single())
     }
 
     @Test fun failedClearRequiresAReadEvenAfterAnAcknowledgement() = runTest {
