@@ -6,19 +6,25 @@ payloads and notifications at the reader, including partial frames. Interrupt
 the test client's own proxy after 1 KiB of the requested history response.
 The imposed latency is per RPC. Results exclude phone rendering, SSH/TCP,
 OS buffers and the separate untimed full-history correctness check.
+--loopback substitutes a private authenticated WebSocket for the Unix proxy.
 """
 import argparse
 import contextlib
+import hashlib
 import http.server
 import io
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 from probe import Client
@@ -71,9 +77,18 @@ class MeasuredClient(Client):
         self.target = self.interrupted = None
         self.options = options
         self.rate = 0
-        super().__init__(proxy, cwd=home, env=environment(home), experimental=True)
+        self._connect(proxy, home)
         self.rx = self.tx = 0
         self.rate = options.kib_per_second * 1024
+
+    def _connect(self, proxy, home):
+        super().__init__(proxy, cwd=home, env=environment(home), experimental=True)
+
+    def _cut_connection(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=5)
+        assert self.proc.poll() is not None
+        return {"proxy_closed": True}
 
     def _read(self):
         # The handshake is complete. Prevent BufferedReader from prefetching the
@@ -107,11 +122,8 @@ class MeasuredClient(Client):
             if len(buf) == boundary:
                 prefix, turn = self.target
                 if buf.startswith(prefix) and turn in buf:
-                    # Only the disposable proxy launched by this Client. The App
-                    # Server stays running; recovery must use a new connection.
-                    self.proc.terminate()
-                    self.proc.wait(timeout=5)
-                    self.interrupted = dict(cut_bytes=boundary, frame_bytes=size, proxy_closed=True)
+                    # Close only this client. The App Server stays running.
+                    self.interrupted = dict(cut_bytes=boundary, frame_bytes=size, **self._cut_connection())
                     raise ConnectionError(CUT_MESSAGE)
                 boundary = 0
         return bytes(buf)
@@ -126,13 +138,94 @@ class MeasuredClient(Client):
         return super().wait(predicate, timeout)
 
 
+class LoopbackClient(MeasuredClient):
+    def _connect(self, listener, home):
+        port, token = listener
+        self.proc = SimpleNamespace()
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            self.proc.stdin = self.sock.makefile("wb")
+            self.proc.stdout = self.sock.makefile("rb")
+            self._open_websocket(experimental=True, capability=token)
+            self.sock.settimeout(120)
+        except BaseException:
+            self.close()
+            raise
+
+    def _cut_connection(self):
+        self.close()
+        assert self.sock.fileno() == -1
+        return {"socket_closed": True}
+
+    def close(self):
+        if self.sock.fileno() == -1:
+            return
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+        for stream in vars(self.proc).values():
+            with contextlib.suppress(OSError):
+                stream.close()
+        if hasattr(self, "reader") and self.reader is not threading.current_thread():
+            self.reader.join(timeout=3)
+
+
+def listener_port(line):
+    # Only the port is variable. Never follow links, paths or remote addresses.
+    match = re.fullmatch(rb"listening on: ws://127\.0\.0\.1:([1-9][0-9]{0,4})", line.strip())
+    if match and int(match[1]) <= 65535:
+        return int(match[1])
+    return None
+
+
+def await_listener(proc):
+    ready = threading.Event()
+    port = None
+
+    def drain():
+        nonlocal port
+        try:
+            for line in proc.stdout:
+                if port is None:
+                    port = listener_port(line)
+                    if port:
+                        ready.set()
+        finally:
+            ready.set()
+
+    # Discard all remaining diagnostics to keep the pipe draining without logging private data.
+    threading.Thread(target=drain, daemon=True).start()
+    if not ready.wait(10) or port is None or proc.poll() is not None:
+        raise RuntimeError("Local WebSocket listener did not start")
+    return port
+
+
 @contextlib.contextmanager
 def server(directory, options):
-    sock = private_socket(directory)
-    proc = subprocess.Popen([options.codex, "app-server", "--listen", "unix://" + str(sock)],
+    loopback = getattr(options, "loopback", False)
+    if loopback:
+        # Let the OS choose an unused port at bind time. Only a digest goes in argv.
+        token = secrets.token_hex(32)
+        args = ["--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token",
+                "--ws-token-sha256", hashlib.sha256(token.encode()).hexdigest()]
+    else:
+        sock = private_socket(directory)
+        args = ["--listen", "unix://" + str(sock)]
+    proc = subprocess.Popen([options.codex, "app-server", *args],
                             cwd=directory, env=environment(directory), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.PIPE if loopback else subprocess.DEVNULL,
+                            stderr=subprocess.STDOUT if loopback else subprocess.DEVNULL)
     try:
+        if loopback:
+            port = await_listener(proc)
+
+            def connect_local():
+                if proc.poll() is not None:
+                    raise RuntimeError("Local WebSocket listener stopped")
+                return contextlib.closing(LoopbackClient((port, token), directory, options))
+
+            yield connect_local
+            return
         for _ in range(200):
             if proc.poll() is not None:
                 raise RuntimeError("test listener exited before startup")
@@ -151,7 +244,13 @@ def server(directory, options):
         # Never manage a shared daemon or target a process found by name.
         if proc.poll() is None:
             proc.terminate()
-            proc.wait(timeout=15)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        if loopback:
+            proc.stdout.close()
 
 
 class LocalResponse(http.server.BaseHTTPRequestHandler):
@@ -181,7 +280,11 @@ def template(home, options):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalResponse) as mock:
         threading.Thread(target=mock.serve_forever, daemon=True).start()
         try:
-            (home / "config.toml").write_text(f'''check_for_update_on_startup = false
+            # The disposable seed has no project documents or plugins. On restricted
+            # hosts the optional project scanner itself may not be available.
+            scan = "project_doc_max_bytes = 0\n" if getattr(options, "loopback", False) else ""
+            plugins = "[features]\nplugins = false\n" if scan else ""
+            (home / "config.toml").write_text(scan + f'''check_for_update_on_startup = false
 model_provider = "local_fixture"
 model = "gpt-5"
 [model_providers.local_fixture]
@@ -191,7 +294,7 @@ wire_api = "responses"
 requires_openai_auth = false
 [analytics]
 enabled = false
-''', encoding="utf8")
+''' + plugins, encoding="utf8")
             with server(home, options) as connect, connect() as client:
                 thread = client.request("thread/start", {"cwd": str(home)})["thread"]["id"]
                 client.request("turn/start", dict(threadId=thread, input=[dict(type="text", text="Synthetic turn")]))
@@ -317,7 +420,6 @@ def interrupt_page(client, thread, view, limit, first_turn, cursor=None):
     except RuntimeError as error:
         if str(error) != CUT_MESSAGE or not client.interrupted:
             raise
-        assert client.proc.poll() is not None
         return client.interrupted
     raise AssertionError("History completed without interrupting the intended response")
 
@@ -329,8 +431,11 @@ def measure(home, options, thread, ids, view, limit, reference=None):
     lost = 0
 
     def metrics(client, trial, start, rx=0, tx=0):
-        return dict(turns=len(ids), view=view, trial=trial, readable=trial != "disconnect",
-                    ms=round(1000 * (time.perf_counter() - start)), rx=client.rx - rx, tx=client.tx - tx)
+        result = dict(turns=len(ids), view=view, trial=trial, readable=trial != "disconnect",
+                      ms=round(1000 * (time.perf_counter() - start)), rx=client.rx - rx, tx=client.tx - tx)
+        if getattr(options, "loopback", False):
+            result["transport"] = "loopback"
+        return result
 
     with server(home, options) as connect:
         for trial in ("first", "reopen", "disconnect", "recover", "older_recover"):
@@ -383,6 +488,8 @@ def measure(home, options, thread, ids, view, limit, reference=None):
 def main():
     parser = SafeParser(description=__doc__)
     parser.add_argument("--codex", required=True, help="Path to an existing native Codex CLI")
+    parser.add_argument("--loopback", action="store_true",
+                        help="Use an isolated authenticated local WebSocket instead of a Unix socket")
     parser.add_argument("--temp-root", type=Path, help="Parent for temporary homes (keep Unix socket paths short)")
     parser.add_argument("--turns", type=int, nargs="+", default=[2, 200])
     parser.add_argument("--output-kib", type=int, default=32, help="Size per command, two commands per turn")
