@@ -4,8 +4,10 @@ import dev.remotegpt.app.data.Settings
 import dev.remotegpt.app.data.ThreadResultRow
 import dev.remotegpt.app.data.WorkbenchDao
 import dev.remotegpt.client.wireJson
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
 /** Persists per-thread result receipts in Room with one-time migration from legacy DataStore JSON maps. */
@@ -49,5 +51,14 @@ internal class ResultReceiptStore(
         val legacy = readLegacy(host)
         if (legacy.isNotEmpty()) loadAndMigrate(host, legacy)
         dao.deleteResult(host, thread)
+    }
+
+    /** The caller revokes pending producers first. Serialize with in-flight observations and
+     * migration, removing its source first so reopening cannot reimport a deleted receipt. */
+    suspend fun clearHost(host: String) = writes.withLock {
+        withContext(NonCancellable) {
+            clearLegacy(host)
+            dao.deleteResults(host)
+        }
     }
 }

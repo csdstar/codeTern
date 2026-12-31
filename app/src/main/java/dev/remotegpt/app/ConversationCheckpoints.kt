@@ -29,7 +29,7 @@ internal class ConversationCheckpoints<K>(
             pending[key] = fresh
             fresh.job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    while (true) {
+                    while (pending[key] === fresh) {
                         val wait = if (fresh.immediate) 0 else minOf(
                             fresh.changedAt + quietMs, fresh.firstDirty + maximumMs) - now()
                         if (wait > 0) {
@@ -55,6 +55,16 @@ internal class ConversationCheckpoints<K>(
         entry.immediate = entry.immediate || immediate
         entry.wake.trySend(Unit)
         entry.job.start()
+    }
+
+    /** Transfer dirty keys to the disconnect handler before the workspace becomes stale.
+     * Include in-flight writes: another delta may have landed since they took their snapshot.
+     * Let a started write finish, but never let it schedule another pass in a new connection.
+     * The caller captures immutable snapshots now and serializes their writes with normal IO. */
+    fun takeMatching(predicate: (K) -> Boolean): List<K> {
+        val keys = pending.keys.filter(predicate)
+        keys.forEach { pending.remove(it)?.wake?.trySend(Unit) }
+        return keys
     }
 
     fun cancel(key: K) { pending.remove(key)?.job?.cancel() }
