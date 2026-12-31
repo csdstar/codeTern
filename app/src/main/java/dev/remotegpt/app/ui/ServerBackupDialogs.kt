@@ -2,6 +2,7 @@ package dev.remotegpt.app.ui
 
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -30,71 +31,128 @@ import kotlinx.coroutines.withContext
 
 internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val restore: () -> Unit)
 
+private sealed interface BackupStep {
+    object ChoosingSource : BackupStep
+    object Reading : BackupStep
+    class Confirm(val file: ByteArray?) : BackupStep // A new prompt per document. Null means full export.
+    class Saving(val password: CharArray?) : BackupStep
+}
+
+internal fun readBackupDocument(resolver: ContentResolver, uri: Uri): ByteArray {
+    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+    return resolver.openInputStream(uri)?.use { readLimited(it, ServerBackup.MAX_BYTES) }
+        ?: error("Source unavailable")
+}
+
 @Composable internal fun rememberBackupActions(vm: WorkbenchViewModel): BackupActions {
+    val resolver = LocalContext.current.contentResolver
+    return rememberBackupActions(
+        readDocument = { readBackupDocument(resolver, it) },
+        export = { uri, password -> vm.exportServerBackup(uri, password) },
+        restore = { file, password, overwrite -> vm.importServerBackup(file, password, overwrite) },
+        message = { vm.message(tr(it)) },
+    )
+}
+
+@Composable internal fun rememberBackupActions(
+    readDocument: (Uri) -> ByteArray,
+    export: (Uri, CharArray?) -> Unit,
+    restore: (ByteArray, CharArray?, Boolean) -> Unit,
+    message: (Int) -> Unit,
+): BackupActions {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var exporting by remember { mutableStateOf(false) }
-    var input by remember { mutableStateOf<ByteArray?>(null) }
-    // A lost in-memory password (e.g. activity recreation) must never downgrade an export.
-    var pending by remember { mutableStateOf<CharArray?>(null) }
+    // In memory only. The picker, file read and confirmation must belong to one operation.
+    var step by remember { mutableStateOf<BackupStep?>(null) }
     DisposableEffect(Unit) {
         onDispose {
-            pending?.fill('\u0000')
-            input?.fill(0)
+            (step as? BackupStep.Saving)?.password?.fill('\u0000')
+            (step as? BackupStep.Confirm)?.file?.fill(0)
         }
     }
-    val plain = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) vm.exportServerBackup(uri)
+    fun busy(): Boolean {
+        if (step == null) return false
+        message(R.string.backup_busy)
+        return true
     }
-    val full = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val password = pending
-        pending = null
-        when {
-            uri == null -> password?.fill('\u0000')
-            password == null -> vm.message(tr(R.string.ui_server_backup_export_failed))
-            else -> vm.exportServerBackup(uri, password)
+    fun destination(uri: Uri?, encrypted: Boolean) {
+        val saving = step as? BackupStep.Saving
+        // A lost password after activity recreation must never downgrade an export.
+        if (saving == null || (saving.password != null) != encrypted) {
+            if (uri != null) message(R.string.ui_server_backup_export_failed)
+            return
+        }
+        step = null
+        if (uri == null) saving.password?.fill('\u0000') else export(uri, saving.password)
+    }
+    val plain = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        destination(it, encrypted = false)
+    }
+    val full = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        destination(it, encrypted = true)
+    }
+    fun save(password: CharArray?) {
+        step = BackupStep.Saving(password)
+        try {
+            if (password == null) plain.launch("codetern-ssh.json") else full.launch("codetern-ssh.ghub")
+        } catch (_: ActivityNotFoundException) {
+            step = null
+            password?.fill('\u0000')
+            message(R.string.ui_server_backup_export_failed)
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            try {
-                input = withContext(Dispatchers.IO) {
-                    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-                    context.contentResolver.openInputStream(uri)?.use { readLimited(it, ServerBackup.MAX_BYTES) }
-                        ?: error("Source unavailable")
+        if (step !== BackupStep.ChoosingSource) {
+            if (uri != null) message(R.string.ui_server_backup_import_failed)
+        } else if (uri == null) step = null
+        else {
+            step = BackupStep.Reading
+            scope.launch {
+                var file: ByteArray? = null
+                try {
+                    // Keep ownership even if cancellation occurs on the dispatch back from IO.
+                    withContext(Dispatchers.IO) { file = readDocument(uri) }
+                    step = BackupStep.Confirm(checkNotNull(file))
+                    file = null
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { message(R.string.ui_server_backup_import_failed) }
+                finally {
+                    file?.fill(0)
+                    if (step === BackupStep.Reading) step = null
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { vm.message(tr(R.string.ui_server_backup_import_failed)) }
+            }
         }
     }
-    val file = input
-    if (exporting || file != null) {
-        BackupDialog(exporting, file == null || ServerBackup.encrypted(file),
-            close = { exporting = false; input?.fill(0); input = null },
+    val prompt = step as? BackupStep.Confirm
+    if (prompt != null) key(prompt) {
+        val file = prompt.file
+        BackupDialog(exporting = file == null, encrypted = file == null || ServerBackup.encrypted(file),
+            close = {
+                if (step === prompt) {
+                    file?.fill(0)
+                    step = null
+                }
+            },
             confirm = { password, overwrite ->
-                if (file == null) {
-                    pending = requireNotNull(password)
-                    try { full.launch("codetern-ssh.ghub") }
-                    catch (_: ActivityNotFoundException) {
-                        pending?.fill('\u0000')
-                        pending = null
-                        vm.message(tr(R.string.ui_server_backup_export_failed))
-                    }
-                } else {
-                    input = null // The transfer owns the buffer until it completes.
-                    vm.importServerBackup(file, password, overwrite)
+                if (step !== prompt) password?.fill('\u0000')
+                else if (file == null) save(requireNotNull(password))
+                else {
+                    step = null // The transfer now owns the file and password.
+                    restore(file, password, overwrite)
                 }
             })
     }
     return BackupActions(
-        plain = {
-            try { plain.launch("codetern-ssh.json") }
-            catch (_: ActivityNotFoundException) { vm.message(tr(R.string.ui_server_backup_export_failed)) }
-        },
-        full = { exporting = true },
+        plain = { if (!busy()) save(null) },
+        full = { if (!busy()) step = BackupStep.Confirm(null) },
         restore = {
-            try { open.launch(arrayOf("*/*")) }
-            catch (_: ActivityNotFoundException) { vm.message(tr(R.string.ui_server_backup_import_failed)) }
+            if (!busy()) {
+                step = BackupStep.ChoosingSource
+                try { open.launch(arrayOf("*/*")) }
+                catch (_: ActivityNotFoundException) {
+                    step = null
+                    message(R.string.ui_server_backup_import_failed)
+                }
+            }
         },
     )
 }
@@ -133,7 +191,6 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
         },
         confirmButton = { TextButton(enabled = valid, onClick = {
             confirm(if (encrypted) first.toCharArray() else null, overwrite)
-            close()
         }) { Text(tr(if (exporting) R.string.ui_continue else R.string.ui_confirm)) } },
         dismissButton = { TextButton(onClick = close) { Text(tr(R.string.ui_cancel)) } },
     )
