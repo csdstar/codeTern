@@ -19,7 +19,16 @@ data class CodexContextUsage(
     val compacting: Boolean = false,
     val stale: Boolean = false,
     internal val active: Boolean = false,
+    internal val compactionId: String? = null,
 ) {
+    /** Raw occupancy and the CLI estimate have different denominators. Never use cumulative usage here. */
+    val usedPercent: Int? get() {
+        if (compacting || stale) return null
+        val used = usedTokens?.takeIf { it > 0 } ?: return null
+        val window = windowTokens?.takeIf { it > 0 } ?: return null
+        return (used.toDouble() / window * 100).roundToInt().coerceIn(0, 100)
+    }
+
     val remainingPercent: Int? get() {
         if (compacting || stale) return null
         val used = usedTokens?.takeIf { it > 0 } ?: return null
@@ -54,28 +63,44 @@ fun reduceCodexContext(
     } ?: return previous
     val current = previous?.takeIf { it.turnId == turn }
     if (method == "turn/started") {
-        // A new turn may use a different model. Do not present the previous window as current.
-        return current?.copy(active = true) ?: CodexContextUsage(turn, active = true)
+        // An explicit new turn may use a different model. Do not reuse its predecessor's window.
+        return when {
+            current == null -> CodexContextUsage(turn, active = true)
+            current.active -> current
+            else -> current.copy(active = true)
+        }
     }
     if (previous?.active == true && current == null) return previous
-    return when (method) {
-        "turn/completed" -> current?.copy(active = false, compacting = false) ?: previous
-        "item/started" -> CodexContextUsage(turn, compacting = true, active = true)
+    val next = when (method) {
+        "turn/completed" -> current?.copy(active = false, compacting = false) ?: return previous
+        "item/started" -> {
+            val id = params.obj("item").identifier("id")
+            if (current?.compacting == true && current.compactionId == id) return previous
+            CodexContextUsage(turn, compacting = true, active = true, compactionId = id)
+        }
         "item/completed", "thread/compacted" -> {
-            // Core can issue the recomputed usage *before* the completed marker.
-            // Keep that sample, but never revive one from before compaction.
-            if (current?.compacting == true) current.copy(compacting = false)
-            else current?.copy(stale = true) ?: previous
+            // Core may issue the recomputed usage before the completed marker. Keep that sample,
+            // but never revive one from before compaction. Ignore a replay of the same item.
+            val id = params.obj("item").identifier("id")
+            when {
+                current == null -> return previous
+                current.compacting && id != null && current.compactionId != null && id != current.compactionId -> return previous
+                current.compacting -> current.copy(compacting = false)
+                current.compactionId != null && (id == current.compactionId || method == "thread/compacted") -> return previous
+                else -> current.copy(stale = true)
+            }
         }
         else -> {
             val usage = params.obj("tokenUsage")
             val used = usage.obj("last").tokens("totalTokens")?.takeIf { it > 0 }
             val window = usage.tokens("modelContextWindow")?.takeIf { it > 0 }
             val total = usage.obj("total").tokens("totalTokens")
+            if (used == null && total == null && window == null) return previous
             CodexContextUsage(turn, used, window, total, now, compacting = current?.compacting == true,
-                active = current?.active == true)
+                active = current?.active == true, compactionId = current?.compactionId)
         }
     }
+    return if (next == previous) previous else next
 }
 
 /** Keep only public enum values. Account IDs, email, workspace and all auth material stay out of state. */
