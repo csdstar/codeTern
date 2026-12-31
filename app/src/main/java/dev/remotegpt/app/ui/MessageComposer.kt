@@ -35,6 +35,7 @@ import dev.remotegpt.app.composerDraft
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -399,15 +400,16 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
 
 @Composable private fun SlashCommandSuggestions(commands: List<String>, onCommand: (String) -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .semantics { paneTitle = tr(R.string.ui_slash_commands) },
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .7f)),
     ) {
         // Keep the editor and the stop button visible above a phone keyboard, even for all five choices.
-        val single = commands.size == 1
+        val showDetail = commands.size == 1 && LocalDensity.current.fontScale <= 1.3f
         val scroll = key(commands) { rememberScrollState() }
-        Row(if (single) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll)) {
+        Row(if (showDetail) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll)) {
             commands.forEach { command ->
                 val description = tr(when (command) {
                     "/plan" -> R.string.ui_slash_plan_description
@@ -418,7 +420,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                 })
                 Surface(
                     onClick = { onCommand(command) },
-                    modifier = if (single) Modifier.fillMaxWidth() else Modifier.semantics {
+                    modifier = if (showDetail) Modifier.fillMaxWidth() else Modifier.semantics {
                         contentDescription = "$command · $description"
                     },
                     color = Color.Transparent,
@@ -427,10 +429,10 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                     Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(command, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        if (single) {
+                        if (showDetail) {
                             Spacer(Modifier.width(12.dp))
                             Text(description, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Icon(WorkbenchIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
