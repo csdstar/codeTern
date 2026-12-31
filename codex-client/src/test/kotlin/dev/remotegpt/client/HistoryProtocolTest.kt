@@ -303,6 +303,44 @@ class HistoryProtocolTest {
         }
     }
 
+    @Test fun observerValidatesEmptyProjectedTurnsIndependentlyOfNeighboringMessages() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            fun page(olderReply: Boolean = false, latestView: String = "summary") = buildJsonObject {
+                putJsonArray("data") {
+                    for (id in listOf("b", "a")) addJsonObject {
+                        put("id", id); put("status", "completed")
+                        put("itemsView", if (id == "b") latestView else "summary")
+                        putJsonArray("items") {
+                            if (id == "a" && olderReply) addJsonObject {
+                                put("id", "reply"); put("type", "agentMessage"); put("text", "older")
+                            }
+                        }
+                    }
+                }
+            }
+            suspend fun refresh(current: Conversation, response: JsonObject): Result<Conversation> {
+                val read = async { runCatching {
+                    val raw = api.savedHistory("t", current, append = false, polling = false, summary = true)
+                    Timeline.refresh(current, current, Timeline.history("t", raw, summary = true))
+                } }
+                testScheduler.runCurrent()
+                transport.respond(transport.sent.last(), response)
+                return read.await()
+            }
+            val tools = Conversation("t",
+                items = listOf("a", "b").map { TimelineItem("cmd", it, "commandExecution", "done", true) },
+                historyTurns = listOf("a", "b").map { HistoryTurn(it, "completed", summary = false) })
+            assertEquals(tools, refresh(tools, page()).getOrThrow())
+            val replies = tools.copy(items = tools.items.map { it.copy(kind = "agentMessage") })
+            assertIs<IllegalStateException>(refresh(replies, page(olderReply = true)).exceptionOrNull())
+            assertIs<IllegalStateException>(refresh(tools, page(true, "full")).exceptionOrNull())
+            assertEquals(List(3) { "thread/turns/list" }, transport.sent.drop(2).map { it.string("method") })
+        }
+    }
+
     @Test fun savedSummariesPollEmptyTurnByIdAndRetainKnownBodyWhenRolloutIsMissing() = runTest {
         val transport = FixtureTransport()
         RpcClient(transport).use { rpc ->
