@@ -44,12 +44,20 @@ class DesignPreviewActivity : androidx.appcompat.app.AppCompatActivity() {
 @Composable private fun SessionsPreview() = ProjectDesignPreview("light", "sessions")
 @Preview(name = "Conversation", showBackground = true, widthDp = 393, heightDp = 852)
 @Composable private fun ConversationPreview() = ProjectDesignPreview("light", "chat")
+@Preview(name = "Question", showBackground = true, widthDp = 393, heightDp = 852)
+@Composable private fun QuestionPreview() = ProjectDesignPreview("light", "questions")
+@Preview(name = "Multiple questions", showBackground = true, widthDp = 393, heightDp = 852)
+@Composable private fun MultipleQuestionsPreview() = ProjectDesignPreview("light", "questions-multi")
 @Preview(name = "Workspace · dark", showBackground = true, widthDp = 393, heightDp = 852)
 @Composable private fun WorkspacePreview() = ProjectDesignPreview("dark", "workspace")
 
 @Composable private fun ProjectDesignPreview(theme: String, initialScreen: String) = WorkbenchTheme(theme) {
     if (initialScreen.startsWith("picker-")) { PickerGallery(initialScreen); return@WorkbenchTheme }
     if (initialScreen == "reference") { ConversationGallery(); return@WorkbenchTheme }
+    if (initialScreen == "questions" || initialScreen == "questions-multi") {
+        QuestionGallery(multiple = initialScreen == "questions-multi")
+        return@WorkbenchTheme
+    }
     if (initialScreen == "status") { TaskStatusGallery(); return@WorkbenchTheme }
     if (initialScreen.startsWith("host-editor")) {
         val editor = remember { HostEditorViewModel(androidx.lifecycle.SavedStateHandle()).apply {
@@ -70,7 +78,7 @@ class DesignPreviewActivity : androidx.appcompat.app.AppCompatActivity() {
     if (initialScreen == "markdown") { MarkdownGallery(); return@WorkbenchTheme }
     if (initialScreen == "code") { CodeGallery(); return@WorkbenchTheme }
     if (initialScreen.startsWith("terminal")) { TerminalGallery(initialScreen == "terminal-multi"); return@WorkbenchTheme }
-    val projects = listOf(ProjectProfile("/home/dev/ghub", "GHub"), ProjectProfile("/home/dev/website", "个人网站"), ProjectProfile("/home/dev/api-service", "API 服务"))
+    val projects = listOf(ProjectProfile("/home/dev/codetern", "CodeTern"), ProjectProfile("/home/dev/website", "个人网站"), ProjectProfile("/home/dev/api-service", "API 服务"))
     val threads = listOf(
         ThreadSummary("reconnect", "优化会话恢复体验", projects[0].path, "idle"),
         ThreadSummary("uploads", "处理图片上传失败", projects[0].path, "active"),
@@ -126,7 +134,7 @@ class DesignPreviewActivity : androidx.appcompat.app.AppCompatActivity() {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item { TurnContent(if (screen == "approval") sampleItems.take(4) else sampleItems, screen == "approval", {}) }
                 if (screen == "approval") item { ApprovalCard(PendingApproval(ServerRequest("preview", JsonPrimitive(1), "item/commandExecution/requestApproval",
-                    buildJsonObject { put("threadId", "reconnect"); put("command", "./gradlew :app:assembleDebug"); put("cwd", "/home/dev/ghub"); put("reason", "构建 APK，确认改动能正常编译。") }))) {} }
+                    buildJsonObject { put("threadId", "reconnect"); put("command", "./gradlew :app:assembleDebug"); put("cwd", "/home/dev/codetern"); put("reason", "构建 APK，确认改动能正常编译。") }))) {} }
             }
             MessageComposer(Draft(text), listOf("默认模型" to "默认模型"), null, true, false,
                 onText = { text = it }, onRemoveAttachment = {}, onModel = {}, onImage = {}, onFile = {}, onCamera = {}, onSend = {})

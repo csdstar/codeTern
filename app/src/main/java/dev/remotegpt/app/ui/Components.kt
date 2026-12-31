@@ -14,6 +14,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
@@ -36,9 +39,28 @@ import dev.remotegpt.client.*
 /** All lightweight feedback uses the workbench snackbar instead of platform toasts. */
 internal val LocalWorkbenchMessage = staticCompositionLocalOf<(String) -> Unit> { {} }
 
+/** The same foreground used by the launcher, framed by its 72 dp viewport. */
+@Composable internal fun CodeTernBadge(modifier: Modifier = Modifier) {
+    Surface(modifier, shape = androidx.compose.foundation.shape.RoundedCornerShape(25),
+        color = colorResource(R.color.codetern_icon_background)) {
+        Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null,
+            modifier = Modifier.fillMaxSize().scale(108f / 72f))
+    }
+}
+
 @Composable fun EmptyPanel(icon: ImageVector, title: String, description: String, action: String? = null, onAction: () -> Unit = {}) {
+    EmptyPanel(title, description, action, onAction) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Icon(icon, null, Modifier.padding(18.dp).size(28.dp), tint = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable internal fun EmptyPanel(
+    title: String, description: String, action: String?, onAction: () -> Unit, graphic: @Composable () -> Unit,
+) {
     Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) { Icon(icon, null, Modifier.padding(18.dp).size(28.dp), tint = MaterialTheme.colorScheme.primary) }
+        graphic()
         Spacer(Modifier.height(24.dp)); Text(title, style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp)); Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         if (action != null) { Spacer(Modifier.height(24.dp)); Button(onClick = onAction) { Text(action); Spacer(Modifier.width(8.dp)); Icon(WorkbenchIcons.ArrowForward, null, Modifier.size(18.dp)) } }
@@ -56,7 +78,7 @@ internal val LocalWorkbenchMessage = staticCompositionLocalOf<(String) -> Unit> 
 /** One snackbar treatment shared by the workbench, settings, editors and dialogs. */
 @Composable internal fun WorkbenchSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) {
     SnackbarHost(hostState, modifier) { data ->
-        val queued = data.visuals.message == tr(R.string.ui_message_queued)
+        val queued = data.visuals.message == tr(R.string.ui_message_queued) || data.visuals.message == tr(R.string.ui_queued_locally)
         Surface(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().widthIn(max = 560.dp),
             shape = MaterialTheme.shapes.medium,
@@ -155,6 +177,7 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
     imageLoading: Set<String> = emptySet(),
     onLoadImage: (String) -> Unit = {},
     preparsedMarkdown: Any? = null,
+    questionContent: (@Composable () -> Unit)? = null,
 ) {
     // Compaction is a lifecycle marker, with no parameters or summary body to expand.
     // Ignore the old placeholder text as well, so existing offline caches display correctly.
@@ -203,6 +226,14 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
                         CodeBlock(item.text, "json", item.kind, tr(R.string.ui_copy_record), initiallyWrapped = true)
                     }
                     else if (questionReply != null) QuestionReplyContent(questionReply)
+                    else if (item.questions.isNotEmpty()) {
+                        val context = remember(item.text, item.questions) { questionContext(item.text, item.questions) }
+                        if (context.isNotEmpty()) {
+                            ChatSelectionContainer { StyledMarkdown(context, item.complete) }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        if (questionContent != null) questionContent() else QuestionHistory(item.questions)
+                    }
                     else ChatSelectionContainer {
                         if (item.kind in setOf("agentMessage", "plan")) {
                             key(item.identityKey) {
@@ -217,12 +248,6 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
                             Text(displayText, style = if (tool) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                                 fontFamily = if (tool) FontFamily.Monospace else FontFamily.Default,
                                 modifier = Modifier.padding(bottom = if (tool) 14.dp else 0.dp))
-                        }
-                    }
-                    item.questions.forEach { question ->
-                        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(question.title, style = MaterialTheme.typography.bodyLarge)
-                            question.options.forEach { option -> Text("• $option", style = MaterialTheme.typography.bodyMedium) }
                         }
                     }
                     item.imagePaths.forEachIndexed { index, path ->

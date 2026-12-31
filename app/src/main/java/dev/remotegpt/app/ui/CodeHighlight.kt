@@ -211,6 +211,10 @@ private fun ansiOutput(source: String): HighlightedCode {
                     if (i < source.length) i += if (source[i] == '\u0007') 1 else 2
                 }
             }
+        } else if (c == '\r') {
+            // Preserve each progress update in the transcript. CRLF is one line break.
+            if (source.getOrNull(i) == '\n') i++
+            text.append('\n')
         } else if (c == '\n' || c == '\t' || c >= ' ' && c != '\u007f') text.append(c)
     }
     flush()

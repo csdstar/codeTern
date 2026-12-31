@@ -79,8 +79,9 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             val code: @Composable (Modifier) -> Unit = { modifier ->
                 Box(modifier) {
                     ChatSelectionContainer {
-                        val target = rememberRenderedTarget(LocalCodeNode.current, source)
-                        CodeText(document?.code ?: HighlightedCode("", emptyList()), wrap, language !in setOf("output", "text", "diff", "patch"),
+                        val preview = document?.code ?: HighlightedCode("", emptyList())
+                        val target = rememberRenderedTarget(LocalCodeNode.current, preview.text)
+                        CodeText(preview, wrap, language !in setOf("output", "text", "diff", "patch"),
                             maxLines = 12, target = target, onOverflow = { overflow = it })
                     }
                 }
@@ -217,7 +218,15 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             overflow = if (wrap) TextOverflow.Ellipsis else TextOverflow.Clip,
             onTextLayout = {
                 if (code.diff) layout = it
-                target?.layout = it
+                if (target != null) {
+                    target.layout = it
+                    val last = it.lineCount - 1
+                    target.run.visibleEnd = when {
+                        last < 0 -> 0
+                        it.didOverflowHeight || it.isLineEllipsized(last) -> it.getLineEnd(last, visibleEnd = true)
+                        else -> annotated.length
+                    }
+                }
                 onOverflow(it.didOverflowHeight)
             })
     }
@@ -287,7 +296,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             if (details.outputTruncated) Text(tr(R.string.ui_cached_output_tail), Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (item.text.isNotEmpty()) CodeBlock(item.text, "output", tr(R.string.ui_command_output), tr(R.string.ui_copy_output), framed = false)
-            else Text(tr(if (item.complete) R.string.ui_no_command_output else R.string.ui_waiting_command_output),
+            else Text(tr(if (item.isRunningCommand()) R.string.ui_waiting_command_output else R.string.ui_no_command_output),
                 Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

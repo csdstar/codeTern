@@ -4,6 +4,7 @@ package dev.remotegpt.app.ui
 import dev.remotegpt.app.tr
 import dev.remotegpt.app.R
 
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -98,9 +100,13 @@ import dev.remotegpt.client.*
     val outputConnected = ws.connection == ConnectionStatus.ONLINE
     val draft = state.draft
     val composerDraft = draft.composerDraft()
+    val settings = composerDraft.input().resolveSettings(ws.modelOptions, state.thread)
     val archived = state.thread?.archived == true
     val problem = ws.threadProblems[thread]
     val readOnly = problem?.readOnly == true
+    val async = remember(state.conversation, draft.asyncQuestions, questions, readOnly, archived) {
+        if (archived || readOnly) emptyMap() else ws.asyncBatches(thread).associateBy { it.itemId }
+    }
     var explain by remember(thread) { mutableStateOf(false) }
     if (explain && problem != null) AlertDialog(
         onDismissRequest = { explain = false }, title = { Text(tr(R.string.session_error_details)) },
@@ -112,7 +118,13 @@ import dev.remotegpt.client.*
     val listState = rememberLazyListState()
     val selection = remember(state.activeHost, thread) { ChatSelection() }
     var rename by remember { mutableStateOf(false) }
+    // Never persist potentially sensitive search terms in a Bundle or the conversation cache.
+    var searching by remember(state.activeHost, thread) { mutableStateOf(false) }
+    var query by remember(state.activeHost, thread) { mutableStateOf("") }
+    var searchTarget by remember(state.activeHost, thread) { mutableStateOf<ConversationHit?>(null) }
+    var highlightedRow by remember(state.activeHost, thread) { mutableStateOf<String?>(null) }
     var confirmRetry by remember { mutableStateOf(false) }
+    var chooseQueueOrder by remember(state.activeHost, thread) { mutableStateOf(false) }
     // These values live in Workbench's per-host/per-thread SaveableStateProvider,
     // together with rememberLazyListState's saved index and pixel offset.
     var followingLatest by rememberSaveable(thread) { mutableStateOf(true) }
@@ -130,6 +142,31 @@ import dev.remotegpt.client.*
             val last = layout.visibleItemsInfo.lastOrNull()
             last != null && (!listState.canScrollForward ||
                 last.offset + last.size + layout.afterContentPadding - layout.viewportEndOffset <= bottomTolerance)
+        }
+    }
+    var editingQuestion by remember(state.activeHost, thread) { mutableStateOf<String?>(null) }
+    fun questionFocus(key: String, focused: Boolean) {
+        if (focused) {
+            editingQuestion = key
+            followingLatest = false
+        } else if (key == editingQuestion) {
+            editingQuestion = null
+            if (nearBottom && !userScrolling) followingLatest = true
+        }
+    }
+    // Scroll only when the keyboard, footer or card itself resizes. Never chase streaming tokens or user drags.
+    LaunchedEffect(editingQuestion, listState) {
+        val key = editingQuestion ?: return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            Triple(layout.viewportEndOffset, layout.afterContentPadding, layout.visibleItemsInfo.find { it.key == key }?.size)
+        }.collectLatest {
+            kotlinx.coroutines.delay(90)
+            if (userScrolling || listState.isScrollInProgress) return@collectLatest
+            val layout = listState.layoutInfo
+            val item = layout.visibleItemsInfo.find { it.key == key } ?: return@collectLatest
+            val hidden = item.offset + item.size - (layout.viewportEndOffset - layout.afterContentPadding)
+            if (hidden > 0) listState.scrollBy(hidden.toFloat())
         }
     }
     val scrollIntent = remember(listState) {
@@ -217,16 +254,52 @@ import dev.remotegpt.client.*
         onStatus = { vm.changeGoal(thread, status = it) }, onClear = { vm.changeGoal(thread, clear = true) },
     )
     val showEmpty = problem == null && timeline.isEmpty() && !ws.loadingHistory && ws.connection == ConnectionStatus.ONLINE
-    val firstPendingIndex = (if (state.conversation?.nextCursor != null) 1 else 0) + (if (showEmpty) 1 else 0) + rows.size
-    val blockingQuestions = questions.count { it.request.isBlocking }
+    val leadingRows = (if (state.conversation?.nextCursor != null) 1 else 0) +
+        (if (showEmpty || ws.loadingHistory && timeline.isEmpty()) 1 else 0)
+    val firstPendingIndex = leadingRows + rows.size
+    val currentRows by rememberUpdatedState(rows)
+    val rowsOffset by rememberUpdatedState(firstPendingIndex - rows.size)
+    LaunchedEffect(searchTarget) {
+        val hit = searchTarget ?: return@LaunchedEffect
+        try {
+            withFrameNanos { }
+            val index = hit.resolve(currentRows)
+            if (index == -1) {
+                vm.message(tr(R.string.search_changed))
+                return@LaunchedEffect
+            }
+            val key = currentRows[index].key
+            listState.scrollToItem(rowsOffset + index)
+            highlightedRow = key
+            kotlinx.coroutines.delay(1_800)
+        } finally {
+            if (searchTarget === hit) {
+                highlightedRow = null
+                searchTarget = null
+            }
+        }
+    }
+    // Match the exact target. A historical question row must never hide a live approval or question.
+    val approvalIndex = approvals.indexOfFirst { !it.submitted }
+    val questionIndex = questions.indexOfFirst { !it.submitted && it.request.isBlocking }
+        .takeIf { it >= 0 } ?: questions.indexOfFirst { !it.submitted }
+    val asyncIndex = if (async.isEmpty()) -1 else rows.indexOfFirst { row ->
+        row is ConversationRow.Question && async[row.item.id]?.turnId == row.turnId
+    }
+    val target = when {
+        approvalIndex >= 0 -> firstPendingIndex + approvalIndex to ("approval:" + approvals[approvalIndex].request.key)
+        questionIndex >= 0 -> firstPendingIndex + approvals.size + questionIndex to ("request:" + questions[questionIndex].request.key)
+        asyncIndex >= 0 -> leadingRows + asyncIndex to rows[asyncIndex].key
+        else -> null
+    }
+    val targetKey by rememberUpdatedState(target?.second)
     val pendingInView by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
-            // Content behind the composer dock is laid out but not readable.
             val readableEnd = layout.viewportEndOffset - layout.afterContentPadding
             layout.visibleItemsInfo.any { item ->
-                val key = item.key as? String ?: return@any false
-                (key.startsWith("approval:") || key.startsWith("question:")) && item.offset < readableEnd
+                item.key == targetKey && item.offset < readableEnd &&
+                    item.offset + item.size > layout.viewportStartOffset + layout.beforeContentPadding
             }
         }
     }
@@ -272,30 +345,44 @@ import dev.remotegpt.client.*
                 dock = {
                     if (archived) InfoCard(tr(R.string.ui_this_session_is_archived_restore_it_to), tr(R.string.ui_restore_session)) { vm.archive(thread, false) }
                     val bannerText = when {
-                        approvals.isNotEmpty() -> trq(R.plurals.ui_approval_pending_banner, approvals.size)
-                        blockingQuestions > 0 -> trq(R.plurals.ui_question_pending_banner, blockingQuestions)
+                        approvalIndex >= 0 -> trq(R.plurals.ui_approval_pending_banner, approvals.count { !it.submitted })
+                        target != null -> trq(R.plurals.ui_question_pending_banner,
+                            questions.filterNot { it.submitted }.sumOf { it.request.userQuestions.orEmpty().size } +
+                                async.values.sumOf { it.questions.size })
                         else -> null
                     }
                     val shownBanner = rememberLastNonNull(bannerText)
                     RiseIn(bannerText != null && !pendingInView) {
-                        PendingActionBanner(shownBanner.orEmpty(), question = approvals.isEmpty()) {
-                            userScrolling = false
-                            followingLatest = false
-                            scope.launch { listState.animateScrollToItem(firstPendingIndex) }
+                        PendingActionBanner(shownBanner.orEmpty(), question = approvalIndex < 0) {
+                            if (target != null) {
+                                userScrolling = false
+                                followingLatest = false
+                                scope.launch { listState.animateScrollToItem(target.first) }
+                            }
                         }
                     }
                     if (readOnly) return@ConversationViewport
+                    if (editingQuestion != null) {
+                        QuestionInputDock(state.conversation?.activeTurn != null, thread in ws.stoppingTurns,
+                            outputConnected && problem == null, vm::interrupt)
+                        return@ConversationViewport
+                    }
+                    if (thread in ws.draftReadFailures) {
+                        InfoCard(tr(R.string.ui_local_draft_unreadable), tr(R.string.ui_retry_now), vm::retryLocalDraft)
+                    }
                     if (draft.delivery == "uncertain") {
                         InfoCard(tr(R.string.ui_your_last_message_has_an_unconfirmed_delivery), tr(R.string.ui_history_checked_unlock_draft)) { confirmRetry = true }
                     }
                     if (draft.queued.isNotEmpty()) QueuedMessages(
                         items = draft.queued,
+                        canEdit = draft.canReceiveQueuedInput(),
+                        busy = draft.delivery == "sending",
                         onEdit = vm::editQueuedInput,
                         onRemove = vm::removeQueuedInput,
                     )
                     MessageComposer(
-                        draft = draft, models = ws.models, model = composerDraft.model ?: state.thread?.model,
-                        modelOptions = ws.modelOptions, effort = composerDraft.effort ?: if (composerDraft.model != null) ws.modelOptions.firstOrNull { it.id == composerDraft.model }?.defaultEffort else state.thread?.reasoningEffort,
+                        draft = draft, draftReady = thread in ws.drafts, models = ws.models, model = settings.model,
+                        modelOptions = ws.modelOptions, effort = settings.effort,
                         canExecutePlan = composerDraft.mode == "plan" && composerDraft.text.isBlank() && composerDraft.attachments.isEmpty() &&
                             draft.edit == null && turnStatus == "completed" && timeline.any {
                                 it.kind == "plan" && it.complete && it.turnId == timeline.lastOrNull()?.turnId
@@ -310,10 +397,15 @@ import dev.remotegpt.client.*
                         online = ws.connection == ConnectionStatus.ONLINE && problem == null && !ws.loadingHistory, archived = archived,
                         onText = vm::draftText, onRemoveAttachment = vm::removeAttachment, onModel = vm::selectModel,
                         onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = {
-                            userScrolling = false; followingLatest = true
-                            if (draft.edit != null) vm.resendInterruptedInput() else vm.send()
+                            if (draft.edit == null && draft.queued.any { it.remoteId == null } &&
+                                state.conversation?.activeTurn == null && sessionCommand(draft.text) == null) {
+                                chooseQueueOrder = true
+                            } else {
+                                userScrolling = false; followingLatest = true
+                                if (draft.edit != null) vm.resendInterruptedInput() else vm.send()
+                            }
                         },
-                        onQueue = { vm.send() },
+                        onQueue = { vm.send(appendWhenIdle = true) },
                         onSteer = { vm.steer() },
                         revision = revision,
                         running = state.conversation?.activeTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
@@ -323,7 +415,7 @@ import dev.remotegpt.client.*
                 }) { listPadding, dockHeight ->
                 LazyColumn(
                     Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().workbenchBackdropSource()
-                        .nestedScroll(scrollIntent).chatSelectionInput(selection) { userScrolling = false; followingLatest = false },
+                        .searchHighlight(listState, highlightedRow).nestedScroll(scrollIntent).chatSelectionInput(selection) { userScrolling = false; followingLatest = false },
                     state = listState, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (state.conversation?.nextCursor != null) item(key = "control:older") { TextButton(onClick = { followingLatest = false; vm.loadOlder() }, modifier = Modifier.fillMaxWidth()) { Text(tr(R.string.ui_load_earlier_messages)) } }
@@ -336,7 +428,19 @@ import dev.remotegpt.client.*
                         Spacer(Modifier.height(8.dp)); Text(tr(R.string.ui_describe_your_task_or_attach_relevant_files), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } }
                     items(rows, key = { it.key }, contentType = { it.contentType }) { row ->
-                        ConversationRowContent(
+                        if (row is ConversationRow.Question) {
+                            val host = state.activeHost.orEmpty()
+                            val active = async[row.item.id]?.takeIf { it.turnId == row.turnId }
+                            TimelineCard(row.item, vm::previewImage, imagePreviews = ws.imagePreviews,
+                                imageLoading = ws.imageLoading, onLoadImage = vm::loadImagePreview, questionContent = {
+                                    AsyncQuestionContent(row, active, draft.asyncQuestions,
+                                        enabled = outputConnected && !outputSyncing && problem == null && thread in ws.drafts &&
+                                            thread !in ws.stoppingTurns && thread !in ws.archivingThreads,
+                                        onEditing = { questionFocus(row.key, it) },
+                                        onUnlock = { batch, id -> vm.unlockAsyncAnswer(host, thread, batch, id) },
+                                        onAnswer = { batch, answers -> vm.answerAsyncQuestions(host, thread, batch, answers) })
+                                })
+                        } else ConversationRowContent(
                             row = row, selection = selection,
                             preview = vm::previewImage,
                             turnStatus = turnStatus.takeIf { ws.results[thread]?.turnId == row.turnId },
@@ -356,8 +460,11 @@ import dev.remotegpt.client.*
                     items(approvals, key = { "approval:${it.request.key}" }) { pending ->
                         ApprovalCard(pending, enabled = outputConnected && !readOnly) { vm.approve(pending.request, it) }
                     }
-                    items(questions, key = { "question:${it.request.key}" }) { pending ->
-                        UserQuestionsCard(pending, enabled = outputConnected && !readOnly) { vm.answerQuestions(pending.request, it) }
+                    items(questions, key = { "request:" + it.request.key }) { pending ->
+                        UserQuestionsCard(pending,
+                            enabled = outputConnected && problem == null && !archived && thread !in ws.stoppingTurns,
+                            onEditing = { questionFocus("request:" + pending.request.key, it) },
+                        ) { vm.answerQuestions(pending.request, it) }
                     }
                     val task = taskStatus(turnStatus, active = state.conversation?.activeTurn != null, approval = approvals.isNotEmpty(),
                         question = questions.any { it.request.isBlocking })
@@ -403,20 +510,48 @@ import dev.remotegpt.client.*
             onGoal = if (ws.connection == ConnectionStatus.ONLINE && !archived && !readOnly) ({ onOptionsChange(false); vm.showGoalEditor() }) else null,
             onPermissions = if (ws.connection == ConnectionStatus.ONLINE && !archived && !readOnly) ({ onOptionsChange(false); vm.showPermissionEditor() }) else null,
             permissionLabel = permissionSummaryText(ws.permissions[thread] ?: PermissionSettings()),
+            onFind = if (timeline.isEmpty()) null else ({ onOptionsChange(false); searching = true }),
             onRefresh = { onOptionsChange(false); vm.refreshConversation() },
             onRename = { onOptionsChange(false); rename = true },
             onArchive = { onOptionsChange(false); vm.archive(thread, !archived) },
         )
     }
 
+    if (searching) ConversationSearchSheet(
+        rows = rows, query = query, onQuery = { query = it }, loading = outputSyncing,
+        onEarlier = if (state.conversation?.nextCursor != null && outputConnected)
+            ({ followingLatest = false; vm.loadOlder(); Unit }) else null,
+        onDismiss = { searching = false },
+        onJump = { hit ->
+            selection.clear()
+            userScrolling = false
+            followingLatest = false
+            searching = false
+            searchTarget = hit
+        },
+    )
     if (rename) TextPrompt(tr(R.string.ui_rename_session), tr(R.string.ui_name), state.thread?.title?.ifBlank { tr(R.string.ui_new_session) }.orEmpty(), onDismiss = { rename = false }, onConfirm = { vm.rename(thread, it); rename = false })
+    if (chooseQueueOrder) AlertDialog(
+        onDismissRequest = { chooseQueueOrder = false },
+        title = { Text(tr(R.string.ui_queue_order)) },
+        text = { Text(tr(R.string.ui_queue_order_message)) },
+        confirmButton = {
+            TextButton(onClick = { chooseQueueOrder = false; vm.send(appendWhenIdle = true) }) {
+                Text(tr(R.string.ui_queue_append))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { chooseQueueOrder = false; vm.send() }) { Text(tr(R.string.ui_queue_send_first)) }
+        },
+    )
     if (confirmRetry) AlertDialog(onDismissRequest = { confirmRetry = false }, title = { Text(tr(R.string.ui_have_you_checked_the_remote_history)) }, text = { Text(tr(R.string.ui_unlocking_only_restores_draft_editing_it_does)) }, confirmButton = { TextButton(onClick = { vm.resolveUncertain(); confirmRetry = false }) { Text(tr(R.string.ui_unlock_draft)) } }, dismissButton = { TextButton(onClick = { confirmRetry = false }) { Text(tr(R.string.ui_cancel)) } })
 }
 
-@Composable private fun QueuedMessages(items: List<QueuedInput>, onEdit: (String) -> Unit, onRemove: (String) -> Unit) {
+@Composable private fun QueuedMessages(items: List<QueuedInput>, canEdit: Boolean, busy: Boolean, onEdit: (String) -> Unit, onRemove: (String) -> Unit) {
     // A queue is secondary to the running turn: one quiet line until the user opens it.
     var expanded by rememberSaveable { mutableStateOf(false) }
     val failed = items.any { it.error != null }
+    val local = items.any { it.remoteId == null }
     fun preview(item: QueuedInput) = item.input.text.ifBlank {
         item.input.attachments.joinToString { it.name }.ifBlank { tr(R.string.ui_queued_message) }
     }
@@ -433,13 +568,20 @@ import dev.remotegpt.client.*
                 Icon(if (failed) WorkbenchIcons.TaskError else WorkbenchIcons.OutputPending, null, Modifier.size(16.dp),
                     tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(tr(R.string.ui_queue_count, items.size), style = MaterialTheme.typography.labelMedium)
-                Text(if (expanded) tr(R.string.ui_queue_waiting) else preview(items.first()), Modifier.weight(1f),
+                Text(when {
+                    failed -> tr(R.string.ui_queue_paused)
+                    local -> tr(R.string.ui_queue_local) + " · " + preview(items.first())
+                    expanded -> tr(R.string.ui_queue_waiting)
+                    else -> preview(items.first())
+                }, Modifier.weight(1f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, null, MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Disclosure(expanded) {
                 Column(Modifier.heightIn(max = 184.dp).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 4.dp, bottom = 4.dp)) {
+                    if (local) Text(tr(R.string.ui_queue_local_hint), Modifier.padding(end = 12.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     items.forEachIndexed { index, item ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${index + 1}", Modifier.width(16.dp), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -447,6 +589,11 @@ import dev.remotegpt.client.*
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                                 Text(preview(item), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                if (item.remoteId == null) {
+                                    Text(listOfNotNull(tr(R.string.ui_queue_local), item.input.model, item.input.effort, item.input.mode)
+                                        .joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
                                 if (item.input.attachments.isNotEmpty()) Text(tr(R.string.ui_queue_attachments, item.input.attachments.size),
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 item.error?.let { error ->
@@ -454,10 +601,10 @@ import dev.remotegpt.client.*
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                 }
                             }
-                            IconButton(onClick = { onEdit(item.id) }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { onEdit(item.id) }, enabled = canEdit, modifier = Modifier.size(48.dp)) {
                                 Icon(WorkbenchIcons.Edit, tr(R.string.ui_edit_queued_message), Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { onRemove(item.id) }, modifier = Modifier.size(48.dp)) {
+                            IconButton(onClick = { onRemove(item.id) }, enabled = !busy, modifier = Modifier.size(48.dp)) {
                                 Icon(WorkbenchIcons.Close, tr(R.string.ui_remove_queued_message), Modifier.size(18.dp))
                             }
                         }
@@ -476,11 +623,13 @@ import dev.remotegpt.client.*
     onMode: (() -> Unit)? = null, modeLabel: String? = null,
     readOnly: Boolean = false, accessLabel: String? = null,
     onGoal: (() -> Unit)? = null, onPermissions: (() -> Unit)? = null, permissionLabel: String? = null,
+    onFind: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text(tr(R.string.ui_session_options), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
         accessLabel?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary) }
         if (cwd.isNotBlank()) Text(cwd, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        onFind?.let { SheetAction(tr(R.string.search_session), WorkbenchIcons.Search, onClick = it) }
         // Project tools live here rather than in the app bar, so the conversation header stays quiet.
         onFiles?.let { SheetAction(tr(R.string.ui_files), WorkbenchIcons.FolderOpen, onClick = it) }
         onTerminal?.let { SheetAction(tr(R.string.ui_terminal_290), WorkbenchIcons.Terminal, onClick = it) }

@@ -5,7 +5,7 @@ Source: https://github.com/phosphor-icons/core
 Package: https://www.npmjs.com/package/@phosphor-icons/core/v/2.1.1
 Version: 2.1.1, Bold weight.
 License: MIT. Full license: `licenses/Phosphor-LICENSE.txt`, also available inside
-GHub under open-source licenses.
+CodeTern under open-source licenses.
 
 Only the selected upstream `assets/bold/*-bold.svg` files are vendored, unchanged.
 `scripts/generate_icons.py` converts them to cached Compose ImageVectors in

@@ -102,7 +102,7 @@ private class ChatMarkdownState(initial: State = State.Loading()) : MarkdownStat
 
 @Composable private fun StableMarkdownBlock(block: ChatMarkdownBlock, components: MarkdownComponents) {
     CompositionLocalProvider(LocalReplyBlock provides block) {
-        MathMarkdownContent(block) { MarkdownElement(block.node, components, block.source) }
+        MathMarkdownContent(block.source, block.node) { MarkdownElement(block.node, components, block.source) }
     }
 }
 
@@ -233,9 +233,11 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
                                     cells.getOrNull(column)?.let { cell ->
                                         // A cell is an inline container, not a list of separate
                                         // blocks. Keep links, emphasis and formulas on one text run.
-                                        MathInlineWidth {
-                                            ChatText(model.content, cell,
-                                                style = model.typography.table.copy(textAlign = alignment), row = row.startOffset)
+                                        MathMarkdownContent(model.content, cell) {
+                                            MathInlineWidth {
+                                                ChatText(model.content, cell,
+                                                    style = model.typography.table.copy(textAlign = alignment), row = row.startOffset)
+                                            }
                                         }
                                     }
                                 }

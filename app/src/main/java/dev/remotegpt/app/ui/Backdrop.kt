@@ -9,6 +9,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.*
@@ -41,8 +43,12 @@ internal val LocalComposerTextHeight = staticCompositionLocalOf { 144.dp }
     topBar: @Composable () -> Unit,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val backdrop = rememberHazeState(blurEnabled = Build.VERSION.SDK_INT >= 31)
-    CompositionLocalProvider(LocalWorkbenchBackdrop provides backdrop.takeIf { glassEnabled }) {
+    // Software windows and layout previews cannot supply the GPU surface needed for blur.
+    // Keep the same scroll insets, using the solid header instead of the RenderScript path.
+    val blur = glassEnabled && Build.VERSION.SDK_INT >= 31 &&
+        !LocalInspectionMode.current && LocalView.current.isHardwareAccelerated
+    val backdrop = if (blur) rememberHazeState(blurEnabled = true) else null
+    CompositionLocalProvider(LocalWorkbenchBackdrop provides backdrop) {
         Scaffold(
             modifier = modifier,
             containerColor = MaterialTheme.colorScheme.background,

@@ -1,0 +1,54 @@
+package dev.remotegpt.app
+
+import dev.remotegpt.client.ModelOption
+import dev.remotegpt.client.ThreadSummary
+
+/** A null override means that the server owns the setting. Never carry an old model's effort to a new one. */
+internal data class ModelSettings(
+    val option: ModelOption?,
+    val model: String?,
+    val effort: String?,
+    val effortOverride: String?,
+) {
+    val supported get() = effortOverride == null || option?.efforts?.contains(effortOverride) == true
+}
+
+internal fun MessageInput.selectingModel(next: String?) =
+    if (next != null && next == model) this else copy(model = next, effort = null)
+
+internal fun MessageInput.resolveSettings(options: List<ModelOption>, session: ThreadSummary?): ModelSettings {
+    val id = model ?: session?.model ?: options.firstOrNull { it.isDefault }?.id
+    val option = options.firstOrNull { it.id == id }
+    val default = option?.defaultEffort?.takeIf { it in option.efforts }
+    // Mode requests must include resolved settings. Never forward an obsolete inherited level.
+    val inherited = session?.reasoningEffort?.takeIf {
+        model == null && (mode == null || it in option?.efforts.orEmpty())
+    }
+    val override = effort ?: default.takeIf { model != null }
+    return ModelSettings(option, id, override ?: inherited ?: default ?: option?.efforts?.singleOrNull(), override)
+}
+
+/** Check the same inputs for immediate sends, interrupted edits and locally queued turns. */
+internal fun MessageInput.settingsProblem(settings: ModelSettings, ws: HostWorkspace): Int? = when {
+    mode != null && mode !in ws.collaborationModes -> R.string.ui_mode_unavailable
+    mode != null && settings.model.isNullOrBlank() -> R.string.ui_choose_model
+    settings.option == null && effort != null && ws.modelOptions.isEmpty() -> R.string.ui_reload_before_effort
+    settings.option == null && (effort != null || model != null && ws.modelOptions.isNotEmpty()) -> R.string.ui_model_unavailable
+    !settings.supported -> R.string.ui_the_current_model_does_not_support_this
+    else -> null
+}
+
+internal fun MessageInput.submission(settings: ModelSettings) = copy(model = settings.model, effort = settings.effort)
+
+/** Bind a chosen level/mode to the model visible when queued, not a preceding turn's later selection. */
+internal fun MessageInput.forQueue(settings: ModelSettings): MessageInput =
+    if (model == null && effort == null && mode == null) this else submission(settings)
+
+/** List results often omit settings supplied by thread/resume. Only inherit across compatible model IDs. */
+internal fun ThreadSummary.withSessionSettings(previous: ThreadSummary?): ThreadSummary {
+    if (previous == null || previous.id != id) return this
+    val sameModel = model == null || model == previous.model
+    return copy(model = model ?: previous.model,
+        reasoningEffort = reasoningEffort ?: previous.reasoningEffort.takeIf { sameModel },
+        forkedFromId = forkedFromId ?: previous.forkedFromId)
+}

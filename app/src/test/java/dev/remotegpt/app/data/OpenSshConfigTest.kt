@@ -67,6 +67,181 @@ class OpenSshConfigTest {
         assertTrue(config.plan(setOf("train"), mapped, listOf(train.profile.copy(defaultCwd = "/custom")), "").hosts.isEmpty())
     }
 
+    @Test fun proxyDirectivesShareFirstMatchAcrossBlocksAndWithinOneBlock() {
+        val config = OpenSshConfig.parse("""
+            Host direct
+                ProxyCommand NoNe
+            Host inherited
+            Host first-jump
+                ProxyJump gateway
+                ProxyCommand unsupported %h
+            Host first-none
+                ProxyCommand none
+                ProxyJump gateway
+            Host blocked
+                ProxyCommand unsupported %h
+                ProxyJump none
+            Host gateway
+                ProxyJump none
+            Host * !gateway
+                ProxyJump gateway
+            Host *
+                ProxyCommand unsupported %h
+        """.trimIndent())
+        val routes = config.entries.associate { entry ->
+            entry.profile.name to entry.profile.jumps.map { it.host }
+        }
+        assertEquals(setOf("direct", "inherited", "first-jump", "first-none", "gateway"), routes.keys)
+        assertEquals(1, config.skipped)
+        assertEquals(listOf("gateway"), routes["first-jump"])
+        assertEquals(listOf("gateway"), routes["inherited"])
+        for (name in listOf("direct", "first-none", "gateway")) assertTrue(routes.getValue(name).isEmpty())
+    }
+
+    @Test fun onlyASingleProxyCommandNoneTokenCanDisableAProxy() {
+        val config = OpenSshConfig.parse("""
+            Host commented
+                ProxyCommand none # use a direct connection
+            Host quoted
+                ProxyCommand="NoNe" # comment
+            Host single
+                ProxyCommand 'none'
+            Host extra
+                ProxyCommand none extra
+            Host extra-empty
+                ProxyCommand none ""
+            Host literal
+                ProxyCommand "none # not a comment"
+            Host malformed
+                ProxyCommand "none
+            Host gateway
+                ProxyJump none
+            Host *
+                ProxyJump gateway
+        """.trimIndent())
+        assertEquals(listOf("commented", "quoted", "single", "gateway"), config.entries.map { it.profile.name })
+        assertTrue(config.entries.all { it.profile.jumps.isEmpty() })
+        assertEquals(4, config.skipped)
+    }
+
+    @Test fun malformedIdentitiesCannotTurnAnAliasOrItsJumpIntoAPasswordConnection() {
+        val config = OpenSshConfig.parse("""
+            Host invalid
+                IdentityFile ~/.ssh/example one
+                IdentityFile ~/.ssh/ignored
+            Host dependent
+                ProxyJump invalid
+            Host missing
+                IdentityFile # missing argument
+            Host blank
+                IdentityFile "   "
+            Host extra
+                IdentityFile "" ~/.ssh/example
+            Host malformed
+                IdentityFile "~/.ssh/example
+            Host quoted
+                IdentityFile "~/.ssh/example # one" # comment
+            Host escaped
+                IdentityFile ~/.ssh/example\ two
+            Host disabled
+                IdentityFile "none" # intentional
+            Host ordinary
+            Host *
+                User demo
+        """.trimIndent())
+        val entries = config.entries.associateBy { it.profile.name }
+        assertEquals(setOf("quoted", "escaped", "disabled", "ordinary"), entries.keys)
+        assertEquals(6, config.skipped)
+        assertEquals("~/.ssh/example # one", entries.getValue("quoted").keys.values.single())
+        assertEquals("~/.ssh/example two", entries.getValue("escaped").keys.values.single())
+        val plan = config.plan(entries.keys, emptyMap(), emptyList(), "")
+        assertTrue(plan.secrets.isEmpty())
+        assertEquals(listOf(AuthKind.PRIVATE_KEY, AuthKind.PRIVATE_KEY, AuthKind.PASSWORD, AuthKind.PASSWORD),
+            plan.hosts.map { it.endpoint.auth })
+    }
+
+    @Test fun firstWildcardProxyAlsoAppliesToJumpsAndCannotBeOverriddenByLaterAliases() {
+        val config = OpenSshConfig.parse("""
+            Host * !blocked !nested
+                ProxyCommand none
+            Host blocked
+                ProxyCommand unsupported %h
+            Host nested
+                ProxyJump blocked
+            Host blocked
+                ProxyJump none
+            Host direct
+                ProxyJump blocked
+        """.trimIndent())
+        assertEquals("direct", config.entries.single().profile.name)
+        assertTrue(config.entries.single().profile.jumps.isEmpty())
+        assertEquals(2, config.skipped)
+    }
+
+    @Test fun remoteUserInIdentityHintsTracksFinalUserOnEachHopAndWhenEdited() {
+        val config = OpenSshConfig.parse("""
+            Host target
+                HostName target.example
+                ProxyJump fixed@gateway:2222,relay
+            Host gateway
+                User overridden
+            Host *
+                IdentityFile ~/.ssh/%r-%n-%h-%p
+        """.trimIndent())
+        assertFalse(config.partial)
+        val target = config.entries.first()
+        val fixed = "~/.ssh/fixed-gateway-gateway-2222"
+        assertEquals(listOf(fixed), target.keys.values.toList())
+        assertEquals(target.keys, target.keysFor("  "))
+        val initial = target.keysFor(" first ")
+        assertEquals(listOf(fixed, "~/.ssh/first-relay-relay-22", "~/.ssh/first-target-target.example-22"),
+            target.endpoints.map { initial[it.credentialId] })
+        val edited = target.keysFor("second")
+        val expected = listOf(fixed, "~/.ssh/second-relay-relay-22", "~/.ssh/second-target-target.example-22")
+        assertEquals(expected, target.endpoints.map { edited[it.credentialId] })
+        assertEquals(listOf(fixed), target.keysFor("").values.toList())
+
+        val requested = mutableListOf<String>()
+        val emptyMappings = object : Map<String, Credential> by emptyMap() {
+            override fun get(key: String): Credential? { requested += key; return null }
+        }
+        val plan = config.plan(setOf("target"), emptyMappings, emptyList(), " second ")
+        val saved = plan.hosts.single()
+        assertEquals(listOf("fixed", "second", "second"), (saved.jumps + saved.endpoint).map { it.username })
+        assertEquals(expected, requested)
+        assertTrue(plan.secrets.isEmpty())
+        assertThrows(IllegalArgumentException::class.java) {
+            config.plan(setOf("target"), emptyMap(), emptyList(), " ")
+        }
+    }
+
+    @Test fun remoteUserCannotIntroduceAnUnexpectedFolderMatch() {
+        val entry = OpenSshConfig.parse("Host target\nIdentityFile %r").entries.single()
+        for (value in listOf("", "~/.ssh/unexpected", """~\.ssh\unexpected""", "%r", "a\nb")) {
+            assertTrue(value, entry.keysFor(value).values.none { identityFileName(it) != null })
+        }
+        val names = OpenSshConfig.parse("Host target\nIdentityFile ~/.ssh/%r").entries.single()
+        for (value in listOf("", "config", "known_hosts", "id.pub", "../other", "a/b", "a\\b", "%r")) {
+            assertTrue(value, names.keysFor(value).values.none { identityFileName(it) != null })
+        }
+    }
+
+    @Test fun substitutionsCannotCreateAnImplicitSshDirectoryOrEnableOtherTokens() {
+        val config = OpenSshConfig.parse("""
+            Host directory
+                IdentityFile ~/%r/example
+            Host address
+                HostName .ssh
+                IdentityFile ~/%h/example
+            Host unsupported
+                IdentityFile ~/.ssh/%u-%r
+        """.trimIndent())
+        for (entry in config.entries) {
+            assertTrue(entry.profile.name, entry.keysFor(".ssh").values.none { identityFileName(it) != null })
+        }
+        assertTrue(config.partial)
+    }
+
     @Test fun unsupportedCommandsAndCyclesCannotBecomeDirectConnections() {
         val config = OpenSshConfig.parse("""
             Include other.conf

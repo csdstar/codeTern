@@ -69,6 +69,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
     goal: dev.remotegpt.client.ThreadGoal? = null, onGoal: () -> Unit = {},
     permissions: dev.remotegpt.app.PermissionSettings = dev.remotegpt.app.PermissionSettings(), onPermissions: () -> Unit = {},
     canExecutePlan: Boolean = false, onExecutePlan: () -> Unit = {},
+    draftReady: Boolean = true,
     onCommand: (String) -> Unit = { command -> onText("$command ") },
 ) {
     val edit = draft.edit
@@ -82,14 +83,14 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
         }
     }
     var attachmentsMenu by remember { mutableStateOf(false) }
-    var modelsMenu by remember { mutableStateOf(false) }
-    var effortMenu by remember { mutableStateOf(false) }
     var optionsMenu by remember { mutableStateOf(false) }
     val currentModel = if (model == null) modelOptions.firstOrNull { it.isDefault } else modelOptions.firstOrNull { it.id == model }
+    val modelLabel = currentModel?.name ?: models.firstOrNull { it.first == model }?.second ?: model ?: tr(R.string.ui_choose_model)
+    val level = effortLabel(inputDraft.effort ?: effort ?: currentModel?.defaultEffort ?: currentModel?.efforts?.singleOrNull())
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val haptic = rememberHaptic()
-    val editable = !archived && inputDraft.delivery == "draft"
+    val editable = draftReady && !archived && inputDraft.delivery == "draft"
     val riskyPermissions = permissions.sandbox == "danger-full-access" || permissions.approval == "never"
     val customPermissions = permissions.sandbox != "workspace-write" || permissions.approval != "on-request"
     val permissionSummary = permissionSummaryText(permissions)
@@ -210,7 +211,8 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             val queueable = hasContent && inputDraft.attachments.all { it.state == "ready" } && edit == null
             // While a turn runs, the round button always stops it. Anything typed meanwhile is
             // sent through these secondary actions, so a draft can never hide the stop control.
-            if (running && (commandAction || queueable)) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            if (running && inputDraft.delivery == "sending") LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (running && editable && (commandAction || queueable)) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
                 if (commandAction) TextButton(onClick = { haptic(false); onSend() }, enabled = online && !stopping) {
                     Text(tr(R.string.ui_run_slash_command))
@@ -223,35 +225,28 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             }
             // One solid outer capsule surface: no inner background seams while content scrolls behind it.
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
-                val compact = maxWidth < 344.dp || LocalDensity.current.fontScale > 1.3f
-                val modelLabel = currentModel?.name ?: model ?: tr(R.string.ui_choose_model)
+                val levelWidth = maxWidth * .34f
+                val stacked = maxWidth < 288.dp || LocalDensity.current.fontScale > 1.3f
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { focus.clearFocus(); attachmentsMenu = true }, enabled = editable, modifier = Modifier.size(48.dp)) {
                         Icon(WorkbenchIcons.Add, tr(R.string.ui_add_attachment), Modifier.size(22.dp))
                     }
-                    if (compact) {
-                        TextButton(onClick = { focus.clearFocus(); optionsMenu = true }, enabled = editable,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                .semantics { contentDescription = tr(R.string.ui_message_options_current, modelLabel, effortLabel(effort)) },
-                            contentPadding = PaddingValues(horizontal = 4.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                            Text("$modelLabel · ${effortLabel(effort)}", Modifier.weight(1f, fill = false),
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                            Icon(WorkbenchIcons.ExpandMore, null, Modifier.padding(start = 2.dp).size(12.dp))
+                    TextButton(onClick = { focus.clearFocus(); optionsMenu = true }, enabled = editable,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            .semantics { contentDescription = tr(R.string.ui_message_options_current, modelLabel, level) },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                        val label = MaterialTheme.typography.labelMedium
+                        if (stacked) {
+                            Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(modelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = label)
+                                Text(level, maxLines = 1, overflow = TextOverflow.Ellipsis, style = label)
+                            }
+                        } else {
+                            Text(modelLabel, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = label)
+                            Text(" · $level", Modifier.widthIn(max = levelWidth), maxLines = 1, overflow = TextOverflow.Ellipsis, style = label)
                         }
-                    } else {
-                        TextButton(onClick = { focus.clearFocus(); modelsMenu = true }, enabled = editable,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { contentDescription = tr(R.string.ui_choose_model_current, modelLabel) },
-                            contentPadding = PaddingValues(horizontal = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                            Text(modelLabel, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                            Icon(WorkbenchIcons.ExpandMore, null, Modifier.padding(start = 2.dp).size(12.dp))
-                        }
-                        TextButton(onClick = { focus.clearFocus(); effortMenu = true }, enabled = editable,
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = tr(R.string.ui_reasoning_level_current, effortLabel(effort)) },
-                            contentPadding = PaddingValues(horizontal = 6.dp), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                            Text(effortLabel(effort), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                            Icon(WorkbenchIcons.ExpandMore, null, Modifier.padding(start = 2.dp).size(12.dp))
-                        }
+                        Icon(WorkbenchIcons.ExpandMore, null, Modifier.padding(start = 2.dp).size(14.dp))
                     }
                     val enabled = if (running) online && !stopping else editable && online && inputDraft.attachments.all { it.state == "ready" } && hasContent && (edit == null || revision?.canResend == true)
                     val sendLabel = tr(when {
@@ -310,15 +305,6 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             }
         }
     }
-    if (optionsMenu) WorkbenchBottomSheet(onDismissRequest = { optionsMenu = false }) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Text(tr(R.string.ui_message_options), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
-            SheetAction(tr(R.string.ui_choose_model), WorkbenchIcons.Model,
-                supporting = currentModel?.name ?: model) { optionsMenu = false; modelsMenu = true }
-            SheetAction(tr(R.string.ui_reasoning_level), WorkbenchIcons.Reasoning,
-                supporting = effortLabel(effort)) { optionsMenu = false; effortMenu = true }
-        }
-    }
     if (attachmentsMenu) WorkbenchBottomSheet(onDismissRequest = { attachmentsMenu = false }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text(tr(R.string.ui_attachments), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
@@ -331,10 +317,12 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
         listOf(SelectionOption("default", tr(R.string.ui_mode_execute)), SelectionOption("plan", tr(R.string.ui_mode_plan))),
         inputDraft.mode ?: "default", onSelect = { onMode(it); onDismissModeMenu() }, onDismiss = onDismissModeMenu,
         hint = if (modes.isEmpty()) tr(R.string.ui_mode_unavailable) else tr(R.string.ui_mode_hint))
-    if (modelsMenu) ModelPickerSheet(models, inputDraft.model, running, online, onReloadModels,
-        onSelect = { onModel(it); modelsMenu = false }, onDismiss = { modelsMenu = false })
-    if (effortMenu) EffortPickerSheet(currentModel?.efforts.orEmpty(), inputDraft.effort, inputDraft.model == null, running,
-        onSelect = { onEffort(it); effortMenu = false }, onDismiss = { effortMenu = false })
+    if (optionsMenu && editable) ModelReasoningSheet(
+        models = models.ifEmpty { modelOptions.map { it.id to it.name } }, selected = inputDraft.model,
+        current = currentModel, effort = level, overrideEffort = inputDraft.effort,
+        running = running, online = online, onReload = onReloadModels, onModel = onModel,
+        onEffort = onEffort, onDismiss = { optionsMenu = false },
+    )
 }
 
 @Composable private fun SlashCommandSuggestions(commands: List<String>, onCommand: (String) -> Unit) {
@@ -443,39 +431,4 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             if (selected) Icon(WorkbenchIcons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
     }
-}
-
-fun effortLabel(value: String?): String = when (value) {
-    "none" -> tr(R.string.ui_off); "minimal" -> tr(R.string.ui_minimal); "low" -> tr(R.string.ui_low); "medium" -> tr(R.string.ui_medium); "high" -> tr(R.string.ui_high); "xhigh" -> tr(R.string.ui_extra_high); "max" -> tr(R.string.ui_maximum); "ultra" -> tr(R.string.ui_ultra)
-    null -> tr(R.string.ui_default); else -> value
-}
-
-@Composable internal fun ModelPickerSheet(models: List<Pair<String, String>>, selected: String?, running: Boolean,
-    online: Boolean, onReload: () -> Unit, onSelect: (String?) -> Unit, onDismiss: () -> Unit) {
-    SelectionSheet(tr(R.string.ui_choose_model),
-        listOf(SelectionOption("inherit", tr(R.string.ui_use_session_settings))) +
-            models.map { (id, label) -> SelectionOption("model:$id", label) },
-        selected?.let { "model:$it" } ?: "inherit",
-        onSelect = { onSelect(if (it == "inherit") null else it.removePrefix("model:")) }, onDismiss = onDismiss,
-        hint = if (running) tr(R.string.ui_next_message_only) else null,
-        emptyText = if (models.isEmpty()) tr(R.string.ui_no_models_loaded_connect_to_the_server) else null,
-        onRefresh = onReload, refreshEnabled = online)
-}
-
-@Composable internal fun EffortPickerSheet(efforts: List<String>, selected: String?, followsSession: Boolean,
-    running: Boolean, onSelect: (String?) -> Unit, onDismiss: () -> Unit) {
-    val values = efforts.distinct()
-    val defaultOption = SelectionOption("inherit", tr(if (followsSession) R.string.ui_use_session_settings else R.string.ui_model_default))
-    SelectionSheet(
-        title = tr(R.string.ui_reasoning_level),
-        options = if (values.isEmpty()) listOf(defaultOption) else listOf(defaultOption) + values.map { SelectionOption("effort:$it", effortLabel(it)) },
-        selected = selected?.let { "effort:$it" } ?: "inherit",
-        onSelect = { choice ->
-            onSelect(if (choice == "inherit") null else choice.removePrefix("effort:"))
-            onDismiss()
-        },
-        onDismiss = onDismiss,
-        hint = if (running) tr(R.string.ui_next_message_only) else null,
-        emptyText = if (values.isEmpty()) tr(R.string.ui_this_model_does_not_offer_adjustable_reasoning) else null,
-    )
 }

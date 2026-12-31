@@ -2,6 +2,7 @@ package dev.remotegpt.app.ui
 
 import dev.remotegpt.app.tr
 import dev.remotegpt.app.R
+import dev.remotegpt.app.BuildConfig
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,6 +53,16 @@ internal val LEGAL_NOTICE_ASSETS = listOf(
         ManagementPage(title = selected ?: tr(R.string.ui_open_source_licenses), onBack = back) { padding ->
             if (selected == null) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(vertical = 12.dp)) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(tr(R.string.ui_codetern_origin), style = MaterialTheme.typography.bodyMedium)
+                            SelectionContainer {
+                                Text(BuildConfig.APPLICATION_ID, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                     item {
                         WorkbenchSurface(Modifier.padding(horizontal = 20.dp)) {
                             LEGAL_NOTICE_ASSETS.forEachIndexed { index, name ->

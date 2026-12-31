@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import dev.remotegpt.app.*
 import dev.remotegpt.app.data.StorageUsage
 import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.UsageWindow
+import dev.remotegpt.client.SshEndpoint
 import java.util.Locale
 
 @Composable fun ManagementPage(title: String, onBack: () -> Unit, bottom: @Composable () -> Unit = {}, snackbar: SnackbarHostState? = null, actions: @Composable RowScope.() -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
@@ -109,9 +111,15 @@ import java.util.Locale
                     }
                 }
                 item {
-                    Text("${tr(R.string.app_name)} ${BuildConfig.VERSION_NAME}",
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CodeTernBadge(Modifier.size(46.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("${tr(R.string.app_name)} ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall)
+                            Text(tr(R.string.ui_codetern_purpose), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
@@ -269,10 +277,31 @@ private fun formatStorageBytes(bytes: Long): String {
     return String.format(Locale.getDefault(), "%.1f %s", scaled, units[index])
 }
 
+internal fun SshEndpoint.addressLabel(defaultUser: String = ""): String {
+    val user = username.ifBlank { defaultUser.trim() }
+    val address = if (':' in host && !host.startsWith('[')) "[$host]" else host
+    return (if (user.isBlank()) "" else "$user@") + "$address:$port"
+}
+
+/** Show hops only when the destination alone cannot distinguish two equal names. */
+internal fun duplicateHostDetails(profiles: List<HostProfile>): Map<String, String> = buildMap {
+    for (group in profiles.groupBy { it.name }.values) {
+        if (group.size < 2) continue
+        val targets = group.groupingBy { it.endpoint.addressLabel() }.eachCount()
+        for (profile in group) {
+            val target = profile.endpoint.addressLabel()
+            val detail = if (targets.getValue(target) == 1 || profile.jumps.isEmpty()) target
+                else profile.jumps.joinToString(" → ", postfix = " → $target") { it.addressLabel() }
+            put(profile.id, detail)
+        }
+    }
+}
+
 @Composable fun HostsScreen(profiles: List<HostProfile>, workspaces: Map<String, HostWorkspace>, onBack: () -> Unit,
     onOpen: (HostProfile) -> Unit, onAdd: () -> Unit, onExport: () -> Unit, onFullExport: () -> Unit, onImport: () -> Unit,
     snackbar: SnackbarHostState? = null, onConfig: () -> Unit = {}) {
     var showBackupActions by rememberSaveable { mutableStateOf(false) }
+    val details = remember(profiles) { duplicateHostDetails(profiles) }
     ManagementPage(tr(R.string.ui_servers), onBack, snackbar = snackbar, actions = {
         Box {
             IconButton(onClick = { showBackupActions = true }) {
@@ -311,6 +340,8 @@ private fun formatStorageBytes(bytes: Long): String {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(profile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            details[profile.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             if (connection != ConnectionStatus.ONLINE) ConnectionIndicator(connection)
                         }
                         Spacer(Modifier.width(8.dp))
@@ -326,14 +357,17 @@ private fun formatStorageBytes(bytes: Long): String {
     profiles: List<HostProfile>, activeId: String?, workspaces: Map<String, HostWorkspace>,
     onSelect: (HostProfile) -> Unit, onDismiss: () -> Unit,
 ) {
+    val details = remember(profiles) { duplicateHostDetails(profiles) }
     SelectionSheet(tr(R.string.ui_switch_server), profiles.map { profile ->
-        SelectionOption(profile.id, profile.name, connection = workspaces[profile.id]?.connection ?: ConnectionStatus.OFFLINE)
+        SelectionOption(profile.id, profile.name, detail = details[profile.id],
+            connection = workspaces[profile.id]?.connection ?: ConnectionStatus.OFFLINE)
     }, activeId, onSelect = { id -> profiles.firstOrNull { it.id == id }?.let(onSelect) }, onDismiss = onDismiss,
         emptyText = if (profiles.isEmpty()) tr(R.string.ui_no_server_connections_yet) else null)
 }
 
 @Composable fun HostDetailsScreen(profile: HostProfile, workspace: HostWorkspace, onBack: () -> Unit, onEdit: () -> Unit,
     onConnect: () -> Unit, onDisconnect: () -> Unit, snackbar: SnackbarHostState? = null,
+    readUsage: suspend () -> List<UsageWindow> = { emptyList() },
     onEditSection: (HostEditorSection) -> Unit = { onEdit() }) {
     val connected = workspace.connection == ConnectionStatus.ONLINE
     var showEnvironment by rememberSaveable(profile.id) { mutableStateOf(false) }
@@ -363,10 +397,11 @@ private fun formatStorageBytes(bytes: Long): String {
     }
     if (showEnvironment && connected) AlertDialog(onDismissRequest = { showEnvironment = false },
         title = { Text(tr(R.string.ui_remote_environment)) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(workspace.account.ifBlank { tr(R.string.ui_available_after_connecting) })
                 Text(tr(R.string.ui_app_server) + " · " + workspace.serverVersion.ifBlank { tr(R.string.ui_not_loaded) },
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                key(profile.id) { ServerUsage(readUsage) }
             }
         }, confirmButton = { TextButton(onClick = { showEnvironment = false }) { Text(tr(R.string.ui_close)) } })
 }

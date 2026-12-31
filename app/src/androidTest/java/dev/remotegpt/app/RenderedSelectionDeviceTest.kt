@@ -3,15 +3,20 @@ package dev.remotegpt.app
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.app.ui.*
 import dev.remotegpt.client.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class RenderedSelectionDeviceTest {
     @get:Rule val compose = createComposeRule()
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as RemoteApplication
@@ -56,6 +61,74 @@ class RenderedSelectionDeviceTest {
             up()
         }
         assertEquals("First bold $inline\n\n$formula\n\nLast", copy())
+    }
+
+    private fun SemanticsNodeInteraction.layout(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    @Test fun unsupportedInlineMathKeepsBothDelimitersForLongPressAndDrag() {
+        val raw = "\\(\\notARealCommand{x}\\)"
+        val text = "Before $raw after"
+        render("**Before** $raw after\n\n$formula")
+        val paragraph = compose.onNodeWithText(text, useUnmergedTree = true)
+        val layout = paragraph.layout()
+        assertTrue(layout.layoutInput.placeholders.isEmpty())
+        val inside = layout.getBoundingBox(text.indexOf("Real")).center
+        paragraph.performTouchInput { longClick(inside) }
+        assertEquals(raw, copy())
+        paragraph.performTouchInput {
+            down(layout.getBoundingBox(0).center)
+            advanceEventTime(800)
+            moveTo(inside, 80)
+            up()
+        }
+        assertEquals("Before $raw", copy())
+    }
+
+    private fun selectAcrossCode(source: String, language: String, expected: (TextLayoutResult) -> String) {
+        render("Before\n\n```$language\n$source```\n\n$formula")
+        val preview = source.take(codeSlice(source).end)
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithText(preview, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val layout = compose.onNodeWithText(preview, useUnmergedTree = true).layout()
+        val first = compose.onNodeWithText("Before", useUnmergedTree = true)
+        val last = compose.onNodeWithContentDescription(formula, useUnmergedTree = true)
+        val end = last.fetchSemanticsNode().boundsInRoot.center - first.fetchSemanticsNode().boundsInRoot.topLeft
+        first.performTouchInput {
+            down(Offset(3f, center.y))
+            advanceEventTime(800)
+            moveTo(end, 80)
+            up()
+        }
+        assertEquals("Before\n\n" + expected(layout).removeSuffix("\n") + "\n\n$formula", copy())
+        compose.onNodeWithContentDescription(app.getString(R.string.ui_copy_code)).performClick()
+        compose.runOnIdle {
+            val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            assertEquals(source, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+    }
+
+    @Test fun codeSelectionSkipsHiddenLinesWhileTheCodeButtonCopiesAll() {
+        val visible = (1..12).joinToString("\n", postfix = "\n") { "line $it" }
+        selectAcrossCode(visible + "hidden\n", "kotlin") { visible }
+    }
+
+    @Test fun codeSelectionSkipsCharactersBeyondThePreviewLimit() {
+        val visible = "x".repeat(4_000)
+        selectAcrossCode(visible + "hidden\n", "kotlin") { visible }
+    }
+
+    @Test fun codeSelectionStopsBeforeTheEllipsizedTailAfterWrapping() {
+        val source = "x".repeat(3_000) + "\n"
+        selectAcrossCode(source, "text") { layout ->
+            val last = layout.lineCount - 1
+            assertTrue(layout.isLineEllipsized(last))
+            source.take(layout.getLineEnd(last, visibleEnd = true))
+        }
     }
 
     @Test fun draggingUpPastRecycledRowsKeepsFormulaAndParagraphOrder() {

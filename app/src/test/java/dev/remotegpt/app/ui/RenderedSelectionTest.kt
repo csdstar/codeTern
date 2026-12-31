@@ -18,6 +18,17 @@ class RenderedSelectionTest {
             selectionText(parts.reversed(), TextPoint(0, 7), TextPoint(92, 3)))
     }
 
+    @Test fun collapsedCodeIsClippedForInteriorRunsAndBothEndpoints() {
+        val code = RenderedRun(10, 10, "first\nsecond hidden")
+        val runs = listOf(RenderedRun(0, 0, "A"), code, RenderedRun(40, 40, "B"))
+        code.visibleEnd = "first\nsecond".length
+        assertEquals("A\n\nfirst\nsecond\n\nB", selectionText(runs, TextPoint(0, 0), TextPoint(40, 1)))
+        assertEquals("second", selectionText(runs, TextPoint(10, 6), TextPoint(10, code.text.length)))
+        assertEquals("B", selectionText(runs, TextPoint(10, 15), TextPoint(40, 1)))
+        code.visibleEnd = code.text.length
+        assertEquals(code.text, selectionText(runs, TextPoint(10, 0), TextPoint(10, code.text.length)))
+    }
+
     @Test fun singleVisibleWordUsesRenderedIndicesAndDropsListMarkerOnPartialSelection() {
         val part = RenderedRun(3, 0, "one two three", "1. ")
         assertEquals("two", selectionText(listOf(part), TextPoint(3, 4), TextPoint(3, 7)))

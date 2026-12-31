@@ -142,7 +142,12 @@ class CodexApi(val rpc: RpcClient) {
         rpc.request("turn/steer", buildJsonObject {
             put("threadId", thread); put("expectedTurnId", turn); put("clientUserMessageId", clientMessageId)
             put("input", userInput(text, images))
-        }, mutation = true)
+        }, mutation = true).also { response ->
+            val confirmed = response["turnId"] as? JsonPrimitive
+            if (confirmed?.isString != true || confirmed.content != turn) {
+                throw UncertainDelivery("turn/steer", IllegalStateException("Missing or mismatched turnId"))
+            }
+        }
 
     private fun userInput(text: String, images: List<String>) = buildJsonArray {
         if (text.isNotBlank()) add(buildJsonObject { put("type", "text"); put("text", text) })
@@ -178,25 +183,36 @@ class CodexApi(val rpc: RpcClient) {
     suspend fun rename(thread: String, name: String) = rpc.request("thread/name/set", jsonObject("threadId" to str(thread), "name" to str(name)), true)
     suspend fun archive(thread: String, archived: Boolean) = rpc.request(if (archived) "thread/archive" else "thread/unarchive", jsonObject("threadId" to str(thread)), true)
     suspend fun models(): List<ModelOption> {
-        val result = mutableListOf<ModelOption>()
+        // Keep wire values intact. Numeric and boolean primitives are not option names.
+        fun text(value: JsonElement?): String? = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+
+        val result = linkedMapOf<String, ModelOption>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         do {
             val page = rpc.request("model/list", jsonObject("cursor" to str(cursor), "limit" to JsonPrimitive(100)))
-            page.array("data").forEach {
-                val obj = it.jsonObject
-                if (obj["hidden"]?.jsonPrimitive?.booleanOrNull != true) obj.string("model")?.let { id ->
-                    result += ModelOption(id, obj.string("displayName") ?: id,
-                        obj.array("supportedReasoningEfforts").mapNotNull { value -> (value as? JsonObject)?.string("reasoningEffort") }.distinct(),
-                        obj.string("defaultReasoningEffort"), obj["isDefault"]?.jsonPrimitive?.booleanOrNull == true)
-                }
+            for (entry in page.array("data")) {
+                val obj = entry as? JsonObject ?: continue
+                val hidden = obj["hidden"]
+                if (hidden != null && hidden != JsonNull && hidden != JsonPrimitive(false)) continue
+                val id = text(obj["model"]) ?: continue
+                if (id in result) continue
+                val efforts = obj.array("supportedReasoningEfforts").mapNotNull { value ->
+                    text(if (value is JsonObject) value["reasoningEffort"] else value)
+                }.distinct()
+                // A default that is absent from this model's choices must stay server-side.
+                val default = text(obj["defaultReasoningEffort"])?.takeIf { it in efforts }
+                result[id] = ModelOption(id, text(obj["displayName"]) ?: id, efforts, default,
+                    obj["isDefault"] == JsonPrimitive(true))
             }
-            cursor = page.string("nextCursor")
-            if (cursor != null && !cursors.add(cursor!!)) {
+            cursor = text(page["nextCursor"])
+            if (cursor != null && !cursors.add(cursor)) {
                 throw ClientStateException(ClientErrorCode.REPEATED_MODEL_CURSOR, "Repeated model pagination cursor")
             }
         } while (cursor != null)
-        return result.distinctBy { it.id }
+        return result.values.toList()
     }
+    suspend fun rateLimits() = parseRateLimits(rpc.request("account/rateLimits/read"))
     suspend fun account() = rpc.request("account/read", buildJsonObject { put("refreshToken", false) })
 }

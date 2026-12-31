@@ -1,23 +1,58 @@
-# 测试指南
+# CodeTern 测试指南
 
-GHub 使用 JVM 单元测试、Android 设备测试和隔离 SSH / Codex 集成测试。常规检查与正式发布复用同一套 [GitHub Actions 工作流](../.github/workflows/check.yml)。
+CodeTern 使用 JVM 单元测试、Android 设备测试和隔离 SSH / Codex 集成测试。开发验证只使用 `-PappVariant=qa`，目标包为 `dev.codetern.qa`，测试包为 `dev.codetern.qa.test`。Activity 与测试类仍使用 `dev.remotegpt.app` 命名空间。常规检查与发布前验证共用[检查工作流](../.github/workflows/check.yml)。
+
+## 在电脑上检查界面
+
+不连接手机时，可先在电脑上运行交互回归。使用 JDK 21 和 Android SDK，在项目根目录执行。
+
+```sh
+./gradlew -I scripts/host-ui.gradle -PappVariant=qa :app:testDebugUnitTest
+```
+
+Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。首次运行需要联网获取 Robolectric 4.18.1、Android 15 测试运行时和字体。Android SDK 及开发依赖准备好后即可重复运行，无需 ADB、模拟器、SSH 连接或模型账户。
+
+- [独立测试脚本](../scripts/host-ui.gradle)只影响指定的 Gradle 调用。它把选中的离线 Android 测试原样复制到构建目录，使用 AndroidJUnit4 在 Robolectric 上运行。测试覆盖模型和强度、问答、公式和跨块选择、归档手势、补丁、搜索和执行状态等。脚本不执行真实服务器或设备集成用例。
+- 通过 `--tests '*UserQuestionsDeviceTest'` 或 `--tests '*ConversationLayoutDeviceTest'` 限定某个测试类。在不加过滤的情况下，测试报告生成在 `app/build/reports/tests/testDebugUnitTest/index.html`，四张界面示例生成在 `app/build/reports/host-ui/`。
+- 电脑上的预览使用实色标题栏。系统放大镜、GPU 模糊以及 Windows 上的 Android 文件分享路径交给设备测试覆盖。实际输入法、系统授权、锁屏通知、语音服务和升级后的本机密钥访问也需要设备验证。
+- 已缓存依赖时，可以用 `--offline -PhostAndroidJars=/path/to/android-jars` 指定预先准备的 Robolectric Android 运行时 JAR 目录。此目录需要匹配当前 Robolectric 版本及测试和编译所用的 Android API。
 
 ## 本地常规检查
 
-先按[开发指南](development.md)配置 JDK 与 Android SDK：
+先按[开发指南](development.md)配置 JDK 与 Android SDK。核对安装包还需要 Python 3 和 Android SDK Command-line Tools 提供的 `apkanalyzer`。
 
 ```sh
-./gradlew :codex-client:test :app:testDebugUnitTest :app:lintDebug \
+./gradlew -PappVariant=qa :codex-client:test :app:testDebugUnitTest :app:lintDebug \
   :app:assembleDebug :app:assembleDebugAndroidTest
+python3 scripts/test_qa_apks.py
+python3 scripts/qa_apks.py debug
 ```
 
-在已启动的模拟器上运行界面测试：
+[安装包检查](../scripts/qa_apks.py)会核对当前构建的元数据、应用与测试 APK 清单、测试运行器和目标应用 ID。切换变体后必须重新构建并检查，避免误用相同路径下的其他 APK。
+
+仅检查会话界面时，可在空白测试模拟器上运行以下使用本地示例数据的用例。它们无需连接 SSH 或配置真实账户。
 
 ```sh
-./gradlew -PpreviewApplicationId=dev.remotegpt.preview :app:connectedDebugAndroidTest
+./gradlew -PappVariant=qa \
+  -Pandroid.testInstrumentationRunnerArguments.class=dev.remotegpt.app.UserQuestionsDeviceTest,dev.remotegpt.app.ConversationLayoutDeviceTest,dev.remotegpt.app.WorkbenchInteractionDeviceTest,dev.remotegpt.app.ConversationSearchDeviceTest,dev.remotegpt.app.RenderedSelectionDeviceTest \
+  :app:connectedDebugAndroidTest
+```
+
+如需完整的常规设备回归，请只连接可丢弃的测试模拟器。部分测试会写入应用存储、剪贴板或通知。
+
+```sh
+./gradlew -PappVariant=qa :app:connectedDebugAndroidTest
 ```
 
 需要 SSH fixture 参数的用例在常规测试中跳过，按下文运行对应集成流程。报告位于各模块的 `build/reports/`，设备结果位于 `app/build/outputs/androidTest-results/`。
+
+## 会话交互回归
+
+- `ModelSettingsTest`、`ProtocolTest` 分别检查界面设置解析与模拟请求。覆盖跟随会话、模型默认值缺失、自定义强度、失效档位和协作模式。
+- `ConversationLayoutDeviceTest`、`WorkbenchInteractionDeviceTest` 验证单一入口、模型切换后面板保持打开、拖动及无障碍调节。设备复核时还可用 `picker-model-long` 和 `picker-model-running` 检查横屏、大字体、列表定位与运行提示。
+- `MessageQueueTest`、`InterruptedInputTest` 检查跨会话队列、重复通知、发送结果不确定、引导后修改原始提问、新草稿设置保留和无法读取的旧草稿保护。手工验证时在 A 会话排队，切到 B 输入文字，确认 A 完成后 B 的草稿和模型设置没有变化。
+- `UserQuestionsTest`、`QuestionFormTest`、`AsyncQuestionsTest` 和 `ProtocolTest` 检查逐题回答、显式跳过、普通与保密状态恢复、异步题号、部分跳过、回执轮次错误、草稿恢复竞态、旧历史和重复发送。用 `UserQuestionsDeviceTest` 检查选择、折叠、重建、多题导航、单行与换行布局，以及任务提前结束后未确认文字能否复制。设备复核时还需检查键盘弹出、窄屏和语音入口的可用性。
+- `ConversationSearchTest`、`RenderedSelectionTest` 覆盖查找定位和部分渲染内容的复制。设备复核时搜索折叠命令内的关键词，再跨段选择公式、普通文字和代码，核对复制结果不含隐藏行。
 
 ## SSH 与 App Server 集成
 
@@ -38,12 +73,12 @@ python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 
 ## Android 完整工作流
 
-使用可丢弃的 API 35 模拟器；脚本会清空所安装测试包的数据。测试主机还需要 `vim` 和 `tmux`。
+使用可丢弃的 API 35 模拟器。下列脚本会安装 QA 包并清空 `dev.codetern.qa` 的数据。测试主机还需要 `vim` 和 `tmux`。将示例中的 `ANDROID_SERIAL` 替换为目标测试模拟器的序列号。
 
 ```sh
 export ADB="$ANDROID_HOME/platform-tools/adb"
 export ANDROID_SERIAL=emulator-5556
-./gradlew -PpreviewApplicationId=dev.remotegpt.preview \
+./gradlew -PappVariant=qa \
   :app:assembleDebug :app:assembleDebugAndroidTest
 python3 scripts/device_check.py
 ```
@@ -65,7 +100,7 @@ DEVICE_TEST_CLASS=dev.remotegpt.app.CommandHistoryDeviceTest \
 
 `DEVICE_TEST_CLASS=dev.remotegpt.app.ProjectCreationDeviceTest python3 scripts/device_check.py` 验证添加项目会在服务器创建真实目录、失败时保留表单且不保存虚假入口、重复添加保留已有文件，以及离线重命名。SSH JVM 测试另外覆盖父目录创建、中文/空格/引号路径、文件占用和目录写权限不足。
 
-未打开会话的状态同步另有专项脚本，使用上面构建的 `dev.remotegpt.preview`：
+未打开会话的状态同步另有专项脚本，使用上面构建的 `dev.codetern.qa`。
 
 ```sh
 python3 scripts/status_device_check.py
@@ -80,25 +115,26 @@ python3 scripts/status_device_check.py
 ## Release 运行测试
 
 ```sh
-ANDROID_SERIAL=emulator-5556 python3 scripts/release_device_check.py
+ANDROID_SERIAL=emulator-5556 ORG_GRADLE_PROJECT_appVariant=qa \
+  python3 scripts/release_device_check.py
 ```
 
-该脚本构建并安装启用 R8、资源裁剪且 `debuggable=false` 的 Release，在临时 SSH 服务上验证加密密钥、SFTP、PTY 和界面操作。无正式签名环境变量时使用测试签名。可设置 `ORG_GRADLE_PROJECT_previewApplicationId=dev.remotegpt.releasepreview` 使用独立包名。
+该脚本使用 `-PappVariant=qa` 构建 Release，先检查目标包和测试包，再安装到测试模拟器。此构建使用调试签名，启用 R8、资源裁剪并设置 `debuggable=false`。脚本通过临时 SSH 服务验证加密密钥、SFTP、PTY 和界面操作。
 
 ## CI 覆盖
 
 | 任务 | 环境与内容 |
 |---|---|
-| `build` | JVM 单元测试、Lint、Debug 和 instrumentation APK 构建 |
-| `device` | API 29、35、36 模拟器上的常规设备回归 |
-| `release-device` | API 35 上的精简 Release、临时 SSH 与界面检查 |
-| `release` | 发布标签触发；前述检查通过后构建签名 APK、验证签名并上传附件 |
+| `build` | JVM 单元测试、Lint、QA 调试包与测试包的构建和清单检查 |
+| `device` | API 29、35 模拟器上的 QA 常规设备回归 |
+| `release-device` | API 35 上的 QA Release、临时 SSH 与界面检查 |
+| `release` | [发布工作流](../.github/workflows/release.yml)由版本标签触发，复用检查流程并准备正式包及发布草稿 |
 
-[Actions](https://github.com/iawnix/GHub/actions) 提供每次提交的结果和测试报告；[v0.1.40 的完整发布记录](https://github.com/iawnix/GHub/actions/runs/41294841435)包含上述全部任务。
+请在当前 CodeTern 仓库的 Actions 页面查看对应提交的任务状态与测试报告。发布流程允许模拟器任务失败后继续生成草稿，发布前需单独核对设备报告。[上游 GHub v0.1.40 的历史运行记录](https://github.com/iawnix/GHub/actions/runs/41294841435)仅供回顾当时的检查流程。
 
 真机体验检查主要关注厂商输入法、TalkBack、相机、Wi-Fi / 蜂窝切换、长时间后台和内存表现。提交这类结果时，请记录设备、系统版本、操作步骤与观察时长，便于复现和比较。
 
-`TaskNotificationTrackerTest` 覆盖重连已在线但请求尚未重放、多个会话独立同步、离线处理请求的撤回，以及新轮次清理旧结果通知。`TaskNotificationDeviceTest` 在 API 29/35/36 检查审批动作的解锁要求或打开应用确认、设置页跳转及同一会话重复通知跳转。
+`TaskNotificationTrackerTest` 覆盖重连已在线但请求尚未重放、多个会话独立同步、离线处理请求的撤回，以及新轮次清理旧结果通知。`TaskNotificationDeviceTest` 检查审批动作的解锁要求或打开应用确认、设置页跳转及同一会话重复通知跳转。API 36 可作为 CI 矩阵以外的补充验证。
 
 `DynamicToolTimelineTest` 与缓存测试覆盖动态工具的实时/历史一致性、结构化返回内容、失败结果和旧缓存兼容。`DynamicToolCallDeviceTest` 验证展开查看、参数与结果复制、媒体地址及旧缓存刷新提示。
 
@@ -116,7 +152,7 @@ DEVICE_TEST_CLASS=dev.remotegpt.app.InterruptedInputSyncDeviceTest \
   python3 scripts/status_device_check.py
 ```
 
-该专项检查重复停止/发送只执行一次、编辑草稿落盘、附件失效时不发送、原始与修改后的历史均保留，以及其他客户端推进会话后阻止旧编辑稿重发。先按前文构建预览包；脚本会清空预览应用数据，并通过临时 `adb reverse` 端口连接隔离 SSH 服务。fixture 默认模型提供方与测试会话保持一致，兼容要求两者一致的新版 Codex CLI。
+该专项检查重复停止/发送只执行一次、编辑草稿落盘、附件失效时不发送、原始与修改后的历史均保留，以及其他客户端推进会话后阻止旧编辑稿重发。先按前文构建 QA 包。脚本会清空 `dev.codetern.qa` 的数据，并通过临时 `adb reverse` 端口连接隔离 SSH 服务。fixture 默认模型提供方与测试会话保持一致，兼容要求两者一致的新版 Codex CLI。
 
 `ChatMathParserTest` 覆盖四种公式分隔符、代码/价格排除、列表/表格混排、流式前缀及块复用。`MathRenderingDeviceTest` 验证分数、积分、矩阵的实际像素输出、深浅主题、字号、宽公式与源码复制；Release 设备回归也检查经过 R8 优化后的原生公式画布。
 
@@ -124,14 +160,20 @@ DEVICE_TEST_CLASS=dev.remotegpt.app.InterruptedInputSyncDeviceTest \
 
 `StatusIndicatorDeviceTest` 覆盖服务器状态图标的读屏标签、长按说明和行选择，正常连接转失败时的文字提示，以及断网/同步过程中任务完成状态不被覆盖。配合 `HostDetailsDeviceTest`、`OutputVisualizationDeviceTest` 和终端交互测试检查连接操作及状态展示。
 
-图标更换后用 `DesignPreviewActivity --es screen icons --es theme dark`（以及 `light`）查看完整 Phosphor Bold 图集，在 16dp / 20dp 实际尺寸下核对形状和填充；预览会实例化所有图标，包括不常见页面使用的图标。运行 `python3 scripts/generate_icons.py` 后生成文件应保持一致，常规构建不需要下载图标。
+核对启动图标时，在测试模拟器桌面和系统应用详情中检查 QA 包的名称为 **CodeTern**，图标与 [codetern-icon.svg](../app/design/brand/codetern-icon.svg) 一致，圆形及圆角方形裁切均保留主体。
+
+核对应用内图标时，按[离线界面预览](development.md#离线界面预览)启动 `DesignPreviewActivity`，使用 `--es screen icons --es theme dark`（以及 `light`）查看完整 Phosphor Bold 图集，在 16dp / 20dp 实际尺寸下核对形状和填充；预览会实例化所有图标，包括不常见页面使用的图标。运行 `python3 scripts/generate_icons.py` 后生成文件应保持一致，常规构建不需要下载图标。
 
 `HostEditorDeviceTest` 覆盖分组编辑共用草稿、缺失私钥跳转认证、无效跳板机定位与删除、未保存凭据的取消/丢弃，保存期间禁用修改和返回、直接打开配置分组时就地保存及返回详情、系统返回与跳板机多层返回路径。`LifecycleDeviceTest` 检查元数据、编辑分组与返回路径恢复及凭据不进入 SavedState；`WorkbenchDeviceTest` 检查编辑/删除另一服务器不影响当前工作区。
 
-服务器布局离线预览使用 `DesignPreviewActivity --es screen host`、`host-editor`、`host-editor-auth`、`host-editor-jumps`、`host-editor-remote`。本轮在 API 35 模拟器核对中英文、深浅主题、320dp 宽度和 200% 字号；未执行真实远端 SSH 用例或真机 TalkBack 检查。
+服务器布局离线预览使用 `DesignPreviewActivity --es screen host`、`host-editor`、`host-editor-auth`、`host-editor-jumps`、`host-editor-remote`。此前的服务器布局专项在 API 35 模拟器上核对了中英文、深浅主题、320dp 宽度和 200% 字号，未执行真实远端 SSH 用例或真机 TalkBack 检查。
 
 `HostDetailsDeviceTest` 同时验证标题栏单个连接图标按钮的 48dp 点击区域、状态读屏信息、连接/取消/断开/停止重连/初始化操作，以及远端环境详情的展开与关闭。
 
 主题统一的专项回归：`LifecycleDeviceTest` 验证应用深浅／跟随系统模式、系统明暗变化、手动选择优先、系统栏与原生强调色一致，切换时 Activity、编辑分组与未保存凭据保持不变。`TerminalPresentationDeviceTest` 验证弹窗打开时切换主题，终端视图、模拟器、历史输出、滚动位置与锁定修饰键保持不变；还覆盖初始化前 OSC 颜色、自定义颜色跨主题保留、OSC 重置恢复最新主题，以及会话之间颜色隔离。
 
-本轮 API 35 上上述 13 项测试通过，服务器编辑专项 7 项通过；预览构建与 lint 通过（0 错误，31 条既有警告）。实机渲染路径的离线预览核对服务器详情、设置、服务器切换面板和终端的深浅主题，截图在 `dist/theme-unification/`。按实际使用角色计算的 114 组前景／背景配对均达到相应阈值：正文／次要文字与代码 4.5:1，功能／状态图标 3:1；次要文字最低 4.554:1、功能图标最低 4.313:1、终端彩色 ANSI 文字在默认背景上最低 4.526:1。结果在 `dist/theme-unification/contrast.json`，不包含远端程序自行指定的颜色组合。本轮未连接真实 SSH 或执行真机 TalkBack 检查。
+## 此前的主题统一验证记录
+
+以下结果记录当时的构建，CodeTern 0.2.0 的验证结果以对应提交的报告为准。
+
+当时 API 35 上上述 13 项测试通过，服务器编辑专项 7 项通过；预览构建与 lint 通过（0 错误，31 条既有警告）。实机渲染路径的离线预览核对服务器详情、设置、服务器切换面板和终端的深浅主题，截图在 `dist/theme-unification/`。按实际使用角色计算的 114 组前景／背景配对均达到相应阈值：正文／次要文字与代码 4.5:1，功能／状态图标 3:1；次要文字最低 4.554:1、功能图标最低 4.313:1、终端彩色 ANSI 文字在默认背景上最低 4.526:1。结果在 `dist/theme-unification/contrast.json`，不包含远端程序自行指定的颜色组合。该次验证未连接真实 SSH 或执行真机 TalkBack 检查。

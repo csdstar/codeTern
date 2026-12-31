@@ -49,10 +49,13 @@ internal data class TextPoint(val node: Int, val index: Int) : Comparable<TextPo
 internal data class RenderedRun(
     val offset: Int, val block: Int, val text: String, val prefix: String = "", val tableRow: Int? = null,
 ) {
+    // Keep the measured end with the captured text even after the layout is recycled.
+    var visibleEnd: Int = text.length
+
     fun range(first: TextPoint, last: TextPoint): TextRange? {
         if (offset !in first.node..last.node) return null
-        val start = if (offset == first.node) first.index.coerceIn(0, text.length) else 0
-        val end = if (offset == last.node) last.index.coerceIn(0, text.length) else text.length
+        val start = if (offset == first.node) first.index.coerceIn(0, visibleEnd) else 0
+        val end = if (offset == last.node) last.index.coerceIn(0, visibleEnd) else visibleEnd
         return if (start < end) TextRange(start, end) else null
     }
 }
@@ -87,7 +90,7 @@ internal class RenderedTarget(val reply: String, val run: RenderedRun, val atomi
     fun hit(position: Offset, word: Boolean): TextRange? {
         if (atomic) return TextRange(0, run.text.length)
         val result = layout ?: return null
-        val length = result.layoutInput.text.length
+        val length = minOf(run.visibleEnd, result.layoutInput.text.length)
         if (length == 0) return null
         // An inline formula is an InlineTextContent placeholder whose alternate text is
         // its original LaTeX, delimiters included. Never leave the cursor inside it.
@@ -96,16 +99,27 @@ internal class RenderedTarget(val reply: String, val run: RenderedRun, val atomi
             if (result.placeholderRects.getOrNull(i)?.contains(position) == true ||
                 index > range.start && index < range.end) return TextRange(range.start, range.end)
         }
+        // Raw fallback text may wrap. At a delimiter, distinguish the last half of
+        // its glyph from a cursor in the adjacent prose at the same offset.
+        result.layoutInput.text.getStringAnnotations(FALLBACK_MATH_TAG,
+            (index - 1).coerceAtLeast(0), (index + 1).coerceAtMost(length)).forEach { range ->
+            if (index > range.start && index < range.end ||
+                index == range.start && result.getBoundingBox(range.start).contains(position) ||
+                index == range.end && result.getBoundingBox(range.end - 1).contains(position))
+                return TextRange(range.start, range.end)
+        }
         if (!word) return TextRange(index)
         val char = index.coerceAtMost(length - 1)
-        return result.getWordBoundary(char).takeUnless { it.collapsed } ?: TextRange(char, char + 1)
+        val boundary = result.getWordBoundary(char)
+        return if (boundary.collapsed) TextRange(char, char + 1)
+            else TextRange(boundary.min, minOf(boundary.max, length))
     }
 
     fun handle(index: Int, start: Boolean): Offset? {
         val rect = bounds() ?: return null
         if (atomic) return if (start) rect.bottomLeft else rect.bottomRight
         val result = layout ?: return null
-        val i = index.coerceIn(0, result.layoutInput.text.length)
+        val i = index.coerceIn(0, minOf(run.visibleEnd, result.layoutInput.text.length))
         val line = result.getLineForOffset(if (start) i else (i - 1).coerceAtLeast(0))
         val x = if (!start && i == result.getLineEnd(line)) result.getLineRight(line)
             else result.getHorizontalPosition(i, usePrimaryDirection = true)
@@ -268,7 +282,7 @@ internal class ChatSelection {
         val bounds = target.bounds() ?: return
         val hit = when {
             point.y < bounds.top -> TextRange(0)
-            point.y > bounds.bottom -> TextRange(target.run.text.length)
+            point.y > bounds.bottom -> TextRange(target.run.visibleEnd)
             else -> target.hit(point - bounds.topLeft, false) ?: return
         }
         val from = TextPoint(target.run.offset, hit.min)
@@ -349,11 +363,13 @@ internal class ChatSelection {
     BackHandler { selection.clear() }
     val density = LocalDensity.current
     val top = with(density) { padding.calculateTopPadding().toPx() }
-    val bottom = list.layoutInfo.viewportSize.height - with(density) { padding.calculateBottomPadding().toPx() }
+    // Auto-scrolling updates layoutInfo on every frame; only changes in the viewport affect the overlay.
+    val viewport by remember(list) { derivedStateOf { list.layoutInfo.viewportSize } }
+    val bottom = viewport.height - with(density) { padding.calculateBottomPadding().toPx() }
     val edge = with(density) { 42.dp.toPx() }
     val color = MaterialTheme.colorScheme.primary
     val (a, b) = selection.handles
-    val width = list.layoutInfo.viewportSize.width
+    val width = viewport.width
     val bounds = Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize()
     Canvas(bounds) {
         fun drawHandle(tip: Offset?, sign: Int) {

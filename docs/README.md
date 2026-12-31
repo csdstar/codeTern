@@ -1,19 +1,21 @@
-# GHub 文档
+# CodeTern 文档
 
-## 使用 GHub
+CodeTern 0.2.0 是一款独立维护的非官方 Android 客户端，通过 SSH 管理远端 Codex 会话。项目基于 [GHub](https://github.com/iawnix/GHub)，遵循 [GPL-3.0-only](../LICENSE) 许可。
 
-- [快速开始与常见问题](getting-started.md)：安装、服务器配置、项目与会话、文件和终端。
-- [连接与同步](connection-recovery.md)：重连、后台保持、草稿和缓存的工作方式。
-- [版本更新](https://github.com/iawnix/GHub/releases)：APK 下载、更新说明和源码附件。
+## 使用 CodeTern
+
+- [安装与升级](getting-started.md#安装)介绍独立安装和从旧版 GHub Preview 升级的方法。
+- [快速开始与常见问题](getting-started.md)介绍服务器配置、项目与会话、文件和终端。
+- [连接与同步](connection-recovery.md)说明重连、后台保持、草稿和缓存的工作方式。
 
 ## 参与开发
 
-- [贡献指南](../CONTRIBUTING.md)：问题反馈、Pull Request 和文档约定。
-- [开发指南](development.md)：构建环境、模块结构和离线界面预览。
-- [测试指南](verification.md)：本地检查、SSH 集成测试和 CI。
-- [界面设计](ui-design.md)：导航、排版、交互和适配约定。
-- [协议实现](protocol.md)：App Server 接口、会话生命周期和兼容策略。
-- [发布指南](releasing.md)：版本号、签名和 GitHub Release 流程。
+- [贡献指南](../CONTRIBUTING.md)说明如何反馈问题、提交 Pull Request 和维护文档。
+- [开发指南](development.md)介绍安装包的区别、构建环境、模块结构和离线界面预览。
+- [测试指南](verification.md)列出电脑端界面测试、设备验证、SSH 集成测试和 CI 覆盖范围。
+- [界面设计](ui-design.md)整理导航、排版、交互和适配约定。
+- [协议实现](protocol.md)介绍 App Server 接口、会话生命周期和兼容策略。
+- [发布指南](releasing.md)说明版本号、签名和 GitHub Release 草稿流程。
 
 ## 技术记录
 

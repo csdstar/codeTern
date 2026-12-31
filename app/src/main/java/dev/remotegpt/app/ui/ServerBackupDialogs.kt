@@ -66,11 +66,11 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
             confirm = { password, overwrite ->
                 if (file == null) {
                     pending = requireNotNull(password)
-                    full.launch("ghub-ssh.ghub")
+                    full.launch("codetern-ssh.ghub")
                 } else vm.importServerBackup(file, password, overwrite)
             })
     }
-    return BackupActions({ plain.launch("ghub-ssh.json") }, { exporting = true }, { open.launch(arrayOf("*/*")) })
+    return BackupActions({ plain.launch("codetern-ssh.json") }, { exporting = true }, { open.launch(arrayOf("*/*")) })
 }
 
 @Composable private fun BackupDialog(

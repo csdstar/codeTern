@@ -1,16 +1,15 @@
-# GHub 标志
+# CodeTern 图标
 
-圆角 G 的连续轮廓代表接续工作，横向路径末端的圆点代表连接枢纽。主色与应用现有蓝灰界面协调；图形没有方向性，RTL 界面不镜像。
+燕鸥掠过海面时展开的长翼与分叉尾羽围出终端提示符的形状。右下方的短横是光标。深海蓝背景配白色鸟身、薄荷绿下翼和浅绿色光标。标记不随界面方向镜像。
 
-- `ghub-icon.svg`：可编辑的唯一图形源，108 × 108，包含满幅背景。
-- `ghub-mark.svg`：生成的透明底深色标志，适合文档和浅色背景。
-- `preview.html` / `preview.png`：圆角、圆形、主题单色及小尺寸预览。主题配色仅为示例，实际颜色由 Android 桌面决定。
-- `ghub-icon-512.png`：圆角桌面图标 PNG，适合展示和分享。
+| 文件 | 用途 |
+| --- | --- |
+| [codetern-icon.svg](codetern-icon.svg) | 108 × 108 的可编辑矢量源。背景、鸟身、翅膀与光标由四条路径组成 |
+| [codetern-mark.svg](codetern-mark.svg) | 浅色背景使用的透明标志 |
+| [codetern-icon-512.png](codetern-icon-512.png) | 文档使用的圆角图标 |
+| [preview.html](preview.html) 和 [preview.png](preview.png) | 圆形、方圆形、主题图标、单色与小尺寸示意 |
+| [upstream](upstream/README.md) | GHub 原始品牌素材，供历史参考，未打入应用 |
 
-颜色：背景 `#1C293D`，G 字形 `#F5F7FB`，连接节点 `#9BBDF3`；透明标志使用 `#1C293D` 和界面主色 `#4B6590`。
+在仓库根目录执行 `python3 scripts/generate_brand.py`，从源 SVG 同步生成 Android XML、透明标志和预览页面内嵌的图标。PNG 为页面的静态导出。前景使用 Android 自适应图标的 108 dp 图层，核心图形位于中心直径 66 dp 的安全区。桌面和圆形图标由启动器裁切，Android 13 起可使用单色图层。通知图标只保留鸟身轮廓和光标。
 
-编辑 SVG 后运行 `python3 scripts/generate_brand.py`，同步生成 Android 自适应前景、API 33 单色层、透明通知图标、普通图标和透明 SVG。应用最低 API 29，自适应入口分别位于 `mipmap-anydpi-v26` / `mipmap-anydpi-v33`；圆形桌面使用相同自适应资源，由系统裁切。
-
-前景位于中心 66dp 安全圆内。通知图标放大同一轮廓至 24dp 画布的约 20dp，只有白色形状和透明背景，保证系统着色后仍能识别。
-
-`preview.html` 嵌入了生成后的 SVG，可直接在浏览器打开，无需网络或本地服务。PNG 文件是对应预览的导出。
+图形根据使用内置图像生成工具探索的燕鸥概念绘制，矢量资源由 CodeTern 项目维护。应用未使用 OpenAI 或 Codex 标志。

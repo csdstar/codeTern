@@ -43,6 +43,7 @@ internal suspend fun linkIdentityFiles(
     context: Context, folder: Uri, paths: List<String>,
 ): Map<String, Credential> = withContext(Dispatchers.IO) {
     val requested = paths.mapNotNull { path -> identityFileName(path)?.let { path to it } }.toMap()
+    if (requested.isEmpty()) return@withContext emptyMap()
     val names = requested.values.toSet()
     val root = DocumentsContract.getTreeDocumentId(folder)
     val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, root)
@@ -107,26 +108,37 @@ internal suspend fun linkIdentityFiles(
     var selected by remember { mutableStateOf<Set<String>>(if (all.size == 1) all else emptySet()) }
     val chosen = remember(selected) { config.entries.filter { it.profile.name in selected } }
     val missingUser = chosen.any { entry -> entry.endpoints.any { it.username.isBlank() } }
-    val paths = remember(chosen) { chosen.flatMap { it.keys.values }.distinct() }
     var username by remember { mutableStateOf("") }
+    val pathOwners = remember(chosen, username.trim()) {
+        buildMap<String, MutableList<String>> {
+            for (entry in chosen) {
+                for (path in entry.keysFor(username).values.distinct()) {
+                    getOrPut(path) { mutableListOf() }.add(entry.profile.name)
+                }
+            }
+        }
+    }
+    val paths = pathOwners.keys.toList()
     var reviewing by remember { mutableStateOf(false) }
     var credentials by remember { mutableStateOf<Map<String, Credential>>(emptyMap()) }
     var pending by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var linking by remember { mutableStateOf(false) }
+    var pendingFolderPaths by remember { mutableStateOf<List<String>?>(null) }
+    val linking = pendingFolderPaths != null
     var linkResult by remember { mutableStateOf<String?>(null) }
     val unlinked = paths.filter { it !in credentials && identityFileName(it) != null }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) linking = false
+        val requested = pendingFolderPaths
+        if (uri == null || requested == null) pendingFolderPaths = null
         else scope.launch {
             try {
-                val matches = linkIdentityFiles(context, uri, unlinked)
+                val matches = linkIdentityFiles(context, uri, requested)
                 credentials = credentials + matches
-                linkResult = tr(R.string.ssh_link_result, matches.size, unlinked.size)
+                linkResult = tr(R.string.ssh_link_result, matches.size, requested.size)
                 error = null
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = tr(R.string.ssh_link_failed) }
-            finally { linking = false }
+            finally { pendingFolderPaths = null }
         }
     }
     val selectKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -172,10 +184,8 @@ internal suspend fun linkIdentityFiles(
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                                 Text(alias, style = MaterialTheme.typography.titleSmall)
-                                Text(entry.endpoints.joinToString(" → ") { endpoint ->
-                                    val user = endpoint.username.takeIf { it.isNotEmpty() }?.plus("@").orEmpty()
-                                    user + endpoint.host + ":" + endpoint.port
-                                }, style = MaterialTheme.typography.bodySmall)
+                                Text(entry.endpoints.joinToString(" → ") { it.addressLabel(username) },
+                                    style = MaterialTheme.typography.bodySmall)
                                 Text(authenticationSummary(entry.profile.endpoint, null), style = MaterialTheme.typography.labelMedium)
                             }
                         }
@@ -183,17 +193,28 @@ internal suspend fun linkIdentityFiles(
                 } else {
                     item {
                         Text(tr(R.string.ssh_config_confirm, chosen.size), style = MaterialTheme.typography.bodyMedium)
-                        if (missingUser) OutlinedTextField(username, { username = it }, singleLine = true,
+                        if (missingUser) OutlinedTextField(username, { value ->
+                            if (value.trim() != username.trim()) {
+                                // Keep explicit paths, discard links made with a previous %r expansion.
+                                if (credentials.isNotEmpty()) {
+                                    val fixed = chosen.flatMap { it.keys.values }.toSet()
+                                    credentials = credentials.filterKeys { it in fixed }
+                                }
+                                linkResult = null
+                                error = null
+                            }
+                            username = value
+                        }, enabled = !linking && pending == null, singleLine = true,
                             label = { Text(tr(R.string.ssh_config_user)) }, modifier = Modifier.fillMaxWidth())
                         if (paths.isNotEmpty()) Text(tr(R.string.ssh_config_key_hint),
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
                         if (unlinked.isNotEmpty()) OutlinedButton(enabled = !linking && pending == null, onClick = {
-                            linking = true
+                            pendingFolderPaths = unlinked
                             linkResult = null
                             try { folderPicker.launch(null) }
                             catch (_: android.content.ActivityNotFoundException) {
                                 error = tr(R.string.ssh_link_failed)
-                                linking = false
+                                pendingFolderPaths = null
                             }
                         }) { Text(tr(R.string.ssh_link_folder)) }
                         if (linking) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -204,11 +225,15 @@ internal suspend fun linkIdentityFiles(
                         Column(Modifier.fillMaxWidth()) {
                             HorizontalDivider()
                             Text(path, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                            Text(chosen.filter { path in it.keys.values }.joinToString { it.profile.name },
+                            Text(pathOwners.getValue(path).joinToString(),
                                 style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(enabled = !linking && pending == null, onClick = {
                                 pending = path
-                                selectKey.launch(arrayOf("*/*"))
+                                try { selectKey.launch(arrayOf("*/*")) }
+                                catch (_: android.content.ActivityNotFoundException) {
+                                    error = tr(R.string.ui_cannot_read_private_key)
+                                    pending = null
+                                }
                             }) { Text(tr(if (credential == null) R.string.ui_import_private_key else R.string.ui_key_imported_replace)) }
                             if (credential != null) {
                                 SecretField(credential.passphrase, { credentials = credentials + (path to credential.copy(passphrase = it)) },

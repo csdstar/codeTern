@@ -70,11 +70,17 @@ object Timeline {
                 exitCode = (raw["exitCode"] as? JsonPrimitive)?.intOrNull,
                 durationMs = (raw["durationMs"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 },
             ) else null,
-            questions = if (type == "agentMessage") raw.array("questions").mapNotNull { value ->
-                val question = value as? JsonObject ?: return@mapNotNull null
-                question.string("title")?.let { title -> AsyncUserQuestion(title,
-                    question.array("options").mapNotNull { (it as? JsonPrimitive)?.takeIf { it.isString }?.content }) }
-            } else emptyList())
+            // An async reply ID embeds the original array index. Never renumber later questions.
+            questions = if (type == "agentMessage") raw.array("questions").map { value ->
+                val question = value as? JsonObject
+                val title = (question?.get("title") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                AsyncUserQuestion(title.orEmpty(), question?.array("options").orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf { option -> option.isString }?.content
+                })
+            }.takeIf { questions -> questions.any { it.title.isNotBlank() } }.orEmpty() else emptyList()).also { item ->
+                if (type == "reasoning" && !complete)
+                    item.streamingSummaryIndex = raw.array("summary").lastIndex.takeIf { it >= 0 }
+            }
     }
 
     fun history(threadId: String, page: JsonObject): Conversation {
@@ -102,7 +108,8 @@ object Timeline {
             "thread/status/changed" -> state.copy(status = params.obj("status").string("type") ?: state.status,
                 stateRevision = state.stateRevision + 1)
             "item/started", "item/completed" -> state.copy(items = upsert(state.items,
-                parseItem(params.obj("item"), params.string("turnId").orEmpty(), method == "item/completed")))
+                parseItem(params.obj("item"), params.string("turnId").orEmpty(), method == "item/completed"),
+                started = method == "item/started"))
             "item/reasoning/summaryPartAdded" -> {
                 val id = params.string("itemId") ?: return state
                 val turn = params.string("turnId").orEmpty()
@@ -153,10 +160,13 @@ object Timeline {
 
     /** Keep older pages and events received while the history request was in flight. */
     fun refresh(before: Conversation, live: Conversation, page: Conversation): Conversation {
-        val pageTurns = page.items.map { it.turnId }.toSet()
-        val overlap = live.items.indexOfFirst { it.turnId in pageTurns }
-        val preserveOlder = live.baselineLoaded && !live.historyTruncated && !before.historyTruncated
-        val older = if (preserveOlder && page.nextCursor != null && overlap > 0) live.items.take(overlap) else emptyList()
+        // Only the oldest returned turn can join the page to a pre-existing
+        // prefix. A new notification near its end says nothing about the gap.
+        val oldestTurn = page.items.firstOrNull()?.turnId
+        val preserveOlder = page.nextCursor != null && !oldestTurn.isNullOrEmpty() &&
+            before.baselineLoaded && live.baselineLoaded && !before.historyTruncated && !live.historyTruncated
+        val overlap = if (preserveOlder) before.items.indexOfFirst { it.turnId == oldestTurn } else -1
+        val older = if (overlap > 0) before.items.take(overlap) else emptyList()
         val beforeItems = before.items.associateBy { it.identityKey }
         val liveItems = live.items.associateBy { it.identityKey }
         val snapshotIds = page.items.map { it.identityKey }.toSet()
@@ -196,7 +206,7 @@ object Timeline {
         val mergedItems = items.flatMap { preceding[it.identityKey].orEmpty() + it } + pending
         return normalized(page.copy(
             items = older + mergedItems,
-            nextCursor = if (older.isNotEmpty()) live.nextCursor else page.nextCursor,
+            nextCursor = if (older.isNotEmpty()) before.nextCursor else page.nextCursor,
             activeTurn = activeTurn,
             status = if (stateChanged) live.status else page.status,
             baselineLoaded = true,
@@ -204,11 +214,21 @@ object Timeline {
         ))
     }
 
-    private fun upsert(items: List<TimelineItem>, item: TimelineItem): List<TimelineItem> {
+    private val streamingKinds = setOf("agentMessage", "commandExecution", "plan", "reasoning")
+
+    private fun upsert(items: List<TimelineItem>, item: TimelineItem, started: Boolean = false): List<TimelineItem> {
         val index = items.indexOfFirst { it.identityKey == item.identityKey }
         if (index < 0) return items + item
-        // A delayed item/started must not erase completed output.
-        if (items[index].complete && !item.complete) return items
-        return items.toMutableList().also { it[index] = item }
+        val current = items[index]
+        if (current.complete && !item.complete) return items
+        // A delayed start supplies metadata (e.g. command and cwd), but its
+        // initial text can predate the deltas already on screen.
+        val updated = if (started && current.kind == item.kind && item.kind in streamingKinds) {
+            if (item.text.length > current.text.length && item.text.startsWith(current.text)) item
+            else item.copy(text = current.text).also {
+                it.streamingSummaryIndex = current.streamingSummaryIndex ?: item.streamingSummaryIndex
+            }
+        } else item
+        return items.toMutableList().also { it[index] = updated }
     }
 }

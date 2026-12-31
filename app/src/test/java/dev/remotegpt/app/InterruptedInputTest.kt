@@ -6,6 +6,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InterruptedInputTest {
+    @Test fun malformedDraftsCannotReplaceTheStoredRowWithAnEmptyComposer() {
+        assertEquals(Draft(), restoreStoredDraft(null))
+        assertEquals(Draft("old"), restoreStoredDraft("""{"text":"old","futureSetting":true}"""))
+        for (json in listOf("", "null", "{", """{"attachments":false}""", """{"text":"draft","queued":[{}]}""")) {
+            assertNull(restoreStoredDraft(json))
+        }
+        val initial = HostWorkspace(drafts = mapOf("other" to Draft("leave this alone")))
+        val blocked = initial.installRestoredDraft("thread", restoreStoredDraft("{"))
+        assertEquals(setOf("thread"), blocked.draftReadFailures)
+        assertEquals(initial.drafts, blocked.drafts)
+        assertFalse(canRemoveEmptyRecord(blocked, "thread"))
+        val retried = blocked.installRestoredDraft("thread", restoreStoredDraft("""{"text":"kept","delivery":"sending"}"""))
+        assertTrue(retried.draftReadFailures.isEmpty())
+        assertEquals("kept", retried.drafts["thread"]?.text)
+        assertEquals("uncertain", retried.drafts["thread"]?.delivery)
+        assertSame(retried, retried.installRestoredDraft("thread", null))
+    }
+
     @Test fun modeSurvivesSubmissionStorageAndInterruptedEditing() {
         val draft = Draft(text = "Plan this", mode = "plan")
         val sent = draft.acceptedSubmission(draft.input(), "turn", "id", edited = false)
@@ -27,6 +45,19 @@ class InterruptedInputTest {
         conversations = mapOf("thread" to Conversation("thread", listOf(prompt,
             TimelineItem("answer", "turn", "agentMessage", "partial", true)), status = "interrupted")),
         results = mapOf("thread" to ResultReceipt("turn", "interrupted")))
+
+    @Test fun steeringKeepsTheOriginalInterruptedPromptAndDoesNotConsumeNextTurnOptions() {
+        val pending = Draft("later hint", attachments = listOf(file), delivery = "sending", pendingId = "steer",
+            model = "next", effort = "xhigh", mode = "plan",
+            lastSubmission = SubmittedInput("turn", "message", original))
+        assertSame(pending, pending.acceptedSteer("late"))
+        val accepted = pending.acceptedSteer("steer")
+        assertEquals(MessageInput(model = "next", effort = "xhigh", mode = "plan"), accepted.input())
+        assertEquals("draft", accepted.delivery)
+        assertNull(accepted.pendingId)
+        val ws = workspace().copy(drafts = mapOf("thread" to accepted))
+        assertEquals(original, inputForInterruptedMessage(ws, "thread", prompt))
+    }
 
     @Test fun onlyConfirmedLatestInterruptedPromptIsEditable() {
         val ws = workspace()

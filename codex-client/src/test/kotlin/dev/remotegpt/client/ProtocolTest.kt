@@ -22,6 +22,126 @@ private class FixtureTransport(override var isOpen: Boolean = true) : MessageTra
 }
 
 class ProtocolTest {
+    @Test fun dynamicToolRejectionDoesNotEchoArgumentsOrGrantPermission() = runTest {
+        val transport = FixtureTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        transport.incoming("""{"id":88,"method":"item/tool/call","params":{"namespace":"desktop","tool":"draw","arguments":{"note":"private-payload"}}}""")
+        val request = (rpc.events.receive() as RpcEvent.Request).request
+        assertEquals("desktop.draw", request.unavailableToolLabel)
+        assertFalse(request.supportedApproval)
+        rpc.rejectUnsupported(request)
+        val reply = transport.sent.last()
+        assertEquals(-32601, reply.obj("error")["code"]?.jsonPrimitive?.int)
+        assertFalse(reply.containsKey("result"))
+        assertFalse(reply.toString().contains("private-payload"))
+        rpc.close()
+    }
+
+    @Test fun modelPagesKeepAdvertisedEffortOrderAndUseOnlySupportedDefaults() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        val result = async { api.models() }
+        testScheduler.runCurrent()
+        assertEquals("model/list", t.sent.last().string("method"))
+        assertFalse("cursor" in t.sent.last().obj("params"))
+        t.respond(t.sent.last(), wireJson.parseToJsonElement("""
+            {"data":[
+              {"model":"hidden","hidden":true,"isDefault":true},
+              {"model":"provider/custom","displayName":"Example Model","isDefault":true,"hidden":false,
+               "supportedReasoningEfforts":[{"reasoningEffort":"xhigh"},"max","xhigh",
+                 {"reasoningEffort":"persistent"},"Custom-v2","max"],
+               "defaultReasoningEffort":"persistent"}
+            ],"nextCursor":"second"}
+        """).jsonObject)
+        testScheduler.runCurrent()
+        assertEquals("second", t.sent.last().obj("params").string("cursor"))
+        t.respond(t.sent.last(), wireJson.parseToJsonElement("""
+            {"data":[
+              {"model":"provider/custom","supportedReasoningEfforts":["stale"]},
+              {"model":"legacy","displayName":" ","supportedReasoningEfforts":["high","low"],
+               "defaultReasoningEffort":"unsupported"}
+            ],"nextCursor":" "}
+        """).jsonObject)
+        val models = result.await()
+        assertEquals(listOf(
+            ModelOption("provider/custom", "Example Model", listOf("xhigh", "max", "persistent", "Custom-v2"), "persistent", true),
+            ModelOption("legacy", "legacy", listOf("high", "low"), null, false),
+        ), models)
+        for (model in models) {
+            val sent = async { api.send("thread", "hello", emptyList(), model.id, "message", model.defaultEffort) }
+            testScheduler.runCurrent()
+            val request = t.sent.last()
+            assertEquals("turn/start", request.string("method"))
+            val params = request.obj("params")
+            assertEquals(model.id, params.string("model"))
+            if (model.defaultEffort == null) assertFalse("effort" in params)
+            else assertEquals("persistent", params.string("effort"))
+            t.respond(request, buildJsonObject {})
+            sent.await()
+        }
+        rpc.close()
+    }
+
+    @Test fun malformedModelFieldsCannotInjectOptionsOrDiscardValidSiblings() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        val result = async { CodexApi(rpc).models() }
+        testScheduler.runCurrent()
+        t.respond(t.sent.last(), wireJson.parseToJsonElement("""
+            {"data":[
+              null, 12, [], "text", {}, {"model":false}, {"model":{}}, {"model":" "},
+              {"model":"unavailable","hidden":{}},
+              {"model":"plain","displayName":12,"isDefault":"true","defaultReasoningEffort":"high"},
+              {"model":"empty","supportedReasoningEfforts":{},"defaultReasoningEffort":"low"},
+              {"model":"mixed","isDefault":[],"defaultReasoningEffort":false,
+               "supportedReasoningEfforts":[null,false,12,""," ",{},[],{"reasoningEffort":12},
+                 {"reasoningEffort":false},{"reasoningEffort":" "},"bad\nvalue","low",{"reasoningEffort":"max"}]}
+            ],"nextCursor":19}
+        """).jsonObject)
+        assertEquals(listOf(
+            ModelOption("plain", "plain", emptyList(), null, false),
+            ModelOption("empty", "empty", emptyList(), null, false),
+            ModelOption("mixed", "mixed", listOf("low", "max"), null, false),
+        ), result.await())
+        assertEquals(1, t.sent.count { it.string("method") == "model/list" })
+        rpc.close()
+    }
+
+    @Test fun repeatedModelCursorStillStopsPagination() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        val result = async { runCatching { CodexApi(rpc).models() } }
+        repeat(2) {
+            testScheduler.runCurrent()
+            t.respond(t.sent.last(), buildJsonObject { put("nextCursor", "same") })
+        }
+        val error = assertIs<ClientStateException>(result.await().exceptionOrNull())
+        assertEquals(ClientErrorCode.REPEATED_MODEL_CURSOR, error.code)
+        rpc.close()
+    }
+
+    @Test fun usageReadSendsOnlyTheServerScopedQuery() = runTest {
+        val transport = FixtureTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        val result = async { CodexApi(rpc).rateLimits() }
+        yield()
+        val request = transport.sent.last()
+        assertEquals("account/rateLimits/read", request.string("method"))
+        assertTrue(request.obj("params").isEmpty())
+        transport.respond(request, buildJsonObject {
+            putJsonObject("rateLimits") { putJsonObject("primary") { put("usedPercent", 27) } }
+        })
+        assertEquals(27, result.await().single().usedPercent)
+        assertEquals(listOf("account/rateLimits/read"), transport.sent.drop(2).map { it.string("method") })
+        rpc.close()
+    }
+
     @Test fun patchKindDistinguishesWholeFilesFromHunksAndOldRecords() {
         val change = Timeline.parseItem(buildJsonObject {
             put("id", "f")
@@ -142,6 +262,23 @@ class ProtocolTest {
         rpc.close()
     }
 
+    @Test fun steerRequiresAcknowledgementFromTheSameTurn() = runTest {
+        val transport = FixtureTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        for (ack in listOf("{}", """{"turnId":"different"}""", """{"turnId":1}""")) {
+            val result = async { runCatching { api.steer("thread", "1", "answer", emptyList(), "local") } }
+            yield()
+            val request = transport.sent.last()
+            assertEquals("1", request.obj("params").string("expectedTurnId"))
+            transport.respond(request, wireJson.parseToJsonElement(ack).jsonObject)
+            assertEquals("turn/steer", (result.await().exceptionOrNull() as? UncertainDelivery)?.method)
+        }
+        assertEquals(3, transport.sent.count { it.string("method") == "turn/steer" })
+        rpc.close()
+    }
+
     @Test fun `goal mutations carry user origin and do not start a turn`() = runTest {
         val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect(); val api = CodexApi(rpc)
         val setting = async { api.setGoal("thread", "Ship it", budget = 10000) }; yield()
@@ -212,6 +349,69 @@ class ProtocolTest {
         rpc.close()
     }
 
+    @Test fun questionResponsesKeepSkippedIdsAndAllowOneLabelWithANote() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        t.incoming("""
+            {"id":"mixed","method":"item/tool/requestUserInput","params":{
+              "threadId":"thread","turnId":"turn","itemId":"item","questions":[
+                {"id":"pick","header":"","question":"Pick","options":[
+                  {"label":"A","description":""},{"label":"B","description":""}]},
+                {"id":"other","header":"","question":"Other","isOther":true,"options":[
+                  {"label":"C","description":""}]},
+                {"id":"free","header":"","question":"Describe","options":null},
+                {"id":"skip","header":"","question":"Next","isSecret":true,"options":[
+                  {"label":"D","description":""}]}
+              ]
+            }}
+        """)
+        val request = (rpc.events.receive() as RpcEvent.Request).request
+        val valid = mapOf("pick" to listOf("A", "user_note: extra"), "other" to listOf("My choice"),
+            "free" to listOf("Details"), "skip" to emptyList<String>())
+        val before = t.sent.size
+        val invalid = listOf(
+            valid - "skip", valid + ("wrong" to emptyList<String>()),
+            valid + ("pick" to listOf("")), valid + ("pick" to listOf("A", "B")),
+            valid + ("pick" to listOf("A", "note: extra")),
+            valid + ("pick" to listOf("A", "user_note:   ")),
+            valid + ("pick" to listOf("unknown", "user_note: extra")),
+            valid + ("pick" to listOf("A", "user_note: extra", "user_note: more")),
+            valid + ("other" to listOf("custom", "user_note: extra")),
+            valid + ("free" to listOf("Details", "user_note: extra")),
+            valid + ("skip" to listOf("D", "user_note: extra")),
+        )
+        for (answers in invalid) {
+            assertFailsWith<IllegalArgumentException> { rpc.answerQuestions(request, answers) }
+        }
+        assertEquals(before, t.sent.size)
+        assertFalse(rpc.questionsSubmitted(request))
+        rpc.answerQuestions(request, valid)
+        assertEquals(wireJson.parseToJsonElement("""
+            {"id":"mixed","result":{"answers":{
+              "pick":{"answers":["A","user_note: extra"]},"other":{"answers":["My choice"]},
+              "free":{"answers":["Details"]},"skip":{"answers":[]}
+            }}}
+        """), t.sent.last())
+        assertTrue(rpc.questionsSubmitted(request))
+        rpc.close()
+    }
+
+    @Test fun skippingEveryQuestionStillRequiresEachQuestionId() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        t.incoming("""{"id":42,"method":"item/tool/requestUserInput","params":$questionParams}""")
+        val request = (rpc.events.receive() as RpcEvent.Request).request
+        assertFailsWith<IllegalArgumentException> { rpc.answerQuestions(request, emptyMap()) }
+        val skipped = mapOf("scope" to emptyList<String>())
+        rpc.answerQuestions(request, skipped)
+        assertEquals(wireJson.parseToJsonElement("""{"id":42,"result":{"answers":{"scope":{"answers":[]}}}}"""),
+            t.sent.last())
+        assertFailsWith<IllegalStateException> { rpc.answerQuestions(request, skipped) }
+        rpc.close()
+    }
+
     @Test fun `invalid question requests fail validation instead of exposing a partial form`() {
         val params = wireJson.parseToJsonElement(questionParams).jsonObject
         assertNotNull(UserQuestions.parseRequest(params))
@@ -257,7 +457,10 @@ class ProtocolTest {
         val t = FixtureTransport(); val rpc = RpcClient(t, clientVersion = "0.1.59"); rpc.connect()
         assertEquals(listOf("initialize", "initialized"), t.sent.map { it.string("method") })
         assertFalse(t.sent.first().containsKey("jsonrpc"))
-        assertEquals("0.1.59", t.sent.first().obj("params").obj("clientInfo").string("version"))
+        val client = t.sent.first().obj("params").obj("clientInfo")
+        assertEquals("0.1.59", client.string("version"))
+        assertEquals("CodeTern", client.string("title"))
+        assertEquals("remote_gpt_android", client.string("name"))
         assertEquals(true, t.sent.first().obj("params").obj("capabilities")["experimentalApi"]?.jsonPrimitive?.boolean)
         rpc.close()
     }

@@ -10,6 +10,11 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from qa_apks import check_qa_apks, emulator_adb
+
+gradle = ["./gradlew", "-PappVariant=qa", "-PtestBuildType=release"]
+subprocess.run(gradle + [":app:assembleRelease", ":app:assembleReleaseAndroidTest"], check=True)
+check_qa_apks("release")
 
 adb = os.environ.get("ADB", "adb")
 serial = os.environ.get("ANDROID_SERIAL")
@@ -18,10 +23,10 @@ if not serial:
                if line.strip().endswith("device")]
     if len(devices) != 1: raise SystemExit("Select one disposable emulator with ANDROID_SERIAL")
     serial = devices[0]
-if not serial.startswith("emulator-"): raise SystemExit("Use a disposable emulator for release tests")
-base = [adb, "-s", serial]
+base = emulator_adb(serial)
+os.environ["ANDROID_SERIAL"] = serial
 
-with tempfile.TemporaryDirectory(prefix="ghub-release-ssh-") as folder:
+with tempfile.TemporaryDirectory(prefix="codetern-release-ssh-") as folder:
     root = Path(folder)
     for name, kind, phrase in (("host", "ed25519", ""), ("ed25519", "ed25519", "fixture-passphrase"), ("rsa", "rsa", "fixture-passphrase")):
         args = ["ssh-keygen", "-q", "-t", kind, "-N", phrase, "-f", str(root / name)]
@@ -59,7 +64,7 @@ LogLevel ERROR
                   "releaseSshUser": getpass.getuser(), "releaseFingerprint": fingerprint, "releaseRoot": str(root),
                   "releaseEd25519": base64.b64encode((root / "ed25519").read_bytes()).decode(),
                   "releaseRsa": base64.b64encode((root / "rsa").read_bytes()).decode()}
-        result = subprocess.run(["./gradlew", "-PtestBuildType=release", ":app:connectedReleaseAndroidTest"] +
+        result = subprocess.run(gradle + [":app:connectedReleaseAndroidTest"] +
                                 [f"-Pandroid.testInstrumentationRunnerArguments.{key}={value}" for key, value in values.items()])
         if result.returncode:
             print((root / "sshd.log").read_text())

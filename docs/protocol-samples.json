@@ -1,14 +1,14 @@
 {
   "baseline": "0.164.0+",
-  "notes": "Synthetic redacted protocol fixtures; IDs and paths are examples. No jsonrpc member.",
+  "notes": "Synthetic CodeTern fixtures use example IDs and paths. Messages omit the jsonrpc member.",
   "initialize": {
     "id": 1,
     "method": "initialize",
     "params": {
       "clientInfo": {
         "name": "remote_gpt_android",
-        "title": "GHub",
-        "version": "0.1.0"
+        "title": "CodeTern",
+        "version": "0.2.0"
       },
       "capabilities": {
         "experimentalApi": true

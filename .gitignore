@@ -11,3 +11,22 @@ captures/
 dist/
 __pycache__/
 .remote-gpt/
+
+# Local signing material and APKs copied outside the Gradle build directory
+*.apk
+*.aab
+*.idsig
+*.p12
+*.pfx
+*.keystore.properties
+
+# SSH identities, connection exports and device diagnostics
+.ssh/
+*.pem
+*.key
+*.ppk
+*.ghub
+codetern-ssh*.json
+ghub-ssh*.json
+codetern-diagnostics*.txt
+ghub-diagnostics*.txt

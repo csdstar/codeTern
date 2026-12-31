@@ -34,6 +34,16 @@ class CommandTimelineTest {
         assertEquals(finished, wireJson.decodeFromString<Conversation>(wireJson.encodeToString(finished)))
     }
 
+    @Test fun `late command start supplies metadata without discarding output`() {
+        var state = Timeline.notification(Conversation("thread"), "item/commandExecution/outputDelta", delta("hello\n"))
+        state = Timeline.notification(state, "item/started", event(""))
+        state = Timeline.notification(state, "item/commandExecution/outputDelta", delta("world\n"))
+        val item = state.items.single()
+        assertEquals("hello\nworld\n", item.text)
+        assertEquals(CommandExecutionDetails(command, "/tmp/a b"), item.commandExecution)
+        assertEquals("inProgress", item.executionStatus)
+    }
+
     @Test fun `missing start and legacy cache never infer a command from output`() {
         val partial = Timeline.notification(Conversation("thread"), "item/commandExecution/outputDelta", delta("not a command\n"))
         assertNotNull(partial.items.single().commandExecution)

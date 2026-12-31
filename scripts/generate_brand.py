@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate Android GHub icons and a transparent SVG from the editable brand SVG."""
+"""Generate CodeTern launcher, notification and document vectors from the source SVG."""
 from pathlib import Path
 import xml.etree.ElementTree as ET
+from copy import deepcopy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ def vector(paths, *, monochrome=False, notification=False):
     if notification:
         # Map the adaptive safe-zone artwork to ~20dp of a transparent 24dp canvas.
         parent = ET.SubElement(root, "group", android_attributes(
-            pivotX="54", pivotY="54", scaleX="1.5", scaleY="1.5",
+            pivotX="54", pivotY="54", scaleX="1.82", scaleY="1.82",
         ))
     for path in paths:
         attrs = {"pathData": path.attrib["d"]}
@@ -51,43 +52,55 @@ def vector(paths, *, monochrome=False, notification=False):
 
 
 def main():
-    source = ET.parse(BRAND / "ghub-icon.svg").getroot()
-    preview_path = BRAND / "preview.html"
-    preview = preview_path.read_text()
-    start, end = "<!-- brand-mark:start -->", "<!-- brand-mark:end -->"
-    before, remaining = preview.split(start, 1)
-    _, after = remaining.split(end, 1)
-    preview_path.write_text(before + start + "\n" + ET.tostring(source, encoding="unicode") + "\n" + end + after)
+    source = ET.parse(BRAND / "codetern-icon.svg").getroot()
     paths = {element.attrib["id"]: element for element in source.findall(f"{{{SVG}}}path")}
     background = paths["background"]
-    mark = [paths["monogram"], paths["hub"]]
+    mark = [paths[name] for name in ("tern", "wing", "cursor")]
+    # The wing is a color overlay, already contained in the silhouette.
+    silhouette = [paths["tern"], paths["cursor"]]
     write_xml(RES / "mipmap-anydpi/ic_launcher.xml", vector([background, *mark]))
     write_xml(RES / "drawable/ic_launcher_foreground.xml", vector(mark))
-    write_xml(RES / "drawable/ic_launcher_monochrome.xml", vector(mark, monochrome=True))
-    write_xml(RES / "drawable/ic_notification.xml", vector(mark, monochrome=True, notification=True))
+    write_xml(RES / "drawable/ic_launcher_monochrome.xml", vector(silhouette, monochrome=True))
+    write_xml(RES / "drawable/ic_notification.xml", vector(silhouette, monochrome=True, notification=True))
 
     resources = ET.Element("resources")
-    ET.SubElement(resources, "color", {"name": "ghub_icon_background"}).text = background.attrib["fill"]
+    ET.SubElement(resources, "color", {"name": "codetern_icon_background"}).text = background.attrib["fill"]
     write_xml(RES / "values/brand.xml", resources)
 
     for qualifier, monochrome in [("mipmap-anydpi-v26", False), ("mipmap-anydpi-v33", True)]:
         adaptive = ET.Element("adaptive-icon")
-        ET.SubElement(adaptive, "background", android_attributes(drawable="@color/ghub_icon_background"))
+        ET.SubElement(adaptive, "background", android_attributes(drawable="@color/codetern_icon_background"))
         ET.SubElement(adaptive, "foreground", android_attributes(drawable="@drawable/ic_launcher_foreground"))
         if monochrome:
             ET.SubElement(adaptive, "monochrome", android_attributes(drawable="@drawable/ic_launcher_monochrome"))
         write_xml(RES / qualifier / "ic_launcher.xml", adaptive)
 
-    # This transparent mark uses the same geometry, tightly framed for documents.
+    # The previews use the 72dp launcher viewport. Android applies its own mask.
+    preview = deepcopy(source)
+    preview.set("viewBox", "18 18 72 72")
+    preview.set("id", "icon")
+    for dimension in ("width", "height"):
+        preview.attrib.pop(dimension, None)  # Fit each <use> viewport, including small launcher sizes.
+    preview.tag = f"{{{SVG}}}symbol"
+    for path in preview.findall(f"{{{SVG}}}path"):
+        path.set("fill", "var(--" + path.get("id") + ", " + path.get("fill") + ")")
+    html = BRAND / "preview.html"
+    start, end = "<!-- brand-mark:start -->", "<!-- brand-mark:end -->"
+    before, remaining = html.read_text(encoding="utf-8").split(start, 1)
+    _, after = remaining.split(end, 1)
+    markup = before + start + "\n" + ET.tostring(preview, encoding="unicode") + "\n" + end + after
+    html.write_text(markup, encoding="utf-8")
+
     source.remove(background)
-    source.set("viewBox", "20 20 68 68")
-    source.set("width", "68")
-    source.set("height", "68")
-    paths["monogram"].set("stroke", "#1C293D")
-    paths["hub"].set("fill", "#4B6590")
-    source.find(f"{{{SVG}}}desc").text = "A rounded G connection path with a blue hub on a transparent background."
-    write_xml(BRAND / "ghub-mark.svg", source)
-    print("Generated GHub adaptive, monochrome, notification, fallback and transparent icons.")
+    source.set("viewBox", "26 26 56 56")
+    source.set("width", "56")
+    source.set("height", "56")
+    paths["tern"].set("fill", background.get("fill"))
+    paths["wing"].set("fill", "#00A988")
+    paths["cursor"].set("fill", "#008A73")
+    source.find(f"{{{SVG}}}desc").text = "Tern and terminal cursor on a transparent background."
+    write_xml(BRAND / "codetern-mark.svg", source)
+    print("Generated CodeTern adaptive, monochrome, notification and document icons.")
 
 
 if __name__ == "__main__":

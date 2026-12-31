@@ -33,8 +33,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import ru.noties.jlatexmath.JLatexMathDrawable
 
+internal const val FALLBACK_MATH_TAG = "chat-math-source"
 private val LocalMathDrawables = staticCompositionLocalOf<Map<String, JLatexMathDrawable?>> { emptyMap() }
 
 /** JLaTeXMath has shared font/parser state. Serialize work off the UI thread and
@@ -67,20 +69,23 @@ internal object ChatMathRenderer {
     }
 }
 
-@Composable internal fun MathMarkdownContent(block: ChatMarkdownBlock, content: @Composable () -> Unit) {
-    val mathNodes = remember(block) {
-        buildList {
-            fun visit(node: ASTNode) {
-                if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) add(node)
-                node.children.forEach(::visit)
-            }
-            visit(block.node)
-        }
+// Tables compose their visible cells separately. Leave collapsed rows unrendered
+// and keep each cell's inline placeholders limited to its own formulas.
+internal fun renderableMathNodes(root: ASTNode): List<ASTNode> = buildList {
+    fun visit(node: ASTNode) {
+        if (node.type == GFMElementTypes.TABLE) return
+        if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) add(node)
+        node.children.forEach(::visit)
     }
+    visit(root)
+}
+
+@Composable internal fun MathMarkdownContent(text: String, root: ASTNode, content: @Composable () -> Unit) {
+    val mathNodes = remember(root) { renderableMathNodes(root) }
     if (mathNodes.isEmpty()) { content(); return }
-    val formulas = remember(block) {
+    val formulas = remember(text, root) {
         mathNodes.filter { it.type != MATH_SOURCE }
-            .map { block.source.substring(it.startOffset, it.endOffset) }.toSet()
+            .map { text.substring(it.startOffset, it.endOffset) }.toSet()
     }
     val density = LocalDensity.current
     val fontSize = MaterialTheme.typography.bodyLarge.fontSize
@@ -95,7 +100,15 @@ internal object ChatMathRenderer {
             markdownAnnotator { source, node ->
                 if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) {
                     val raw = source.substring(node.startOffset, node.endOffset)
-                    if (drawables[raw] != null) appendInlineContent(raw, raw) else append(raw)
+                    when {
+                        node.type == MATH_SOURCE -> append(raw)
+                        drawables[raw] != null -> appendInlineContent(raw, raw)
+                        else -> {
+                            val start = length
+                            append(raw)
+                            addStringAnnotation(FALLBACK_MATH_TAG, "", start, length)
+                        }
+                    }
                     true
                 } else false
             }

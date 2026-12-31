@@ -1,6 +1,7 @@
 package dev.remotegpt.app
 
 import dev.remotegpt.client.TimelineItem
+import dev.remotegpt.client.wireJson
 import kotlinx.serialization.Serializable
 
 @Serializable data class MessageInput(
@@ -52,6 +53,19 @@ internal fun Draft.acceptedSubmission(input: MessageInput, turnId: String, clien
     else copy(text = "", attachments = emptyList(), delivery = "draft", pendingId = null, lastSubmission = submission)
 }
 
+/** Steering adds input to the running turn. Keep its original editable prompt and next-turn preferences. */
+internal fun Draft.acceptedSteer(messageId: String): Draft =
+    if (pendingId != messageId || delivery != "sending") this
+    else copy(text = "", attachments = emptyList(), delivery = "draft", pendingId = null)
+
+/** Absence means a new draft. A malformed row must never become a writable empty draft. */
+internal fun restoreStoredDraft(json: String?): Draft? {
+    if (json == null) return Draft()
+    val draft = try { wireJson.decodeFromString<Draft>(json) }
+    catch (_: IllegalArgumentException) { return null }
+    return draft.restored()
+}
+
 internal fun Draft.restored(): Draft {
     fun MessageInput.restoredAttachments() = copy(attachments = attachments.distinctBy { it.id }.map {
         if (it.state == "uploading") it.copy(state = "failed", error = tr(R.string.ui_upload_interrupted_select_the_file_again)) else it
@@ -60,5 +74,8 @@ internal fun Draft.restored(): Draft {
         delivery = if (delivery == "sending") "uncertain" else delivery,
         edit = edit?.let { it.copy(input = it.input.restoredAttachments(), delivery = if (it.delivery == "sending") "uncertain" else it.delivery) },
         queued = queued.map { it.copy(input = it.input.restoredAttachments()) },
+        asyncQuestions = asyncQuestions?.let { progress ->
+            progress.copy(pending = progress.pending.mapValues { it.value.copy(uncertain = true) })
+        },
     )
 }

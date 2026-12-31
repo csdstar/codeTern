@@ -22,6 +22,25 @@ import org.junit.runner.RunWith
 class HostDetailsDeviceTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun usageIsLoadedOnDemandAndMissingUsageIsNotZero() {
+        val workspace = HostWorkspace(connection = ConnectionStatus.ONLINE)
+        val profile = HostProfile(id = "host", name = "Development", endpoint = SshEndpoint(credentialId = ""))
+        var reads = 0
+        compose.setContent { WorkbenchTheme {
+            HostDetailsScreen(profile, workspace, {}, {}, {}, {}, readUsage = {
+                reads++
+                if (reads == 1) listOf(dev.remotegpt.client.UsageWindow("codex", false, 28, 300, null)) else emptyList()
+            })
+        } }
+        compose.runOnIdle { assertEquals(0, reads) }
+        compose.onNodeWithText(tr(R.string.ui_remote_environment)).performClick()
+        compose.onNodeWithText(tr(R.string.usage_percent, 28, 72)).assertExists()
+        compose.onNodeWithContentDescription(tr(R.string.usage_refresh)).performClick()
+        compose.onNodeWithText(tr(R.string.ui_unavailable)).assertExists()
+        compose.onNodeWithText(tr(R.string.usage_percent, 28, 72)).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(2, reads) }
+    }
+
     @Test fun connectionActionsStayInSettingsAndFollowTheConnectionState() {
         var workspace by mutableStateOf(HostWorkspace())
         var connections = 0

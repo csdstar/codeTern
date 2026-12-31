@@ -85,7 +85,7 @@ internal data class SelectionOption(val id: String, val label: String, val detai
     }
 }
 
-@Composable private fun SelectionRow(option: SelectionOption, selected: Boolean, onClick: () -> Unit) {
+@Composable internal fun SelectionRow(option: SelectionOption, selected: Boolean, onClick: () -> Unit) {
     val stackedStatus = LocalDensity.current.fontScale > 1.3f || with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 360.dp
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
         .clip(MaterialTheme.shapes.small)

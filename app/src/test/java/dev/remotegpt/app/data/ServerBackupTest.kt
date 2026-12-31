@@ -10,7 +10,7 @@ class ServerBackupTest {
     private val target = HostProfile(name = "GPU", endpoint = SshEndpoint("gpu.example", 22, "test"),
         jumps = listOf(SshEndpoint("jump.example", 2222, "test", auth = AuthKind.PASSWORD)),
         defaultCwd = "/experiments", socketPath = "/run/daemon")
-    private val password = UUID.randomUUID().toString().toCharArray()
+    private val password by lazy { UUID.randomUUID().toString().toCharArray() }
 
     @Test fun fullBackupAuthenticatesAndRemapsEveryCredential() {
         val values = mapOf(

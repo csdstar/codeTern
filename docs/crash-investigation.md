@@ -2,13 +2,13 @@
 
 ## 收集诊断
 
-遇到闪退后，重新打开 GHub，在「设置 → 导出诊断记录」中导出日志。反馈时附上应用版本、Android 版本、设备型号和触发步骤，便于将调用栈与具体页面对应。
+遇到闪退后，重新打开 CodeTern，在「设置 → 导出诊断记录」中导出日志。[反馈问题](../CONTRIBUTING.md#反馈问题)时附上应用版本、应用 ID、Android 版本、设备型号和触发步骤，便于将调用栈与具体页面对应。
 
-崩溃记录保存异常类型、调用栈、应用与系统版本，大小上限为 24 KB。诊断使用固定页面名称和错误类别，省略异常消息、凭据和聊天正文。记录导出后可由用户附到 Issue。
+崩溃记录保存异常类型、调用栈、应用与系统版本，大小上限为 24 KB。诊断使用固定页面名称和错误类别，省略异常消息、凭据和聊天正文。提交到当前 CodeTern 仓库的 Issue 前，请复查附件并隐去个人路径、地址和其他私人信息。
 
-## 案例：0.1.4 的重复列表 key
+## GHub 0.1.4 的重复列表 key 案例
 
-0.1.3 的一份 API 36 日志显示 `IllegalArgumentException`，调用链经过 `LayoutNodeSubcompositionsState.subcompose` 和 `LazyListMeasureKt.measureLazyList`。对照 Compose UI 1.9.4 的源码及 AAR 行号表，对应异常为 `Key ... was already used`。
+上游 GHub 0.1.3 的一份 API 36 日志显示 `IllegalArgumentException`，调用链经过 `LayoutNodeSubcompositionsState.subcompose` 和 `LazyListMeasureKt.measureLazyList`。对照 Compose UI 1.9.4 的源码及 AAR 行号表，对应异常为 `Key ... was already used`。
 
 原日志没有具体 key 和页面信息，因此修正覆盖了各列表的标识与合并路径：
 

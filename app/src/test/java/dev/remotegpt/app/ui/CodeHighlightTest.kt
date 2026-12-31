@@ -60,6 +60,16 @@ class CodeHighlightTest {
         assertEquals(CodeTone.KEYWORD, highlightCode(python, "python").tokens.first().tone)
     }
 
+    @Test fun terminalProgressUpdatesKeepTheirOwnLinesAndCopyLikeThePreview() {
+        val raw = "\u001b[32m10%\u001b[0m\r\u001b[2K\u001b[33m20%\u001b[0m\r\n100%\r"
+        val display = highlightCode(raw, "output")
+        assertEquals("10%\n20%\n100%\n", display.text)
+        assertEquals(display.text, cleanCommandOutput(raw))
+        assertEquals(listOf(CodeToken(0, 3, CodeTone.ADD), CodeToken(4, 7, CodeTone.NUMBER)), display.tokens)
+        assertEquals("a\n\nb\nc\n", cleanCommandOutput("a\r\rb\r\nc\n"))
+        assertEquals(raw, highlightCode(raw, "text").text)
+    }
+
     @Test fun logsConsumeTerminalControlsWithoutInterpretingTextAsCode() {
         val result = highlightCode("\u001b[31merror\u001b[0m plain\n\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007\u001b[2K", "output")
         assertEquals("error plain\nlink", result.text)

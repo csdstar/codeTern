@@ -165,7 +165,7 @@ import java.util.UUID
             else RemoteConnectionService.start(context)
         }
             .onFailure { vm.message(tr(R.string.ui_cannot_keep_the_connection_active_check_notification)) } },
-        onClearCache = { onComplete -> vm.clearCache(onComplete) }, onExport = { export.launch("ghub-diagnostics.txt") }, onLegal = { showLegal = true }, snackbar = snackbars)
+        onClearCache = { onComplete -> vm.clearCache(onComplete) }, onExport = { export.launch("codetern-diagnostics.txt") }, onLegal = { showLegal = true }, snackbar = snackbars)
     else if (shown == "hosts") HostsScreen(state.profiles, state.workspaces,
         onBack = { showHosts = false; settingsHostId = null; showSettings = true },
         onOpen = { settingsHostId = it.id; showHosts = false },
@@ -176,6 +176,7 @@ import java.util.UUID
         onBack = { settingsHostId = null; showHosts = true }, onEdit = { hostEditorMode = "overview"; hostEditor.open(settingsHost) },
         onConnect = { if (settingsWorkspace.needsBootstrap) bootstrapHost = settingsHost.id else vm.connect(settingsHost.id) },
         onDisconnect = { vm.disconnect(settingsHost.id) }, snackbar = snackbars,
+        readUsage = { vm.usageWindows(settingsHost.id) },
         onEditSection = { section -> hostEditorMode = "section"; hostEditor.open(settingsHost, section) }) }
     else GlassWorkbenchScaffold(
         glassEnabled = (showHome || showConversation) && state.workspace.connection == ConnectionStatus.ONLINE,
@@ -215,7 +216,13 @@ import java.util.UUID
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             if (state.profile == null) {
-                Box(Modifier.weight(1f)) { EmptyPanel(WorkbenchIcons.Lan, tr(R.string.ui_connect_your_development_machine), tr(R.string.ui_continue_codex_sessions_and_browse_files_and), tr(R.string.ui_open_settings), { showSettings = true }) }
+                Box(Modifier.weight(1f)) {
+                    EmptyPanel(tr(R.string.ui_connect_your_development_machine),
+                        tr(R.string.ui_continue_codex_sessions_and_browse_files_and),
+                        tr(R.string.ui_open_settings), { showSettings = true }) {
+                        CodeTernBadge(Modifier.size(80.dp))
+                    }
+                }
             } else {
                 if (state.tab != WorkspaceTab.TERMINAL && state.workspace.connection.recovering) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {

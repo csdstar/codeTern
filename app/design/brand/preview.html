@@ -1,73 +1,73 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GHub · Logo</title>
+<title>CodeTern · Android 图标</title>
 <style>
-  * { box-sizing: border-box; }
-  body { margin: 0; color: #1c293d; background: #f3f5f9; font-family: "Red Hat Display", "Noto Sans CJK SC", sans-serif; }
-  main { max-width: 1200px; padding: 44px 64px 48px; margin: auto; }
-  header { display: flex; justify-content: space-between; color: #647087; font-size: 14px; letter-spacing: .06em; }
-  .hero { display: flex; align-items: center; gap: 72px; padding: 48px 60px 52px; }
-  .icon { width: var(--size, 80px); height: var(--size, 80px); border-radius: 25%; overflow: hidden; flex-shrink: 0; background: #1c293d; }
-  .icon svg { display: block; width: 100%; height: 100%; }
-  .hero .icon { --size: 264px; }
-  h1 { margin: 0 0 8px; font-size: 96px; line-height: 1.1; font-weight: 600; letter-spacing: -.045em; }
-  .tagline { color: #647087; font-size: 20px; letter-spacing: .06em; margin: 0; }
-  .detail { display: flex; align-items: center; gap: 10px; margin-top: 32px; color: #647087; font-size: 14px; }
-  .swatch { width: 14px; height: 14px; border-radius: 50%; background: #1c293d; }
-  .swatch.blue { background: #9bbdf3; margin-left: 12px; }
-  .variants { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
-  .tile { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; min-height: 200px; border-radius: 20px; background: #e6ecf5; }
-  .tile.dark { color: #e7edf8; background: #151e2d; }
-  .tile.themed { background: #e5ebe3; }
-  .circle { border-radius: 50%; }
-  .themed .icon { background: #d0ddcb; }
-  .themed .icon .background { fill: #d0ddcb; }
-  .themed .icon .monogram { stroke: #364b35; }
-  .themed .icon .hub { fill: #364b35; }
-  .label { font-size: 13px; }
-  footer { display: flex; align-items: center; justify-content: space-between; padding-top: 26px; color: #647087; font-size: 13px; }
-  .small-sizes { display: flex; align-items: center; gap: 18px; }
-  @media (max-width: 760px) { main { padding: 28px 24px; } .hero { flex-direction: column; gap: 28px; padding: 40px 0; text-align: center; } h1 { font-size: 72px; } .detail { justify-content: center; } .variants { grid-template-columns: 1fr; } }
+* { box-sizing: border-box }
+body { color: #052935; margin: 0; font: 15px "Segoe UI","Microsoft YaHei",sans-serif; background: #F3F6F5 }
+main { max-width: 1160px; margin: auto; padding: 38px 56px }
+header, footer, .detail, .small, .pair { display: flex; align-items: center; justify-content: space-between }
+header, footer { font: 12px Consolas,monospace; letter-spacing: .11em; color:#52706F }
+header { border-bottom: 1px solid #D3E0DF; padding-bottom: 18px }
+.hero { display:flex; justify-content:center; align-items:center; gap:72px; padding:52px 0 58px }
+h1 { font-size: clamp(64px, 8.4vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -.065em; margin:0 0 19px }
+p { font-size: 19px; color:#35535A; margin:0 }
+.detail { margin-top:30px; font: 14px Consolas,monospace; justify-content:start; gap:24px; color:#52706F }
+.detail span { display:flex; align-items:center; gap:8px }
+.detail i { width:16px; height:16px; border-radius:100% }
+.icon { display:block; width:var(--size, 84px); height:var(--size, 84px); border-radius:25%; overflow:hidden; flex-shrink:0 }
+.hero .icon { --size: 238px }
+.variants { display:grid; grid-template-columns: repeat(3,1fr); gap:16px }
+figure { margin:0; padding:24px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:22px; height:188px; border-radius:22px; background:#DFEAE9 }
+figure:nth-child(2) { background:#193742; color:#e4fffa }
+figure:nth-child(3) { background:#D8E5F7; color:#364C72 }
+.circle { border-radius:100% }
+.themed { --background:#B8CCE7; --tern:#233E60; --wing:#233E60; --cursor:#233E60 }
+.notification { --background:transparent; --tern:#FFF; --wing:#FFF; --cursor:#FFF; border-radius:0 }
+figcaption { font-size:13px; letter-spacing:.04em }
+footer { margin-top:30px }
+.small, .pair { gap:18px; justify-content:start }
+@media(max-width:800px) {
+  main { padding:24px }
+  .hero { gap:28px; flex-direction:column; padding:32px 0; text-align:center }
+  .hero .icon { --size:152px }
+  h1 { font-size:60px } p { font-size:16px } .detail { justify-content:center; flex-wrap:wrap }
+  .variants { grid-template-columns:1fr } footer { flex-wrap:wrap; gap:20px }
+}
 </style>
-<main>
-  <header><span>GHub</span><span>LOGO / 01</span></header>
-  <section class="hero">
-    <div class="icon" data-mark aria-label="GHub 应用图标"></div>
-    <div>
-      <h1>GHub</h1>
-      <p class="tagline">远程开发，随手接续。</p>
-      <div class="detail"><span class="swatch"></span>深蓝<span class="swatch blue"></span>连接蓝</div>
-    </div>
-  </section>
-  <section class="variants" aria-label="图标适配预览">
-    <div class="tile"><div class="icon" data-mark></div><span class="label">GHub</span></div>
-    <div class="tile dark"><div class="icon circle" data-mark></div><span class="label">GHub</span></div>
-    <div class="tile themed"><div class="icon" data-mark></div><span class="label">GHub</span></div>
-  </section>
-  <footer><span>G 字形 × 连接节点</span><div class="small-sizes"><span>24 / 36 / 48</span><div class="icon" style="--size:24px" data-mark></div><div class="icon" style="--size:36px" data-mark></div><div class="icon" style="--size:48px" data-mark></div></div></footer>
-</main>
-<template id="brand-mark">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <!-- brand-mark:start -->
-<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-labelledby="title description">
-  <title id="title">GHub</title>
-  <desc id="description">A rounded G connection path with a blue hub on a deep blue background.</desc>
-  <path id="background" fill="#1C293D" d="M0 0H108V108H0Z" />
-  <path id="monogram" fill="none" stroke="#F5F7FB" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M73 37C68 32 62 29 54 29H51C38 29 29 39 29 52V56C29 69 38 79 51 79H57C69 79 78 70 78 58V54H55" />
-  <path id="hub" fill="#9BBDF3" d="M60.75 54A5.75 5.75 0 1 1 49.25 54A5.75 5.75 0 1 1 60.75 54Z" />
-</svg>
+<symbol xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" role="img" aria-labelledby="title description" id="icon">
+  <title id="title">CodeTern</title>
+  <desc id="description">An arctic tern in flight forms a terminal prompt over a deep teal field.</desc>
+  <path id="background" fill="var(--background, #052935)" d="M0 0H108V108H0Z" />
+  <path id="tern" fill="var(--tern, #F1FFF9)" d="M32.17 67.68C38.52 64.15 50.2 60.08 52.97 55.68C54.11 54.22 54.33 53.24 52.97 52.15C46.62 46.94 36.19 40.26 30 31.9C41.78 36.24 52.32 39.56 57.53 43.74C59.92 45.69 60.9 47.81 61.93 47.86C63.12 47.92 64.7 44.06 68.28 44.06C69.64 44.06 70.72 44.44 71.92 44.88L78.44 43.74C72.08 46.67 70.67 46.07 68.17 51.72C65.95 57.8 64.48 60.08 60.41 63.5C55.9 67.41 50.9 71.1 45.53 74.25C48.57 68.99 52.64 60.68 54.38 59C48.41 64.32 38.52 72.52 34.34 75.72C38.9 70.94 42.38 66.87 44.17 64.48C44.88 63.5 42.92 63.56 32.17 67.68Z" />
+  <path id="wing" fill="var(--wing, #3BE3BD)" d="M68.17 51.72C65.95 57.8 64.48 60.08 60.41 63.5C55.9 67.41 50.9 71.1 45.53 74.25C48.57 68.99 52.64 60.68 54.38 59C60.35 53.4 64.32 56.55 68.17 51.72Z" />
+  <path id="cursor" fill="var(--cursor, #69F6CB)" d="M62.4 67.65H74.4A1.6 1.6 0 0 1 74.4 70.85H62.4A1.6 1.6 0 0 1 62.4 67.65Z" />
+</symbol>
 <!-- brand-mark:end -->
-</template>
-<script>
-  // The generator embeds the source, so this preview also opens directly offline.
-  document.querySelectorAll('[data-mark]').forEach(target => {
-      const svg = document.querySelector('#brand-mark').content.querySelector('svg').cloneNode(true);
-      svg.setAttribute('viewBox', '18 18 72 72');
-      svg.setAttribute('aria-hidden', 'true');
-      svg.removeAttribute('aria-labelledby');
-      svg.querySelectorAll('[id]').forEach(element => { element.setAttribute('class', element.id); element.removeAttribute('id'); });
-      target.appendChild(svg);
-  });
-</script>
+</svg>
+<main>
+<header><span>CODETERN / ANDROID</span><span>APP ICON</span></header>
+<section class="hero">
+  <svg class="icon" aria-label="CodeTern"><use href="#icon"/></svg>
+  <div><h1>CodeTern</h1><p>通过 SSH 管理远端 Codex 会话</p>
+    <div class="detail"><span><i style="background:#052935"></i>#052935</span><span><i style="background:#3BE3BD"></i>#3BE3BD</span><span><i style="background:#69F6CB"></i>#69F6CB</span></div>
+  </div>
+</section>
+<section class="variants">
+  <figure><svg class="icon circle"><use href="#icon"/></svg><figcaption>圆形桌面</figcaption></figure>
+  <figure><div class="pair"><svg class="icon notification"><use href="#icon"/></svg><svg class="icon notification" style="--size:32px"><use href="#icon"/></svg></div><figcaption>单色轮廓与通知</figcaption></figure>
+  <figure><svg class="icon themed"><use href="#icon"/></svg><figcaption>系统主题图标</figcaption></figure>
+</section>
+<footer>
+<div class="small"><svg class="icon" style="--size:48px"><use href="#icon"/></svg><svg class="icon" style="--size:36px"><use href="#icon"/></svg><svg class="icon" style="--size:24px"><use href="#icon"/></svg><svg class="icon" style="--size:16px"><use href="#icon"/></svg></div>
+<span>48 / 36 / 24 / 16 PX</span>
+</footer>
+</main>
+</body>
 </html>

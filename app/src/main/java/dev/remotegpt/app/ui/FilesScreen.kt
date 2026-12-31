@@ -33,7 +33,7 @@ import dev.remotegpt.client.*
     var goTo by rememberSaveable { mutableStateOf(false) }
     var directoryActions by rememberSaveable { mutableStateOf(false) }
     var options by remember { mutableStateOf<RemoteFile?>(null) }
-    var discard by remember { mutableStateOf(false) }
+    var discard by remember(state.activeHost, ws.editor?.path) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         // Directory tools sit with the path they act on; the app bar keeps workspace navigation.
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -46,6 +46,7 @@ import dev.remotegpt.client.*
                 Icon(WorkbenchIcons.FolderOpen, tr(R.string.ui_directory), Modifier.size(20.dp))
             }
         }
+        if (ws.editor == null && (ws.editorRequest != null || ws.restoringEditor)) LinearProgressIndicator(Modifier.fillMaxWidth())
         PullToRefreshBox(
             isRefreshing = ws.loadingFiles && ws.files.isNotEmpty(),
             onRefresh = { vm.listFiles() },
@@ -113,9 +114,11 @@ import dev.remotegpt.client.*
         }
     } }
     ws.editor?.let { file ->
-        val dirty = ws.editorText != file.text
+        val dirty = ws.dirtyEditor
+        val busy = ws.editorRequest != null
+        val saving = ws.editorRequest?.saving == true
         val lineCount = remember(ws.editorText) { ws.editorText.count { it == '\n' } + 1 }
-        val close = { if (dirty) discard = true else vm.closeEditor() }
+        val close = { if (!saving) { if (dirty) discard = true else vm.closeEditor() } }
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Scaffold(
                 snackbarHost = { snackbar?.let { WorkbenchSnackbarHost(it) } },
@@ -134,17 +137,22 @@ import dev.remotegpt.client.*
                                 )
                             }
                         },
-                        navigationIcon = { IconButton(onClick = close) { Icon(WorkbenchIcons.ArrowBack, tr(R.string.ui_back_to_files)) } },
+                        navigationIcon = { IconButton(onClick = close, enabled = !saving) { Icon(WorkbenchIcons.ArrowBack, tr(R.string.ui_back_to_files)) } },
                         actions = {
                             Button(
                                 onClick = { vm.saveFile() },
-                                enabled = dirty && ws.connection == ConnectionStatus.ONLINE,
+                                enabled = dirty && !busy && ws.connection == ConnectionStatus.ONLINE,
                                 modifier = Modifier.padding(end = 12.dp).heightIn(min = 40.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             ) {
-                                Icon(WorkbenchIcons.Save, null, Modifier.size(16.dp))
+                                if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                else Icon(WorkbenchIcons.Save, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(tr(R.string.ui_save))
+                                Text(tr(when {
+                                    saving -> R.string.ui_saving
+                                    busy -> R.string.ui_reloading_file
+                                    else -> R.string.ui_save
+                                }))
                             }
                         },
                     )
@@ -154,15 +162,32 @@ import dev.remotegpt.client.*
                 OutlinedTextField(
                     value = ws.editorText,
                     onValueChange = vm::editorText,
+                    readOnly = busy && !saving,
                     modifier = Modifier.fillMaxSize().padding(padding).navigationBarsPadding(),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 )
             }
         }
-        if (ws.fileConflict) AlertDialog(onDismissRequest = {}, title = { Text(tr(R.string.ui_remote_file_changed)) }, text = { Text(tr(R.string.ui_the_file_changed_after_you_opened_it)) },
-            confirmButton = { TextButton(onClick = { vm.saveFile(overwrite = true) }) { Text(tr(R.string.ui_overwrite_remote_file)) } }, dismissButton = { TextButton(onClick = { vm.editFile(file.path) }) { Text(tr(R.string.ui_reload)) } })
+        if (ws.fileConflict) AlertDialog(
+            onDismissRequest = vm::keepEditing,
+            title = { Text(tr(R.string.ui_remote_file_changed)) },
+            text = { Text(tr(R.string.ui_the_file_changed_after_you_opened_it)) },
+            confirmButton = {
+                TextButton(enabled = !busy && dirty, onClick = { vm.saveFile(overwrite = true) }) {
+                    Text(tr(R.string.ui_overwrite_remote_file), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(enabled = !busy, onClick = { vm.editFile(file.path, reload = true) }) {
+                        Text(tr(R.string.ui_discard_reload))
+                    }
+                    TextButton(onClick = vm::keepEditing) { Text(tr(R.string.ui_keep_editing)) }
+                }
+            },
+        )
         if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text(tr(R.string.ui_discard_unsaved_changes)) },
-            confirmButton = { TextButton(onClick = { discard = false; vm.closeEditor() }) { Text(tr(R.string.ui_discard_changes)) } }, dismissButton = { TextButton(onClick = { discard = false }) { Text(tr(R.string.ui_keep_editing)) } })
+            confirmButton = { TextButton(onClick = { discard = false; vm.closeEditor(discard = true) }) { Text(tr(R.string.ui_discard_changes)) } }, dismissButton = { TextButton(onClick = { discard = false }) { Text(tr(R.string.ui_keep_editing)) } })
     }
 }
 

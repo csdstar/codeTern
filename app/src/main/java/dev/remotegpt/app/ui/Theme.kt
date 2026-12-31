@@ -18,17 +18,20 @@ internal data class WorkbenchSemanticColors(
     val success: Color,
     val warning: Color,
     val interactiveOutline: Color,
+    val questionAction: Color,
 )
 
 private val LightSemanticColors = WorkbenchSemanticColors(
     success = Color(0xFF137B65),
     warning = Color(0xFF916018),
     interactiveOutline = Color(0xFF7E838B),
+    questionAction = Color(0xFF075FA6),
 )
 private val DarkSemanticColors = WorkbenchSemanticColors(
     success = Color(0xFF7CD5BE),
     warning = Color(0xFFEAC17D),
     interactiveOutline = Color(0xFF8D949F),
+    questionAction = Color(0xFF106FAF),
 )
 
 /** Foreground colors shared by code spans, patch gutters and execution state. */

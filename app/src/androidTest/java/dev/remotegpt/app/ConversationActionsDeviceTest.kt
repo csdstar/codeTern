@@ -11,13 +11,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.app.ui.*
 import dev.remotegpt.client.TimelineItem
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class ConversationActionsDeviceTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -85,7 +88,11 @@ class ConversationActionsDeviceTest {
             copied(id, true)
             assertEquals(before, button.fetchSemanticsNode().boundsInRoot)
         }
-        compose.runOnIdle { output = "line 1\n\tline 2 中文\n" }
+        compose.runOnIdle {
+            output = "line 1\n\tline 2 中文\n"
+            // The virtual clock is paused. Notify Compose before advancing the next two frames.
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
         compose.mainClock.advanceTimeBy(32)
         copied(R.string.ui_copy_output, false)
         copyButton(R.string.ui_copy_output).performClick()

@@ -12,6 +12,78 @@ class TimelineSyncTest {
         put("threadId", "thread"); putJsonObject("turn") { put("id", id); put("status", status) }
     }
 
+    private fun turns(range: IntRange) = range.map { TimelineItem("answer", "t$it", "agentMessage", "body$it", true) }
+
+    @Test fun `live overlap cannot bridge a gap in history or hide the new cursor`() {
+        val before = Conversation("thread", turns(1..1))
+        val latest = turns(100..100).single().copy(complete = false)
+        val live = before.copy(items = before.items + latest, activeTurn = "t100", status = "active")
+        val page = Conversation("thread", turns(81..99) + latest.copy(text = "body"), "t100", "before81", "active")
+        var merged = Timeline.refresh(before, live, page)
+        assertEquals("before81", merged.nextCursor)
+        assertEquals(turns(81..99) + latest, merged.items)
+        for (start in listOf(61, 41, 21, 1)) {
+            merged = Timeline.older(merged, Conversation("thread", turns(start..(start + 20)),
+                nextCursor = if (start == 1) null else "before$start"))
+            assertEquals(turns(start..99) + latest, merged.items)
+        }
+        assertNull(merged.nextCursor)
+        assertEquals("t100", merged.activeTurn)
+    }
+
+    @Test fun `a cached recent event alone cannot connect missing turns to the old prefix`() {
+        val before = Conversation("thread", turns(1..1) + turns(100..100), nextCursor = "stale")
+        val page = Conversation("thread", turns(81..100), nextCursor = "before81")
+        val merged = Timeline.refresh(before, before, page)
+        assertEquals(page.items, merged.items)
+        assertEquals("before81", merged.nextCursor)
+    }
+
+    @Test fun `overlap at the oldest returned turn preserves all earlier loaded pages`() {
+        val before = Conversation("thread", turns(21..90), nextCursor = "before21")
+        val page = Conversation("thread", turns(81..100), nextCursor = "before81")
+        val merged = Timeline.refresh(before, before, page)
+        assertEquals(turns(21..100), merged.items)
+        assertEquals("before21", merged.nextCursor)
+    }
+
+    @Test fun `late message and plan starts retain streamed prefixes and accept longer snapshots`() {
+        for (kind in listOf("agentMessage", "plan")) {
+            fun started(text: String) = buildJsonObject {
+                put("threadId", "thread"); put("turnId", "turn")
+                putJsonObject("item") { put("id", "answer"); put("type", kind); put("text", text) }
+            }
+            var state = Timeline.notification(Conversation("thread"), "item/$kind/delta", delta("hello"))
+            state = Timeline.notification(state, "item/started", started("hel"))
+            state = Timeline.notification(state, "item/$kind/delta", delta(" world"))
+            assertEquals("hello world", state.items.single().text)
+            state = Timeline.notification(state, "item/started", started("hello world!"))
+            assertEquals("hello world!", state.items.single().text)
+        }
+    }
+
+    @Test fun `late reasoning start preserves both the partial summary and its part index`() {
+        fun summary(index: Int, text: String) = buildJsonObject {
+            put("threadId", "thread"); put("turnId", "turn"); put("itemId", "answer")
+            put("summaryIndex", index); put("delta", text)
+        }
+        fun started(vararg parts: String) = buildJsonObject {
+            put("threadId", "thread"); put("turnId", "turn")
+            putJsonObject("item") {
+                put("id", "answer"); put("type", "reasoning")
+                putJsonArray("summary") { parts.forEach { add(it) } }
+            }
+        }
+        val first = Timeline.notification(Conversation("thread"), "item/reasoning/summaryTextDelta", summary(0, "first"))
+        val emptyStart = Timeline.notification(first, "item/started", started())
+        val nextPart = Timeline.notification(emptyStart, "item/reasoning/summaryTextDelta", summary(1, "second"))
+        assertEquals("first\nsecond", nextPart.items.single().text)
+
+        val longerStart = Timeline.notification(first, "item/started", started("first", "sec"))
+        val samePart = Timeline.notification(longerStart, "item/reasoning/summaryTextDelta", summary(1, "ond"))
+        assertEquals("first\nsecond", samePart.items.single().text)
+    }
+
     @Test fun `active history omitting unfinished message preserves stream before and during read`() {
         val prompt = TimelineItem("user", "turn", "userMessage", "Stream output.", true)
         val before = Conversation("thread", listOf(prompt, TimelineItem("answer", "turn", "agentMessage", "hello ")),

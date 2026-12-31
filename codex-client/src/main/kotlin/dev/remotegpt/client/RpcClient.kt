@@ -36,7 +36,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
     suspend fun connect(): JsonObject {
         transport.connect(::receive, ::disconnected)
         val initialized = request("initialize", buildJsonObject {
-            putJsonObject("clientInfo") { put("name", "remote_gpt_android"); put("title", "GHub"); put("version", clientVersion) }
+            putJsonObject("clientInfo") { put("name", "remote_gpt_android"); put("title", "CodeTern"); put("version", clientVersion) }
             putJsonObject("capabilities") { put("experimentalApi", true) }
         })
         send(buildJsonObject { put("method", "initialized"); putJsonObject("params") {} }.toString())
@@ -99,10 +99,10 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         }
         questions.forEach { question ->
             val answer = answers.getValue(question.id)
-            if (answer.size != 1 || answer.single().isBlank()) {
-                throw ClientArgumentException(ClientErrorCode.INCOMPLETE_ANSWERS, "Answer every question")
-            }
-            if (!(question.options.isEmpty() || question.isOther || question.options.any { it.label == answer.single() })) {
+            if (!question.acceptsAnswerValues(answer)) {
+                if (answer.any(String::isBlank)) {
+                    throw ClientArgumentException(ClientErrorCode.INCOMPLETE_ANSWERS, "Answer every question")
+                }
                 throw ClientArgumentException(ClientErrorCode.INVALID_OPTION_ANSWER, "Select one of the provided options")
             }
         }

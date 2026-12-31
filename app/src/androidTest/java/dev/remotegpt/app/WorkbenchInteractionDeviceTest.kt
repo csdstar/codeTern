@@ -74,7 +74,7 @@ class WorkbenchInteractionDeviceTest {
         val input = compose.onNodeWithContentDescription(context.getString(R.string.ui_message_input))
         input.performTextInput("Long message 中文测试\n".repeat(30))
         val inputNode = input.fetchSemanticsNode()
-        val optionsDescription = context.getString(R.string.ui_message_options_current, "m", context.getString(R.string.ui_default))
+        val optionsDescription = context.getString(R.string.ui_message_options_current, "Long model name", "default")
         val actionNodes = listOf(context.getString(R.string.ui_add_attachment), optionsDescription,
             context.getString(R.string.ui_send_message))
             .map { compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode() }
@@ -87,8 +87,11 @@ class WorkbenchInteractionDeviceTest {
             assertTrue("Actions must not overlap: $actions", actions.zipWithNext().all { (left, right) -> left.right <= right.left + 1f })
         }
         compose.onNodeWithContentDescription(optionsDescription).performClick()
-        compose.onNodeWithText(context.getString(R.string.ui_choose_model)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.ui_message_options)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.ui_reasoning_level)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.ui_done)).performClick()
+        compose.onNodeWithText(context.getString(R.string.ui_message_options)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(optionsDescription).assertIsDisplayed()
     }
 
     @Test fun glassActuallyBlursTheBackgroundWithReadableOlderAndroidFallback() {

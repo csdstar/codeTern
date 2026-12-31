@@ -6,6 +6,23 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class DynamicToolTimelineTest {
+    @Test fun toolNoticeUsesOnlyBoundedIdentifiersWithoutInputOrOutput() {
+        fun label(tool: JsonElement?, namespace: String? = null, method: String = "item/tool/call") =
+            ServerRequest("epoch", JsonPrimitive(1), method, buildJsonObject {
+                if (tool != null) put("tool", tool)
+                if (namespace != null) put("namespace", namespace)
+                put("arguments", arguments)
+                put("contentItems", content)
+            }).unavailableToolLabel
+        assertEquals("tools.search", label(str("search"), "tools"))
+        assertEquals("plot_data", label(str("plot_data"), "invalid namespace"))
+        assertEquals("item/tool/call", label(null, "namespace"))
+        assertEquals("item/tool/call", label(JsonPrimitive(42)))
+        assertEquals("item/tool/call", label(str("run\nunsafe")))
+        assertEquals("item/tool/call", label(str("x".repeat(97))))
+        assertNull(label(str("tool"), method = "future/request"))
+    }
+
     private val arguments = buildJsonObject { put("query", "中文\n\tvalue"); put("limit", 2) }
     private val content = buildJsonArray {
         add(buildJsonObject { put("type", "inputText"); put("text", "first\n\t中文") })

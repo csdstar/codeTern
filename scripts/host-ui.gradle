@@ -1,0 +1,56 @@
+// Opt-in desktop checks. Android outputs and the normal JVM suite do not use Robolectric.
+// ./gradlew -I scripts/host-ui.gradle -PappVariant=qa :app:testDebugUnitTest
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        if (project.findProperty('appVariant') != 'qa') throw new GradleException('Use -PappVariant=qa for host UI tests')
+        def examples = [
+            'CodeTernIdentity', 'UserQuestions', 'ConversationSearch', 'ConversationLayout',
+            'SwipeArchive', 'HostDetails', 'ConversationActions', 'CodePresentation',
+            'DynamicToolCall', 'ContextCompaction', 'OutputVisualization', 'MarkdownStreaming',
+            'MathRendering', 'RenderedSelection', 'WorkbenchInteraction', 'SessionColors',
+            'StatusIndicator', 'ImageAccessibility', 'TerminalPresentation',
+        ].collect { it + 'DeviceTest' }
+        // Stage only offline examples, without changing assertions or compiling SSH fixtures.
+        def sources = project.tasks.register('stageHostUiTests', Sync) {
+            from(project.file('src/androidTest/java')) {
+                include examples.collect { "dev/remotegpt/app/${it}.kt" }
+            }
+            into(project.layout.buildDirectory.dir('generated/host-ui'))
+        }
+        project.android.testOptions.unitTests.includeAndroidResources = true
+        def sourceSet = project.android.sourceSets.maybeCreate('testDebug')
+        sourceSet.java.srcDir(project.layout.buildDirectory.dir('generated/host-ui').get().asFile)
+        project.tasks.matching { it.name in ['kspDebugUnitTestKotlin', 'compileDebugUnitTestKotlin', 'compileDebugUnitTestJavaWithJavac'] }
+            .configureEach { dependsOn(sources) }
+        sourceSet.java.srcDir('src/hostTest/java')
+        sourceSet.resources.srcDir('src/hostTest/resources')
+        project.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.18.1')
+        project.dependencies.add('testImplementation', 'androidx.test.ext:junit:1.3.0')
+        project.dependencies.add('testImplementation', 'androidx.test:runner:1.7.0')
+        project.dependencies.add('testImplementation', 'androidx.compose.ui:ui-test-junit4:1.9.4')
+        project.tasks.withType(Test).configureEach { task ->
+            if (task.name != 'testDebugUnitTest') return
+            task.maxParallelForks = 1
+            task.maxHeapSize = '1500m'
+            task.include((examples + 'CodeTernSnapshotsTest').collect { "dev/remotegpt/app/${it}.class" })
+            // Real platform surfaces and OS path separators are required by these device checks.
+            task.filter.excludeTestsMatching('*.glassActuallyBlursTheBackgroundWithReadableOlderAndroidFallback')
+            task.filter.excludeTestsMatching('*.holdingSelectionAtTheBottomReachesTextBelowTheViewport')
+            if (File.separator == '\\') {
+                task.filter.excludeTestsMatching('*.longReplySharesACompleteFileWithoutOversizedIntentExtras')
+            }
+            task.systemProperty('android.junit.runner', 'dev.remotegpt.app.CodeTernHostRunner')
+            task.systemProperty('robolectric.graphicsMode', 'NATIVE')
+            def androidJars = project.findProperty('hostAndroidJars')
+            if (androidJars) {
+                task.systemProperty('robolectric.offline', 'true')
+                task.systemProperty('robolectric.dependency.dir', project.rootProject.file(androidJars).absolutePath)
+            }
+            def shots = project.layout.buildDirectory.dir('reports/host-ui').get().asFile
+            task.systemProperty('codetern.test.workspace', shots.absolutePath)
+            task.outputs.dir(shots)
+            task.testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat 'full' }
+        }
+    }
+}

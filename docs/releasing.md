@@ -1,71 +1,55 @@
-# 发布指南
+# CodeTern 发布指南
 
-正式版本通过 [`release.yml`](../.github/workflows/release.yml) 发布。推送 `v*` 标签后，工作流先运行完整检查，再构建签名 APK 并创建 GitHub Release。
+[发布工作流](../.github/workflows/release.yml)只在本仓库创建 GitHub Release 草稿。正式包使用 `dev.codetern.app`。首个计划版本为 `0.2.0`，对应 `versionCode 66` 和标签 `v0.2.0`。
 
-## 准备版本
+**正式证书尚未创建。** 在维护者独立准备正式签名材料、核实公开指纹并配置本仓库之前，工作流无法生成发布草稿。请勿把本地自用包、迁移包、测试包或其他项目的证书用于公开发布。
 
-1. 在 `app/build.gradle.kts` 更新 `versionName`，并递增 `versionCode`。
-2. 在 `docs/releases/v<版本>.md` 编写更新说明，包括主要变化和安装信息。
-3. 按[测试指南](verification.md)检查本次改动；协议变更同时更新[兼容说明](protocol.md)。
-4. 提交修改，创建与 `versionName` 一致的标签并推送。
+## 独立维护与来源
 
-例如，`versionName` 为 `0.1.41` 时：
+仓库归属、许可证和 Android 安装身份分别处理。CodeTern 基于 GHub 0.1.64 继续开发。公开源码时保留 [GPL-3.0-only](../LICENSE)、原有版权声明、[修改日期和第三方归属](../THIRD_PARTY_NOTICES.md)，同时更新应用内使用的[声明副本](../licenses/THIRD_PARTY_NOTICES.md)。发布 APK 时在同一下载页提供对应版本的完整可构建源码，包含项目脚本与终端组件修改。具体条件见 [GPLv3 第 4 至 6 条](https://spdx.org/licenses/GPL-3.0-only.html)。
 
-```sh
-git tag -a v0.1.41 -m "GHub v0.1.41"
-git push --atomic origin main v0.1.41
-```
+如要单独管理仓库，建议保留原 fork 和原 PR，新建独立仓库并保留已有提交历史。首次公开前检查历史中是否含私有路径或凭据，并复核默认分支、工作流触发条件和标签。只改本地 Git 远端无法解除 GitHub 的 fork 关系。
 
-发布流程检查标签与应用版本是否一致。JVM、Lint、API 29/35/36 设备回归和 API 35 Release 运行测试通过后，才会构建公开附件。
+GitHub 也提供 [Leave fork network](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/detaching-a-fork)。自助退出有仓库可见性、大小和下游 fork 限制，操作不可逆，可能损失 issue、PR、星标等仓库元数据。退出前先核对 GitHub 页面列出的影响。解除关联后，来源和许可声明仍需保留。
 
-## GitHub 签名配置
+## 首次配置
 
-仓库需要以下 Actions secrets：
+维护者应离线保管并独立备份 CodeTern 正式签名密钥及恢复资料。后续覆盖升级需要保持签名身份。密钥、口令和本地路径都不应出现在仓库文件、更新说明或工作流日志中。
 
-| Secret | 内容 |
+在本仓库的 **Settings → Secrets and variables → Actions** 配置以下项目。
+
+| 类型 | 名称 | 内容 |
+|---|---|---|
+| Repository variable | `CODETERN_RELEASE_CERT_SHA256` | 独立核实的正式签名证书 SHA-256 公开指纹，64 位十六进制，允许每两个字符间用冒号分隔 |
+| Secret | `CODETERN_RELEASE_KEYSTORE_BASE64` | 正式签名密钥库的 Base64 编码 |
+| Secret | `CODETERN_RELEASE_STORE_PASSWORD` | 密钥库口令 |
+| Secret | `CODETERN_RELEASE_KEY_ALIAS` | 正式签名密钥别名 |
+| Secret | `CODETERN_RELEASE_KEY_PASSWORD` | 密钥口令 |
+
+从维护者保管的公开证书取得指纹。请独立复核指纹后固定仓库变量，避免把待发布 APK 自报的指纹当作信任依据。APK 文件的 SHA-256 校验和与证书指纹用途不同。若指纹不匹配，应先查明原因，保留原有指纹配置。
+
+## 准备标签
+
+1. 在 [应用构建配置](../app/build.gradle.kts) 更新 `versionName` 并递增 `versionCode`。确认默认 `appVariant` 为 `public`。
+2. 在 `docs/releases/v<版本>.md` 写清变更、兼容范围和已知问题。保留 [GPL-3.0-only](../LICENSE)、[第三方声明](../THIRD_PARTY_NOTICES.md) 和 [终端组件修改记录](../terminal/UPSTREAM.md)。
+3. 按[测试指南](verification.md)检查变更。核实仓库归属、目标提交和版本后，由获授权的维护者向本仓库推送对应的 `v主版.次版.修订版` 标签。建议限制发布标签的创建和修改权限。
+
+## 工作流检查
+
+- [常规检查](../.github/workflows/check.yml)中的 JVM 测试、Lint 和编译必须成功。沿用 `allow_device_failures: true`，允许托管模拟器故障后继续准备草稿。维护者仍须检查 API 29、35 的设备报告和 API 35 的 Release 运行报告。设备测试使用独立的 `qa` 包，Release 测试同时设置 `-PtestBuildType=release`。
+- 工作流核对标签、检出提交和源码版本，固定使用默认的 `-PappVariant=public`，运行 Release 单测、Lint 及构建。仅接受本次构建在固定输出位置生成的 `app-release-unsigned.apk`，拒绝外部变体和签名覆盖。没有上传本地 APK 或指定其他构建目录的入口。
+- 签名材料仅交给单独的签名步骤，临时密钥库在该步骤退出时清除。签名前后均检查清单包名和 `debuggable=false`。最终核对版本名、版本号、签名有效性、单一签名证书及其固定指纹，并拒绝标准 Android 调试证书。即使 `local`、`legacy` 或 `qa` 使用 Release 优化，也不能替代正式包。
+- 源码包从标签对应的提交归档，核验许可证及第三方声明。草稿附件只取本次验证的产物。测试报告和 R8 映射单独保存在 Actions 运行记录中。
+
+## 人工公开前复核
+
+| 草稿附件 | 用途 |
 |---|---|
-| `ANDROID_KEYSTORE_BASE64` | Base64 编码的发布 keystore |
-| `ANDROID_STORE_PASSWORD` | keystore 口令 |
-| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
-| `ANDROID_KEY_PASSWORD` | 密钥口令 |
+| `codetern.apk` | 已核对正式证书、版本和清单的 Android 安装包 |
+| `codetern-source.tar.gz` | 同一提交的对应源码，含终端组件修改、GPL 许可证和第三方声明 |
+| `SHA256SUMS` | 上述两个文件的 SHA-256 校验和 |
 
-发布密钥应独立备份并保留，用于后续覆盖升级。密钥和口令保存在仓库 secrets 或本机私有目录中，不纳入版本控制。
-
-GHub 当前发布证书的 SHA-256 指纹：
-
-```text
-EC:A8:41:A3:86:BC:9C:82:79:23:AC:A0:72:9B:D2:78:B2:B7:E7:9C:09:BB:8E:2F:B3:03:73:F1:C7:92:F6:20
-```
-
-## 本地签名构建
-
-配置以下环境变量后运行 Release 构建：
-
-```sh
-export RELEASE_KEYSTORE=/private/path/release.jks
-export RELEASE_STORE_PASSWORD='<store-password>'
-export RELEASE_KEY_ALIAS='<key-alias>'
-export RELEASE_KEY_PASSWORD='<key-password>'
-./gradlew :codex-client:test :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
-```
-
-产物位于 `app/build/outputs/apk/release/`。普通 Release 构建在未配置密钥时生成未签名 APK；`-PtestBuildType=release` 的设备测试构建使用测试签名作为后备。
-
-核对签名：
-
-```sh
-"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs \
-  app/build/outputs/apk/release/app-release.apk
-```
-
-## 发布附件
-
-| 文件 | 用途 |
-|---|---|
-| `ghub.apk` | 正式签名的 Android 安装包 |
-| `ghub-source.tar.gz` | 对应提交的源码，包含 Termux 修改与许可证 |
-| `SHA256SUMS` | APK 与源码包的 SHA-256 校验和 |
-
-工作流先创建草稿 Release，上传附件后公开，并设置为最新版本。R8 mapping 和测试报告保存在对应 Actions 运行的 artifacts 中。
-
-发布完成后，从 Release 下载附件，运行 `sha256sum -c SHA256SUMS`，核对 APK 版本、签名，并在测试设备上检查覆盖升级与启动。公开下载入口为 [GitHub Releases](https://github.com/iawnix/GHub/releases/latest)。
+1. 确认草稿属于 CodeTern 仓库，标签指向已审核的提交。核对更新说明、公开证书指纹及全部附件，删除可能暴露设备、用户或本机路径的信息。
+2. 下载草稿附件并运行 `sha256sum -c SHA256SUMS`。使用 Android SDK 的 `apksigner verify --verbose --print-certs codetern.apk` 复核证书 SHA-256，并用 `apkanalyzer manifest` 复核包名、版本和调试标志。
+3. 检查模拟器报告。若出现基础设施故障，在隔离测试环境补测并记录结果。未排除回归前保留草稿。验证全新安装和启动，已有同签名正式版本时还应验证覆盖升级与数据保留。
+4. 确认检查通过后，由维护者在本仓库的 Releases 页面手动公开。工作流不会自动公开或设置为最新版本。

@@ -1,22 +1,24 @@
-# 参与贡献
+# 参与 CodeTern 开发
+
+CodeTern 是基于 [GHub](https://github.com/iawnix/GHub) 独立维护的非官方 Android 客户端，通过 SSH 管理远端 Codex 会话。
 
 欢迎修复问题、改进交互、补充测试、翻译和文档。较大的功能或架构调整，可以先开 Issue 讨论使用场景和实现方向。
 
 ## 反馈问题
 
-请先搜索[已有 Issues](https://github.com/iawnix/GHub/issues)。提交问题时，尽量提供：
+请先在当前 CodeTern 仓库的 Issues 中搜索相同问题。提交新反馈时，请尽量提供以下信息。
 
-- GHub 版本、Android 版本和设备型号。
+- CodeTern 版本、应用 ID、Android 版本和设备型号。
 - 复现步骤、预期行为与实际结果。
 - 涉及连接时，提供 Codex CLI / daemon 版本及是否使用跳板机。
 - 与问题相关的截图或诊断记录。
 
-诊断可从应用设置导出。公开附件前请移除凭据、主机地址和私人会话内容。
+诊断可从应用设置导出。公开附件前请移除凭据、主机地址、用户名、个人路径和私人会话内容。
 
 ## 开发流程
 
 1. Fork 仓库，从 `main` 创建分支。
-2. 按[开发指南](docs/development.md)配置环境，构建独立预览包。
+2. 按[开发指南](docs/development.md)配置环境。开发验证只用 `-PappVariant=qa` 构建 `dev.codetern.qa`，使用不含个人数据的测试环境。
 3. 完成修改，并运行[测试指南](docs/verification.md)中与改动相关的检查。
 4. 提交 Pull Request，说明问题、改动后的行为和验证方法。
 

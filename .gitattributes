@@ -1,0 +1,3 @@
+# Keep the Unix build launcher usable in archives produced on Windows.
+/gradlew text eol=lf
+/gradlew.bat text eol=crlf

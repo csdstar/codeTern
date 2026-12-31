@@ -5,7 +5,7 @@
     <string name="ui_background_connection" formatted="false">后台连接</string>
     <string name="ui_keep_ssh_and_codex_sessions_connected" formatted="false">保持远程 SSH 与 Codex 会话连接</string>
     <string name="notify_channel_results">任务结果</string>
-    <string name="notify_channel_results_description">GHub 在后台时，任务完成或失败的提醒</string>
+    <string name="notify_channel_results_description">CodeTern 在后台时，任务完成或失败的提醒</string>
     <string name="notify_channel_attention">审批与提问</string>
     <string name="notify_channel_attention_description">Codex 等待你确认或回答时的提醒</string>
     <string name="notify_session_fallback">会话</string>
@@ -15,8 +15,8 @@
     <string name="notify_question_title">等待回答 · %1$s</string>
     <string name="notify_approval_fallback">Codex 正在请求继续执行的权限。</string>
     <string name="notify_question_fallback">Codex 有问题需要你回答。</string>
-    <string name="notify_review_approval">打开 GHub 确认</string>
-    <string name="notify_approval_unavailable">无法提交：连接未处于活动状态。请打开 GHub 处理。</string>
+    <string name="notify_review_approval">打开 CodeTern 确认</string>
+    <string name="notify_approval_unavailable">无法提交：连接未处于活动状态。请打开 CodeTern 处理。</string>
     <plurals name="notify_summary_running">
         <item quantity="other">%1$d 个任务运行中</item>
     </plurals>
@@ -72,7 +72,7 @@
     <string name="ui_the_original_server_is_disconnected_reconnect_and" formatted="false">原服务器未连接，请连接后在已归档列表中恢复会话。</string>
     <string name="ui_restore_this_session_before_sending_your_draft" formatted="false">请先恢复会话后再发送，草稿已保留。</string>
     <string name="ui_attachment">附件：%1$s</string>
-    <string name="ui_the_current_model_does_not_support_this" formatted="false">当前模型不支持此思考级别，请重新选择。</string>
+    <string name="ui_the_current_model_does_not_support_this" formatted="false">当前模型不支持此思考强度，请重新选择或重置强度。</string>
     <string name="ui_message_sent_restoring_session_state_please_do" formatted="false">消息已发送，正在恢复会话状态，请勿重复发送。</string>
     <string name="ui_message_queued" formatted="false">消息已加入队列。</string>
     <string name="ui_queue_commands_not_supported" formatted="false">任务运行时不能将命令加入队列。</string>
@@ -161,7 +161,7 @@
     <string name="ui_back_to_files" formatted="false">返回文件</string>
     <string name="ui_save" formatted="false">保存</string>
     <string name="ui_remote_file_changed" formatted="false">远端文件已更新</string>
-    <string name="ui_the_file_changed_after_you_opened_it" formatted="false">文件在打开后被其他程序修改。请选择重新加载，或用当前内容覆盖。</string>
+    <string name="ui_the_file_changed_after_you_opened_it" formatted="false">打开文件后，远端内容发生了变化。可保留当前编辑，重新加载会放弃本地修改，覆盖会替换远端文件。</string>
     <string name="ui_overwrite_remote_file" formatted="false">覆盖远端</string>
     <string name="ui_reload" formatted="false">重新加载</string>
     <string name="ui_discard_unsaved_changes" formatted="false">放弃未保存的修改？</string>
@@ -225,7 +225,7 @@
     <string name="ui_server_backup_export_failed">无法保存 SSH 备份。</string>
     <string name="ui_server_backup_no_new_connections">备份中没有新的 SSH 连接。</string>
     <string name="ui_server_backup_imported">已恢复 %1$d 个 SSH 连接。连接前请补充所需的凭据。</string>
-    <string name="ui_server_backup_import_failed">无法恢复 SSH 备份。请选择有效的 GHub SSH 备份文件。</string>
+    <string name="ui_server_backup_import_failed">无法恢复 SSH 备份。请选择有效的 CodeTern 或 GHub SSH 备份文件。</string>
     <string name="ui_servers_189">%1$s 台</string>
     <string name="ui_ssh_connections_keys_and_jump_hosts" formatted="false">SSH 连接、密钥与跳板机</string>
     <string name="ui_keep_connected_in_background" formatted="false">后台常驻</string>
@@ -276,7 +276,6 @@
     <string name="ui_not_loaded" formatted="false">未读取</string>
     <string name="ui_app_server" formatted="false">应用服务（App Server）</string>
     <string name="ui_choose_model" formatted="false">选择模型</string>
-    <string name="ui_choose_model_current">选择模型：%1$s</string>
     <string name="ui_reasoning">思考 · %1$s</string>
     <string name="ui_uploading" formatted="false">上传中</string>
     <string name="ui_ready" formatted="false">已就绪</string>
@@ -294,17 +293,8 @@
     <string name="ui_use_session_settings" formatted="false">跟随会话</string>
     <string name="ui_no_models_loaded_connect_to_the_server" formatted="false">暂未获取到可用模型，请连接服务器后重试。</string>
     <string name="ui_reload_models" formatted="false">重新获取模型</string>
-    <string name="ui_reasoning_level" formatted="false">思考级别</string>
-    <string name="ui_reasoning_level_current">思考级别：%1$s</string>
-    <string name="ui_this_model_does_not_offer_adjustable_reasoning" formatted="false">当前模型未提供可调整的思考级别。</string>
-    <string name="ui_minimal" formatted="false">最少</string>
-    <string name="ui_low" formatted="false">低</string>
-    <string name="ui_medium" formatted="false">中</string>
-    <string name="ui_high" formatted="false">高</string>
-    <string name="ui_extra_high" formatted="false">更高</string>
-    <string name="ui_maximum" formatted="false">最高</string>
-    <string name="ui_ultra" formatted="false">极高</string>
-    <string name="ui_default" formatted="false">默认</string>
+    <string name="ui_reasoning_level" formatted="false">思考强度</string>
+    <string name="ui_this_model_does_not_offer_adjustable_reasoning" formatted="false">当前模型未提供可调整的思考强度。</string>
     <string name="ui_archived_sessions" formatted="false">归档会话</string>
     <string name="ui_projects" formatted="false">项目</string>
     <string name="ui_back_to_recent" formatted="false">返回最近</string>
@@ -435,9 +425,7 @@
     <string name="ui_needs_attention" formatted="false">需要处理</string>
     <string name="ui_disconnected" formatted="false">未连接</string>
     <string name="ui_language">语言</string>
-    <string name="ui_off">关闭</string>
     <string name="ui_archive_session">归档会话</string>
-    <string name="ui_model_default">模型默认</string>
     <string name="ui_uncertain_delivery">发送状态待确认，请核对会话历史，不要重复发送。</string>
     <string name="ui_thread_unavailable_detail">远端找不到此会话，可能创建未完成或记录已失效。手机上的草稿和缓存仍保留。</string>
     <string name="task_running">运行中</string>
@@ -462,7 +450,7 @@
     <string name="ui_image_preview_loading" formatted="false">正在加载图片预览…</string>
     <string name="ui_image_view" formatted="false">图片查看</string>
     <string name="ui_reset_image_zoom">重置缩放</string>
-    <string name="ui_message_options">模型与思考</string>
+    <string name="ui_message_options">模型与思考强度</string>
     <string name="ui_message_options_current">消息选项：模型 %1$s，思考 %2$s</string>
     <string name="ui_project_expanded">已展开</string>
     <string name="ui_project_collapsed">已收起</string>
@@ -524,14 +512,14 @@
     <string name="terminal_modifier_locked">已锁定</string>
     <string name="terminal_lock_modifier">锁定 %1$s</string>
     <string name="terminal_unlock_modifier">解除 %1$s 锁定</string>
-    <string name="ui_question_required" formatted="false">需要你的回答</string>
-    <string name="ui_question_blocking" formatted="false">任务正在等待你的回答。</string>
-    <string name="ui_question_nonblocking" formatted="false">任务会继续进行，你可以随时回答。</string>
+    <string name="ui_question_required" formatted="false">问题</string>
+    <string name="ui_question_blocking" formatted="false">等待回答</string>
+    <string name="ui_question_nonblocking" formatted="false">可稍后回答</string>
     <string name="ui_question_waiting" formatted="false">等待回答</string>
     <string name="ui_question_answer" formatted="false">你的回答</string>
     <string name="ui_question_empty_answer" formatted="false">未提供回答</string>
     <string name="ui_question_other" formatted="false">填写其他答案</string>
-    <string name="ui_question_submit" formatted="false">提交回答</string>
+    <string name="ui_question_submit" formatted="false">发送</string>
     <string name="ui_approval_decline_continue">拒绝并继续</string>
     <string name="ui_approval_cancel_turn">中止任务</string>
     <string name="ui_approval_view">查看</string>
@@ -690,7 +678,7 @@
     <string name="ssh_config_clear">取消全选</string>
     <string name="ssh_config_user">缺少 User 时使用的用户名</string>
     <string name="ssh_config_confirm">将新增最多 %1$d 个连接，跳过已存在的配置。连接前请核对认证方式。</string>
-    <string name="ssh_config_key_hint">选择私钥所在文件夹，按文件名匹配所选主机和跳板机的私钥。必要时开启「显示隐藏文件」。也可逐个选择。确认导入后，GHub 会加密保存私钥副本。</string>
+    <string name="ssh_config_key_hint">选择私钥所在文件夹，按文件名匹配所选主机和跳板机的私钥。必要时开启「显示隐藏文件」。也可逐个选择。确认导入后，CodeTern 会加密保存私钥副本。</string>
     <string name="ssh_config_unlink">取消关联</string>
     <string name="ssh_config_save">确认导入</string>
     <string name="ssh_config_next">下一步</string>
@@ -699,4 +687,79 @@
     <string name="ssh_link_folder">从文件夹关联私钥</string>
     <string name="ssh_link_result">本次已关联 %1$d / %2$d 个路径。请在下方核对，未匹配的私钥可单独选择。</string>
     <string name="ssh_link_failed">无法读取文件夹，请重新选择或逐个选择私钥。</string>
+    <string name="queue_item_moved">这条消息已离开队列，请先核对会话记录，避免重复发送。</string>
+    <string name="ui_cached_file_changes">仅缓存了部分文件修改，可刷新历史记录查看完整列表。</string>
+    <string name="ui_handle_file_before_target_change">请先在文件页保存或关闭正在编辑的文件，再更换 SSH 目标。也可以新增连接。</string>
+    <string name="ui_reloading_file">正在重新加载…</string>
+    <string name="ui_discard_reload">放弃修改并重新加载</string>
+    <string name="search_session">在会话中查找</string>
+    <string name="search_hint">消息、命令、文件路径</string>
+    <string name="search_clear">清空搜索</string>
+    <string name="search_scope">仅查找已加载的内容，最新在前</string>
+    <string name="search_running">正在查找…</string>
+    <string name="search_empty">已加载的内容中没有匹配项</string>
+    <string name="search_count">已加载的内容中有 %1$d 个匹配区块</string>
+    <string name="search_recent">仅展示最近 %1$d 个匹配区块</string>
+    <string name="search_too_long">请输入不超过 %1$d 个字符</string>
+    <string name="search_changed">内容已更新，请重新查找。</string>
+    <string name="search_you">你的消息</string>
+    <string name="search_reply">Codex 回复</string>
+    <string name="search_execution">执行详情</string>
+    <string name="search_question">提问</string>
+    <string name="ui_tool_not_available_here">此设备无法运行 %1$s。请回到提供该工具的客户端（例如桌面端）重试。本次未授权。</string>
+    <string name="usage_title">Codex 额度</string>
+    <string name="usage_refresh">刷新额度</string>
+    <string name="usage_days">%1$d 天</string>
+    <string name="usage_hours">%1$d 小时</string>
+    <string name="usage_minutes">%1$d 分钟</string>
+    <string name="usage_primary">主要周期</string>
+    <string name="usage_secondary">次要周期</string>
+    <string name="usage_percent">已用 %1$d%% · 剩余 %2$d%%</string>
+    <string name="usage_reset">重置时间 %1$s（本地时间）</string>
+    <string name="fork_session">分支会话</string>
+    <string name="fork_from">分支来源 · %1$s</string>
+    <string name="ui_done">完成</string>
+    <string name="ui_reset_effort">重置强度</string>
+    <string name="ui_effort_not_available">此档位不可用，请选择其他档位或重置强度。</string>
+    <string name="ui_effort_only">仅支持 %1$s</string>
+    <string name="ui_model_unavailable">当前模型不可用，请重新获取模型或选择「跟随会话」。</string>
+    <string name="ui_reload_before_effort">请先重新获取模型，确认支持所选思考强度后再发送。</string>
+    <string name="ui_queue_local">本机排队</string>
+    <string name="ui_queued_locally">已在本机排队，请保持连接以便自动发送。</string>
+    <string name="ui_queue_wait_for_remote">远端队列还有消息，请等它处理完再用自选设置排队。已保留草稿。</string>
+    <string name="ui_queue_local_hint">本机排队需要保持连接，并留空输入框以便自动发送。</string>
+    <string name="ui_queue_order">本机还有待发送的消息</string>
+    <string name="ui_queue_order_message">可以把当前草稿排到队尾，也可以先发这条。返回可继续编辑。</string>
+    <string name="ui_queue_send_first">先发这条</string>
+    <string name="ui_queue_append">加入队尾</string>
+    <string name="ui_queue_paused">队列已暂停，展开后可检查或编辑第一条消息。</string>
+    <string name="ui_queue_empty">排队消息为空，请编辑或移除。</string>
+    <string name="ui_session_model">会话模型 · %1$s</string>
+    <string name="ui_question_skip">跳过</string>
+    <string name="ui_question_confirm_send">确认</string>
+    <string name="ui_question_next">下一题</string>
+    <string name="ui_question_previous">上一题</string>
+    <string name="ui_question_collapse">收起问题</string>
+    <string name="ui_question_expand">展开问题</string>
+    <string name="ui_question_notes">补充说明（选填）</string>
+    <string name="ui_question_input">输入回答</string>
+    <string name="ui_question_skip_title">确认跳过问题？</string>
+    <plurals name="ui_question_skip_detail">
+        <item quantity="other">将跳过 %1$d 道题，仅发送其余题目的回答。</item>
+    </plurals>
+    <string name="ui_question_skip_all">将跳过所有问题，不发送回答内容。</string>
+    <string name="ui_question_voice">使用系统语音服务输入</string>
+    <string name="ui_question_voice_unavailable">暂时无法使用语音输入，请键入回答。</string>
+    <string name="ui_question_async_unknown">无法确认回答是否送达，请核对最新对话再决定是否重试。</string>
+    <string name="ui_question_async_changed">任务或问题已变化，未发送回答。</string>
+    <string name="ui_question_async_retry">已核对历史，解锁回答</string>
+    <string name="ui_question_async_not_supported">当前服务器不支持在执行中补充回答，请在原客户端回复。</string>
+    <string name="ui_question_answered">已回答</string>
+    <string name="ui_question_skipped">已跳过</string>
+    <string name="ui_question_back_to_message">返回消息输入</string>
+    <string name="ui_question_local_draft">这道题已无法在此提交。以下是本机填写的内容，复制前请核对历史回答。</string>
+    <string name="ui_question_copy_answer">复制回答</string>
+    <string name="ui_local_draft_unreadable">无法读取本机草稿。已暂停编辑，原记录会保留。请重试或用兼容版本打开。</string>
+    <string name="ui_codetern_purpose">通过 SSH 管理远端 Codex 会话</string>
+    <string name="ui_codetern_origin">CodeTern 是在 iawnix 和贡献者开发的 GHub 基础上独立维护的 Android 客户端，遵循 GPL-3.0-only 许可。项目与 OpenAI 无隶属关系，未获其背书。</string>
 </resources>

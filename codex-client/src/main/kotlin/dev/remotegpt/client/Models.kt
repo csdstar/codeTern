@@ -39,6 +39,7 @@ data class ThreadSummary(
     // Local lifecycle marker; thread/start has not yet materialized history.
     val awaitingFirstMessage: Boolean = false,
     val model: String? = null, val reasoningEffort: String? = null,
+    val forkedFromId: String? = null,
 )
 
 data class ModelOption(val id: String, val name: String, val efforts: List<String>,
@@ -50,6 +51,9 @@ fun threadSummary(raw: JsonObject, archived: Boolean = false): ThreadSummary = T
     cwd = raw.string("cwd").orEmpty(), status = raw.obj("status").string("type") ?: "notLoaded",
     updatedAt = (raw["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0, archived = archived,
     model = raw.string("model"), reasoningEffort = raw.string("reasoningEffort"),
+    forkedFromId = (raw["forkedFromId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { id ->
+        id != raw.string("id") && id.length in 1..256 && id.none { it.isWhitespace() || it.isISOControl() }
+    },
 )
 
 @Serializable
@@ -109,6 +113,7 @@ data class TimelineItem(
     val commandExecution: CommandExecutionDetails? = null,
     val questions: List<AsyncUserQuestion> = emptyList(),
     val dynamicToolCall: DynamicToolCallDetails? = null,
+    val fileEditsTruncated: Boolean = false,
 ) {
     // Identity within a conversation. Length-prefixing avoids delimiter collisions.
     // Computed, so existing serialized caches remain compatible.
@@ -132,6 +137,14 @@ data class Conversation(
 data class ServerRequest(val epoch: String, val id: JsonElement, val method: String, val params: JsonObject) {
     val key get() = "$epoch:$id"
     val threadId get() = params.string("threadId").orEmpty()
+    // Cross-client tools are unavailable here. Keep arguments and arbitrary payloads out of the notice.
+    val unavailableToolLabel: String? get() {
+        if (method != "item/tool/call") return null
+        fun identifier(key: String) = (params[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { value -> value.length in 1..96 && value.all { it.isLetterOrDigit() || it in "_.-:" } }
+        val tool = identifier("tool") ?: return method
+        return identifier("namespace")?.let { "$it.$tool" } ?: tool
+    }
     val supportedApproval get() = method in setOf("item/commandExecution/requestApproval", "item/fileChange/requestApproval")
     val userQuestions get() = if (method == "item/tool/requestUserInput") UserQuestions.parseRequest(params) else null
     val isBlocking get() = (params["isBlocking"] as? JsonPrimitive)?.booleanOrNull ?: true

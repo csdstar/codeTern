@@ -5,16 +5,35 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+// Keep local, migration and disposable device-test installs separate from a public release.
+// The namespace stays stable for Room schemas, class names and older drafts.
+val oldPreviewId = providers.gradleProperty("previewApplicationId").orNull
+val appVariant = providers.gradleProperty("appVariant").orNull ?: when (oldPreviewId) {
+    null -> "public"
+    "dev.remotegpt.preview" -> "legacy"
+    else -> error("Choose -PappVariant=local or -PappVariant=qa instead of a custom previewApplicationId")
+}
+require(oldPreviewId == null || appVariant == "legacy" && oldPreviewId == "dev.remotegpt.preview") {
+    "Do not mix previewApplicationId with another appVariant"
+}
+val installId = when (appVariant) {
+    "public" -> "dev.codetern.app"
+    "local" -> "dev.codetern.local"
+    "legacy" -> "dev.remotegpt.preview"
+    "qa" -> "dev.codetern.qa"
+    else -> error("Unknown appVariant. Choose public, local, legacy or qa.")
+}
+
 android {
     namespace = "dev.remotegpt.app"
     compileSdk = 36
     defaultConfig {
-        applicationId = providers.gradleProperty("previewApplicationId").orElse("dev.remotegpt.app").get()
-        resValue("string", "app_name", if (providers.gradleProperty("previewApplicationId").isPresent) "GHub Preview" else "GHub")
+        applicationId = installId
+        resValue("string", "app_name", "CodeTern")
         minSdk = 29
         targetSdk = 36
-        versionCode = 65
-        versionName = "0.1.64"
+        versionCode = 66
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("proguard-test-rules.pro")
     }
@@ -29,7 +48,7 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     signingConfigs {
         create("release") {
-            val path = System.getenv("RELEASE_KEYSTORE")
+            val path = if (appVariant == "public") System.getenv("RELEASE_KEYSTORE") else null
             if (path != null) {
                 storeFile = file(path)
                 storePassword = System.getenv("RELEASE_STORE_PASSWORD")
@@ -45,12 +64,20 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (providers.gradleProperty("testBuildType").orNull == "release") {
                 proguardFile("proguard-release-tested.pro")
-                if (System.getenv("RELEASE_KEYSTORE") == null) signingConfig = signingConfigs.getByName("debug")
             }
-            if (System.getenv("RELEASE_KEYSTORE") != null) signingConfig = signingConfigs.getByName("release")
+            // Private builds use release optimizations and omit the exported design gallery.
+            // Signing with a development certificate is opt-in and never a public fallback.
+            if (appVariant != "public") signingConfig = signingConfigs.getByName("debug")
+            else if (System.getenv("RELEASE_KEYSTORE") != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/INDEX.LIST", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
+}
+// Instrumentation can clear the target app data. Require the isolated QA identity for it.
+tasks.configureEach {
+    if (appVariant != "qa" && (name.startsWith("connected") || name.startsWith("install")) && name.endsWith("AndroidTest")) {
+        doFirst { error("Device tests require the disposable -PappVariant=qa application ID") }
+    }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

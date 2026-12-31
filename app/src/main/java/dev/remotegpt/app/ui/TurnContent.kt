@@ -105,6 +105,10 @@ import dev.remotegpt.client.*
     }
 }
 
+// History marks a whole active turn incomplete, even when individual commands have finished.
+internal fun TimelineItem.isRunningCommand(): Boolean =
+    kind == "commandExecution" && itemTaskStatus(this) == TaskStatus.RUNNING
+
 @Composable internal fun ExecutionSummary(
     steps: List<TimelineItem>,
     active: Boolean,
@@ -144,7 +148,7 @@ import dev.remotegpt.client.*
         else -> tr(R.string.ui_events_view_details, steps.size)
     }
     // While a turn runs, the command in flight says more than event counts do.
-    val runningCommand = if (!active) null else steps.lastOrNull { it.kind == "commandExecution" && !it.complete }
+    val runningCommand = if (!active) null else steps.lastOrNull { it.isRunningCommand() }
         ?.commandExecution?.command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -204,16 +208,55 @@ import dev.remotegpt.client.*
     }
 }
 
+internal data class FilePatch(val edit: FileEdit, val status: TaskStatus)
+
+private fun List<TaskStatus>.fileIssue(): TaskStatus? = when {
+    TaskStatus.FAILED in this -> TaskStatus.FAILED
+    TaskStatus.RUNNING in this -> TaskStatus.RUNNING
+    else -> firstOrNull { it != TaskStatus.COMPLETED }
+}
+
+private inline fun <T> List<T>.sumChanges(counts: (T) -> Pair<Int, Int>?): Pair<Int, Int>? {
+    if (isEmpty()) return null
+    var added = 0
+    var removed = 0
+    for (value in this) {
+        val lines = counts(value) ?: return null
+        added += lines.first
+        removed += lines.second
+    }
+    return added to removed
+}
+
+internal class FileChangeGroup(val path: String, val patches: List<FilePatch>, completeList: Boolean) {
+    val issue = patches.map { it.status }.fileIssue()
+    val changed = patches.any { it.status == TaskStatus.COMPLETED }
+    // An omitted patch could belong to this same path.
+    val counts = if (completeList) patches.filter { it.status == TaskStatus.COMPLETED }.sumChanges { it.edit.lineCounts } else null
+}
+
+internal class FileChangeSummary(items: List<TimelineItem>) {
+    private val statuses = items.map { itemTaskStatus(it) }
+    val issue = statuses.fileIssue()
+    val failures = statuses.count { it == TaskStatus.FAILED }
+    val truncated = items.any { it.fileEditsTruncated }
+    private val completeList = !truncated && items.all { it.fileEdits.isNotEmpty() }
+    // Keep the outcome attached to each patch. A later successful retry can target the same path.
+    val files = items.flatMapIndexed { index, item ->
+        item.fileEdits.map { FilePatch(it, statuses[index]) }
+    }.groupBy { it.edit.path }.map { (path, patches) -> FileChangeGroup(path, patches, completeList) }
+
+    private val changed = files.filter { it.changed }
+    val changedFiles = changed.size.takeIf { completeList && it > 0 }
+    val total = changed.sumChanges { it.counts }
+}
+
 @Composable internal fun FileSummary(items: List<TimelineItem>, preview: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(true) }
     var showAll by rememberSaveable { mutableStateOf(false) }
-    val edits = remember(items) { items.flatMap { it.fileEdits } }
-    val grouped = remember(edits) { edits.groupBy { it.path }.entries.toList() }
-    val repeatedNames = remember(grouped) { grouped.groupingBy { it.key.substringAfterLast('/') }.eachCount().filterValues { it > 1 }.keys }
-    val counts = remember(edits) { edits.map { it.lineCounts } }
-    val failed = items.any { it.failed }
-    val known = !failed && edits.isNotEmpty() && items.all { it.fileEdits.isNotEmpty() } && counts.all { it != null }
-    val total = if (known) counts.sumOf { it!!.first } to counts.sumOf { it!!.second } else null
+    val summary = remember(items) { FileChangeSummary(items) }
+    val grouped = summary.files
+    val repeatedNames = remember(grouped) { grouped.groupingBy { it.path.substringAfterLast('/') }.eachCount().filterValues { it > 1 }.keys }
     Surface(color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))) {
         Column {
@@ -221,22 +264,30 @@ import dev.remotegpt.client.*
                 .clickable(role = Role.Button) { expanded = !expanded }
                 .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (failed || items.any { !it.complete }) TaskStatusIcon(if (failed) TaskStatus.FAILED else TaskStatus.RUNNING)
+                if (summary.issue != null) TaskStatusIcon(summary.issue)
                 else Icon(WorkbenchIcons.Difference, null, Modifier.size(16.dp), tint = sessionColors().keyword)
                 FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (failed) tr(R.string.ui_file_changes_failed) else if (grouped.isNotEmpty()) trq(R.plurals.chat_turn_files, grouped.size) else tr(R.string.ui_file_change_details),
-                        style = MaterialTheme.typography.labelMedium)
-                    ChangeCounts(total)
+                    val allFailed = summary.failures > 0 && summary.failures == items.size
+                    Text(when {
+                        allFailed -> tr(R.string.ui_file_changes_failed)
+                        summary.changedFiles != null -> trq(R.plurals.chat_turn_files, summary.changedFiles)
+                        else -> tr(R.string.ui_file_change_details)
+                    }, style = MaterialTheme.typography.labelMedium)
+                    ChangeCounts(summary.total)
+                    if (!allFailed && summary.failures > 0) Text(tr(R.string.task_failed_count, summary.failures),
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                 }
                 DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, if (expanded) tr(R.string.ui_collapse) else tr(R.string.ui_expand),
                     MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Disclosure(expanded) {
                 Column {
-                    grouped.take(3).forEach { (path, changes) -> key(path) { FileDiffRow(path, changes, path.substringAfterLast('/') in repeatedNames) } }
+                    if (summary.truncated) Text(tr(R.string.ui_cached_file_changes), Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = sessionColors().literal)
+                    grouped.take(3).forEach { file -> key(file.path) { FileDiffRow(file, file.path.substringAfterLast('/') in repeatedNames) } }
                     Disclosure(showAll) {
                         Column {
-                            grouped.drop(3).forEach { (path, changes) -> key(path) { FileDiffRow(path, changes, path.substringAfterLast('/') in repeatedNames) } }
+                            grouped.drop(3).forEach { file -> key(file.path) { FileDiffRow(file, file.path.substringAfterLast('/') in repeatedNames) } }
                         }
                     }
                     if (grouped.size > 3) {
@@ -275,13 +326,10 @@ internal fun FileEdit.patchText(): String {
     }
 }
 
-@Composable private fun FileDiffRow(path: String, edits: List<FileEdit>, showParent: Boolean) {
+@Composable private fun FileDiffRow(file: FileChangeGroup, showParent: Boolean) {
+    val path = file.path
     var expanded by rememberSaveable(path) { mutableStateOf(false) }
     val largeText = LocalDensity.current.fontScale > 1.3f
-    val counts = remember(edits) {
-        val values = edits.map { it.lineCounts }
-        if (values.any { it == null }) null else values.sumOf { it!!.first } to values.sumOf { it!!.second }
-    }
     Column {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = tr(R.string.chat_show_diff, path)) { expanded = !expanded }
@@ -294,23 +342,41 @@ internal fun FileEdit.patchText(): String {
                 if (showParent) path.substringBeforeLast('/', "").takeIf { it.isNotBlank() }?.let {
                     Text(it, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (largeText) ChangeCounts(counts)
+                if (file.issue != null) TaskStatusLabel(file.issue)
+                if (largeText) ChangeCounts(file.counts)
             }
-            if (!largeText) ChangeCounts(counts)
+            if (!largeText) ChangeCounts(file.counts)
             DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, null, MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Disclosure(expanded) {
             Column {
                 SelectionContainer { Text(path, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall) }
-                if (edits.any { it.truncated }) Text(tr(R.string.ui_cached_output_tail), Modifier.padding(horizontal = 12.dp),
-                    style = MaterialTheme.typography.bodySmall, color = sessionColors().literal)
                 val missing = tr(R.string.ui_the_server_did_not_provide_a_diff)
-                DiffContent(remember(edits, missing) { edits.joinToString("\n\n") { it.patchText().ifEmpty { missing } } })
+                if (file.issue == null) {
+                    if (file.patches.any { it.edit.truncated }) CachedPatchNotice()
+                    DiffContent(remember(file.patches, missing) {
+                        file.patches.joinToString("\n\n") { it.edit.patchText().ifEmpty { missing } }
+                    }, tr(R.string.ui_file_change_details))
+                } else {
+                    // Put the status outside the patch so copying it never includes a UI label.
+                    file.patches.forEachIndexed { index, patch ->
+                        key(index, patch.status) {
+                            if (patch.edit.truncated) CachedPatchNotice()
+                            DiffContent(remember(patch, missing) { patch.edit.patchText().ifEmpty { missing } },
+                                taskStatusLabel(patch.status))
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-@Composable private fun DiffContent(text: String) {
-    CodeBlock(text, "diff", tr(R.string.ui_file_change_details), tr(R.string.ui_copy_diff), framed = false, initiallyWrapped = false)
+@Composable private fun CachedPatchNotice() {
+    Text(tr(R.string.ui_cached_output_tail), Modifier.padding(horizontal = 12.dp),
+        style = MaterialTheme.typography.bodySmall, color = sessionColors().literal)
+}
+
+@Composable private fun DiffContent(text: String, title: String) {
+    CodeBlock(text, "diff", title, tr(R.string.ui_copy_diff), framed = false, initiallyWrapped = false)
 }

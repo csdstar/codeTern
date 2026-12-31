@@ -49,26 +49,34 @@ import dev.remotegpt.app.*
     onExitArchive: () -> Unit = {},
 ) {
     val list = rememberLazyListState()
+    val archive = remember(ws.archived, ws.connection) { ArchiveRevealState() }
     val refresh = rememberPullToRefreshState()
     val topInset = LocalWorkbenchTopInset.current
     val topPixels = with(LocalDensity.current) { topInset.toPx() }
-    var expanded by rememberSaveable { mutableStateOf(listOfNotNull(ws.selectedProject)) }
+    val listing = remember(ws.threads, ws.projects, ws.results, ws.archived, ws.hiddenProjects, ws.forkSources) {
+        projectThreads(ws)
+    }
+    val selected = ws.selectedProject?.let { listing.displayPaths[it] ?: it }
+    var expanded by rememberSaveable { mutableStateOf(listOfNotNull(selected)) }
     var all by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var focusedProject by rememberSaveable { mutableStateOf<String?>(null) }
     // Only direct expansion requests may reveal a project. Network updates never scroll.
     var revealProject by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(ws.selectedProject) {
-        ws.selectedProject?.let { if (it !in expanded) expanded = expanded + it }
+    LaunchedEffect(selected) {
+        selected?.let { if (it !in expanded) expanded = expanded + it }
     }
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) revealProject = null }
+    }
+    LaunchedEffect(list, archive) {
+        snapshotFlow { list.isScrollInProgress }.collect { if (it) archive.dismiss() }
     }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = ws.loadingThreads, onRefresh = onRefresh,
         state = refresh, modifier = Modifier.fillMaxSize(), indicator = {
             PullToRefreshDefaults.Indicator(state = refresh, isRefreshing = ws.loadingThreads,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset))
         }) {
-        LazyColumn(Modifier.fillMaxSize().workbenchBackdropSource(), state = list,
+        LazyColumn(Modifier.fillMaxSize().workbenchBackdropSource().dismissArchiveOnTap(archive), state = list,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 8.dp, bottom = 8.dp)) {
             if (ws.archived) item(key = "control:archived") {
                 Surface(
@@ -93,19 +101,17 @@ import dev.remotegpt.app.*
             if (ws.projects.isEmpty() && !ws.loadingThreads && ws.connection == ConnectionStatus.ONLINE) item(key = "control:empty") {
                 EmptyPanel(WorkbenchIcons.FolderOpen, tr(R.string.ui_add_your_project), tr(R.string.ui_choose_a_remote_working_directory_to_start), tr(R.string.ui_add_project), onAdd)
             }
-            val projectEntries = ws.projects.map { project ->
-                val threads = ws.threads.filter {
-                    projectPath(it.cwd) == project.path && (!it.awaitingFirstMessage || !ws.archived)
-                }.distinctBy { it.id }.sortedWith(compareByDescending<ThreadSummary> { ws.results[it.id]?.unread == true }.thenByDescending { it.updatedAt })
-                project to threads
-            }
-            projectEntries.forEach { (project, threads) ->
+            listing.entries.forEach { (project, threads) ->
                 val open = project.path in expanded
                 val unread = threads.count { ws.results[it.id]?.unread == true }
                 val running = threads.count { ws.results[it.id]?.status == "inProgress" || it.status == "active" }
                 val failures = threads.count { ws.results[it.id]?.status == "failed" }
-                val blockingQuestions = ws.pendingQuestions.count { it.request.isBlocking && it.request.threadId in threads.map { thread -> thread.id } }
-                val approvals = ws.approvals.count { pending -> pending.request.threadId in threads.map { it.id } || pending.request.workingDirectory?.let(::projectPath) == project.path }
+                val ids = threads.mapTo(mutableSetOf()) { it.id }
+                val blockingQuestions = ws.pendingQuestions.count { it.request.isBlocking && it.request.threadId in ids }
+                val approvals = ws.approvals.count { pending ->
+                    pending.request.threadId in ids || (ws.threads.none { it.id == pending.request.threadId } &&
+                        pending.request.workingDirectory?.let(::projectPath) == project.path)
+                }
                 item(key = "project:${project.path}") {
                     val visibility = remember { MutableTransitionState(open) }
                     visibility.targetState = open
@@ -168,7 +174,7 @@ import dev.remotegpt.app.*
                             // An archived or new session closes or opens its gap instead of jumping.
                             Column(Modifier.animateContentSize(tween(Motion.EXPAND, easing = Motion.Standard))) {
                                 threads.take(4).forEachIndexed { index, thread -> key(thread.id) {
-                                    ProjectThreadRow(ws, thread, onContinue, onArchive,
+                                    ProjectThreadRow(ws, thread, archive, onContinue, onArchive, listing.sourceTitles[thread.id],
                                         if (index == 0) Modifier.onSizeChanged { firstHeight = it.height } else Modifier)
                                 } }
                                 if (threads.isEmpty()) Text(tr(if (ws.nextThreads != null) R.string.ui_you_can_load_earlier_sessions else R.string.ui_no_sessions_yet),
@@ -181,7 +187,7 @@ import dev.remotegpt.app.*
                 if (open && project.path in all) {
                     items(threads.drop(4), key = { "thread:${it.id}" }) {
                         Box(Modifier.animateItem(fadeInSpec = tween(Motion.EXPAND), placementSpec = tween(Motion.EXPAND, easing = Motion.Standard),
-                            fadeOutSpec = tween(Motion.SHORT))) { ProjectThreadRow(ws, it, onContinue, onArchive) }
+                            fadeOutSpec = tween(Motion.SHORT))) { ProjectThreadRow(ws, it, archive, onContinue, onArchive, listing.sourceTitles[it.id]) }
                     }
                 }
                 item(key = "project-actions:${project.path}") {
@@ -210,8 +216,15 @@ import dev.remotegpt.app.*
     }
 }
 
-@Composable private fun ProjectThreadRow(ws: HostWorkspace, thread: ThreadSummary, onContinue: (String) -> Unit,
-    onArchive: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun HostWorkspace.canSwipeArchive(thread: ThreadSummary): Boolean =
+    connection == ConnectionStatus.ONLINE && !archived && !thread.archived &&
+        thread.id !in threadProblems && thread.id !in archivingThreads &&
+        thread.status != "active" && results[thread.id]?.status != "inProgress" &&
+        conversations[thread.id]?.activeTurn == null &&
+        approvals.none { it.request.threadId == thread.id } && pendingQuestions.none { it.request.threadId == thread.id }
+
+@Composable private fun ProjectThreadRow(ws: HostWorkspace, thread: ThreadSummary, archive: ArchiveRevealState,
+    onContinue: (String) -> Unit, onArchive: (String) -> Unit, sourceTitle: String?, modifier: Modifier = Modifier) {
     val unreadResult = ws.results[thread.id]?.unread == true
     val questions = ws.pendingQuestions.filter { it.request.threadId == thread.id }
     val waiting = ws.approvals.any { it.request.threadId == thread.id }
@@ -221,13 +234,17 @@ import dev.remotegpt.app.*
     // A completed result that has been read is the normal resting state: it needs no label.
     val status = if (unavailable) null else taskStatus(ws.results[thread.id]?.status, active, waiting, questions.any { it.request.isBlocking })
         ?.takeUnless { it == TaskStatus.COMPLETED && !unreadResult }
-    SwipeArchiveRow(enabled = ws.connection == ConnectionStatus.ONLINE && !ws.archived &&
-        !thread.archived && !active && !waiting && questions.isEmpty() && !archiving && !unavailable,
-        onArchive = { onArchive(thread.id) }) {
-        Row(Modifier.fillMaxWidth().clickable(enabled = !archiving) { onContinue(thread.id) }.then(modifier).heightIn(min = 48.dp)
+    SwipeArchiveRow(archive, thread.id, enabled = ws.canSwipeArchive(thread), canOpen = !archiving,
+        onOpen = { onContinue(thread.id) }, onArchive = { onArchive(thread.id) }) {
+        Row(Modifier.fillMaxWidth().then(modifier).heightIn(min = 48.dp)
             .padding(start = ThreadIndent, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(thread.title.ifBlank { tr(R.string.ui_new_session) }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (thread.forkedFromId != null) Text(
+                    if (sourceTitle == null) tr(R.string.fork_session) else tr(R.string.fork_from, sourceTitle),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 relativeUpdateTime(thread.updatedAt)?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }

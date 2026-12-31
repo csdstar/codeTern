@@ -1,6 +1,6 @@
 # App Server 协议实现
 
-GHub 通过 SSH 使用 Codex 的 `app-server proxy` 访问远端 daemon。协议逻辑位于 [`codex-client`](../codex-client/src/main/kotlin/dev/remotegpt/client)，官方接口参考见 [Codex App Server](https://developers.openai.com/codex/app-server/)。
+CodeTern 通过 SSH 使用 Codex 的 `app-server proxy` 访问远端 daemon。协议逻辑位于 [`codex-client`](../codex-client/src/main/kotlin/dev/remotegpt/client)，官方接口参考见 [Codex App Server](https://developers.openai.com/codex/app-server/)。
 
 ## 版本与传输
 
@@ -24,7 +24,7 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 | 能力 | 接口 |
 |---|---|
-| 初始化、账户、模型 | `initialize`、`initialized`、`account/read`、`model/list` |
+| 初始化、账户、额度、模型 | `initialize`、`initialized`、`account/read`、`account/rateLimits/read`、`model/list` |
 | 会话列表与元数据 | `thread/list`、`thread/loaded/list`、`thread/read`、`thread/name/set` |
 | 新建与订阅 | `thread/start`、`thread/resume` |
 | 历史分页 | `thread/turns/list`，正文使用 `itemsView: full` |
@@ -40,19 +40,36 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 枚举沿用实际 schema，例如 `approvalPolicy: on-request`、`sandbox: workspace-write`。扩展字段可被忽略，未知时间线类型显示占位内容；暂未接入的服务端交互请求返回协议错误，用户可转到 CLI 处理。握手声明 `experimentalApi: true`，以使用计划模式接口；可选能力按连接探测，不支持时保留普通会话功能。
 
-`turn/steer` 将输入注入当前活动轮次，并使用 `expectedTurnId` 防止把内容发送到已经变化的轮次。支持官方队列的服务端使用 `thread/queue/add`、`list`、`update`、`delete`、`reorder` 和 `start`，并通过 `thread/queue/changed` 通知队列变化。客户端优先使用这些接口；较旧服务端拒绝队列接口时，消息退回本地 Draft FIFO，保持排队、编辑和删除功能可用。服务端队列中的输入在重连和会话恢复时重新同步。
+`turn/steer` 将输入注入当前活动轮次，并使用 `expectedTurnId` 防止把内容发送到已经变化的轮次。原始提问快照会保留，便于中断后编辑。跟随会话的普通消息优先使用 `thread/queue/add`。客户端在重连、恢复或收到 `thread/queue/changed` 时重新读取队列。
+
+[ThreadQueueAddParams](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L984-L1001) 允许提交输入和消息 ID，没有模型、思考强度和协作模式字段。因此，带设置的输入将保存当时选用的模型和强度，留在本机队列，待该会话明确报告 `completed` 后通过 `turn/start` 发送。旧服务器拒绝队列方法时也使用本机队列。同一成功轮次至多认领一条待发消息，已有本机待发项时后续消息按顺序追加。只读、同步未完成、已有正文草稿或发送结果不确定时暂停自动发送。
+
+本地队列按连接和会话隔离。只有对应轮次明确完成，输入框空闲且没有其他待确认操作时，才允许自动发送队首消息。发送前保存草稿及请求标识。结果未知时保持锁定，需先核对远端历史。编辑服务端队列中的消息时先确认原记录已删除，避免把已开始执行的内容放回输入框。
+
+### 额度、分支与跨端工具
+
+- 打开已连接服务器的「远端环境」时，按 [App Server 协议](https://developers.openai.com/codex/app-server/) 请求 `account/rateLimits/read`。优先使用 `rateLimitsByLimitId` 的可用周期，缺失时回退 `rateLimits`。只读取窗口信息，关闭弹窗即释放。接口失败不影响连接状态。
+- 依据 [Thread 元数据](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/Thread.ts) 中的 `forkedFromId` 关联分支。只对 Codex 工作树路径归组。来源不在本页时优先使用已有元数据，一次最多补读 4 个来源，只调用 `thread/read`。拒绝 ID 不一致的响应，找不到可验证的根项目时保留实际目录。列表分组不修改会话的 `cwd`。
+- 对客户端不支持的 `item/tool/call` 仍返回 `-32601`。提示只显示经过检查的命名空间和工具名，无法识别时退回方法名。工具参数不会进入提示或拒绝响应。
 
 ### 用户问答
 
-根据 Codex 0.165.0 导出的 `ToolRequestUserInputParams` / `ToolRequestUserInputResponse`，客户端将 `item/tool/requestUserInput` 展示为问题卡片，支持多问题、选项说明、无选项时的文字输入，以及 `isOther` 开启的自定义答案。`isSecret` 输入使用密码显示且不进入页面保存状态。选项不会自动选中或提交。
+同一套卡片区分两种来源。`isBlocking` 表示当前任务是否等待，不能据此推断该走哪条提交路径。缺失该字段按阻塞处理。两个入口都不预选或定时提交，审批始终单独处理。
 
-回答通过原 JSON-RPC 请求 ID 返回，例如 `{"answers":{"scope":{"answers":["Prepare structures"]}}}`；它不是 `turn/start` 消息，也不使用审批的 `decision` 字段。提交后禁止重复发送，直到 `serverRequest/resolved` 关闭卡片；另一客户端回答、回合中断及重连重放由同一机制处理。请求绑定连接 epoch，旧连接上的问题不能重放到新连接。
+| 来源 | 提交方式 | 跳过 |
+| --- | --- | --- |
+| [`item/tool/requestUserInput`](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ToolRequestUserInputParams.ts) | 回应原 JSON-RPC 请求，保留每题的 ID 和字符串数组 | 显式选择后该题的数组为 `[]` |
+| `agentMessage.questions` | 只对进行中轮次的有效问题开放，封装为用户输入并用 `turn/steer` 限定目标轮次 | 不发送被跳过的题，全部跳过仅在本机记录 |
 
-`isBlocking: true` 显示「等待回答」；`false` 保留任务运行状态并提示用户可以在任务继续时回答。旧请求缺少该字段时按阻塞处理，不根据已废弃的 `autoResolutionMs` 自动替用户回答。
+**直接请求**使用 [ToolRequestUserInputResponse](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ToolRequestUserInputResponse.ts)。一个选项只发原标签，选项后的补充采用 [Codex TUI 的 `user_note: ` 约定](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/request_user_input/mod.rs#L807-L841)。无选项或 `isOther` 为真时沿用上游 GHub 的单字符串自定义回答格式。`isSecret` 题目使用遮挡显示并禁用语音，不保存页面答案或选项。提交之后由原请求的连接标识和请求 ID 防止重发，等待 `serverRequest/resolved`。另一端先回答、回合中断和重新连接仍遵循请求生命周期。
 
-历史中的用户消息若以 `<send_user_message_question_reply>` 开头，客户端解析其中的 JSON 数组，显示问题、答案和标签后附加的文字。`questionItemId` 按不透明字符串保留；原始消息仍完整存入缓存。字段损坏、未闭合标签及普通引用示例保留原文。`agentMessage.questions` 中的问题和选项也会显示并保存，但这些历史元数据本身不创建可提交的 RPC 请求。
+**异步问题**使用 [Codex TUI 的题目标识](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/async_questions/state.rs#L17-L57)，保留原始消息 ID 和从零开始的数组下标。已收到的回复、已在本机跳过的题目和对应的直接请求优先于异步卡片。提交前重新核对会话、订阅、轮次及题目列表。只使用带 `expectedTurnId` 的引导，[返回的 `turnId`](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/TurnSteerResponse.ts) 缺失或不匹配时标记为送达不明。服务端不支持时请回原客户端处理。不会静默创建新轮次。另一端回答尚未同步时，没有跨客户端的原子去重保证。
 
-`request_user_input_async` 是用户示例中的工具名称，不是 App Server 方法。本机 0.165.0 未提供该工具；客户端不会从历史 ID 猜测提交接口。可交互的提问以服务端实际发出的 `item/tool/requestUserInput` 为准。
+[异步回答包装](https://github.com/openai/codex/blob/main/codex-rs/tui/src/async_question_reply.rs)以 `<send_user_message_question_reply>` 开头，历史记录显示问题、答案与标签后附加的正文。解析同时兼容旧单对象，无法识别时保留原文。异步发送状态与普通草稿分开，仅记录题目标识和投递状态。进程中断后尚未确认的投递需手动核对。若历史中出现这一组全部已答题的 ID，本机继续尊重当时跳过的题目。历史回显不能证明是哪一端发出，因此不会据此认定本机发送成功。已发送的回答作为会话正文保存在历史中。
+
+普通问答表单仅在页面状态中保留，按题恢复，每张卡片最多保存 32,768 个 UTF-16 单元（含题号与所选标签）。保密题和超过剩余容量的整条回答会略过。未确认的异步回答在原卡片失去答题资格时可手动复制，不进入普通消息草稿。
+
+Android 语音入口通过 [RecognizerIntent](https://developer.android.com/reference/android/speech/RecognizerIntent#EXTRA_PREFER_OFFLINE) 调用可用的系统服务。请求优先离线识别，服务可能忽略该选项。应用不申请录音权限，不向识别器传递问题或草稿。
 
 ## 会话生命周期
 
@@ -64,9 +81,9 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 打开已有会话时，先展示 Room 缓存和草稿。非归档会话调用 `thread/resume` 并传入 `excludeTurns: true`，再用 `thread/turns/list` 按时间倒序取 20 轮完整条目。SessionSync 在每条连接内分别串行化订阅和历史读取，Timeline 按轮次和条目 ID 合并推送与快照。已经订阅且历史没有变脏的会话可以复用。归档会话仅读取历史。恢复操作本身不发送用户消息。
 
-普通 `codex` 通常从新会话开始。普通 `codex resume <ID>` 在 CLI 使用的后端加载旧会话，是否与 GHub 使用同一个 daemon 取决于 CLI 版本、启动选项和环境。使用 `--no-daemon` 会启动独立后端。GHub 通过 SSH 运行 `codex app-server proxy`，可选 `--sock` 指定控制套接字。手机没有接管终端或复用 CLI 的 PTY。一个 App Server 可以服务多个客户端，同一个持久化会话的写入则由服务端实例持有。不同后端即使共享同一用户、工作目录和 CODEX_HOME，也可能竞争同一个 writer。
+普通 `codex` 通常从新会话开始。普通 `codex resume <ID>` 在 CLI 使用的后端加载旧会话，是否与 CodeTern 使用同一个 daemon 取决于 CLI 版本、启动选项和环境。使用 `--no-daemon` 会启动独立后端。CodeTern 通过 SSH 运行 `codex app-server proxy`，可选 `--sock` 指定控制套接字。手机没有接管终端或复用 CLI 的 PTY。一个 App Server 可以服务多个客户端，同一个持久化会话的写入则由服务端实例持有。不同后端即使共享同一用户、工作目录和 CODEX_HOME，也可能竞争同一个 writer。
 
-建议在 GPU 服务器上以与 GHub 相同的用户、CODEX_HOME 和控制套接字运行以下命令。先用 `codex resume --help` 检查版本，默认套接字写作 `unix://`，自定义套接字写作 `unix:///绝对路径`。这指向运行 CLI 的那台机器。
+建议在远端开发机上以与 CodeTern 相同的用户、CODEX_HOME 和控制套接字运行以下命令。先用 `codex resume --help` 检查版本，默认套接字写作 `unix://`，自定义套接字写作 `unix:///绝对路径`。这指向运行 CLI 的那台机器。
 
 ```sh
 codex --remote unix://
@@ -77,7 +94,7 @@ codex resume --remote unix:// "$THREAD_ID"
 
 在两个独立 0.165.0 App Server、一个隔离的 CODEX_HOME 和本地模拟模型上，第二个服务的 `thread/resume` 返回 -32600 和 `already has an active writer`，`thread/read` 与 `thread/turns/list` 仍可以读到落盘内容。运行中的轮次在所有者上为 inProgress，在另一服务上可能是 interrupted，完成落盘后两端均读到 completed 和回复。所有者退出后重试恢复成功。同一服务上的两个 WebSocket 客户端恢复成功，能共同收到完成推送。其他版本的锁、历史可见性与状态字段可能变化。
 
-GHub 仅在明确的写入冲突下降级。只读会话不订阅、不提交审批、不启动或停止任务。前台轮询选中会话最近一轮的正文，轮次变化时补读最新一页。显示的内容可能落后于实时流，跨进程的 interrupted 按进度待确认处理。网络故障时保留已有缓存。返回会话、刷新与轮询不反复请求 writer。点击「重试读写」才在该模式下再次恢复，成功后重新同步历史、队列和目标。重启应用会重新判断权限。
+CodeTern 仅在明确的写入冲突下降级。只读会话不订阅、不提交审批、不启动或停止任务。前台轮询选中会话最近一轮的正文，轮次变化时补读最新一页。切走后使用状态核对接口，保留待确认状态的调度，确认完成后更新未读标记，不启动队列。显示的内容可能落后于实时流，跨进程的 interrupted 按进度待确认处理。网络故障时保留已有缓存。返回会话、刷新与轮询不反复请求 writer。点击「重试读写」才在该模式下再次恢复，成功后重新同步历史、队列和目标。重启应用会重新判断权限。
 
 参考 [App Server 协议](https://developers.openai.com/codex/app-server)、[CLI 参数](https://developers.openai.com/codex/cli/reference/) 和 [Codex 服务端恢复测试](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/app-server/tests/suite/v2/thread_resume.rs#L361-L397)及 [CLI 启动策略](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/daemon_startup.rs#L61-L88)。
 
@@ -103,11 +120,11 @@ GHub 仅在明确的写入冲突下降级。只读会话不订阅、不提交审
 
 连接调度、缓存与后台资源管理见[连接与同步](connection-recovery.md)。
 
-## 模型与思考级别
+## 模型与思考强度
 
-`model/list` 按 `nextCursor` 分页。界面使用服务端提供的 `model`、`displayName`、`isDefault`、`hidden`、`supportedReasoningEfforts` 和 `defaultReasoningEffort`。
+`model/list` 按 `nextCursor` 分页。客户端使用 [Model 定义](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/Model.ts) 中的 `model`、`displayName`、`isDefault`、`hidden`、`supportedReasoningEfforts` 和 `defaultReasoningEffort`。强度兼容字符串和含 `reasoningEffort` 的对象，按原顺序去重，显示和发送均保留原值。默认强度必须属于当前模型声明的档位。
 
-`thread/start` / `thread/resume` 返回的 `model` 与 `reasoningEffort` 映射到会话配置。发送时，`turn/start` 使用 `model` 和 `effort`；未选择覆盖值时省略参数，沿用会话设置。切换模型后采用新模型的默认思考级别，在下一条消息生效。
+`thread/start` 和 `thread/resume` 返回的 `model` 与 `reasoningEffort` 映射到会话配置。列表刷新缺少相应字段时保留已确认的设置。模型已变化时丢弃旧强度。普通 [turn/start](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/TurnStartParams.ts) 在跟随会话时省略覆盖参数，切换模型时只使用新模型支持的强度。协作模式将解析后的设置填入 `collaborationMode.settings`。
 
 ## 状态观察
 
@@ -117,7 +134,7 @@ GHub 仅在明确的写入冲突下降级。只读会话不订阅、不提交审
 
 调整兼容范围或接入新接口时，先核对目标 CLI 导出的 schema，再运行协议单元测试、独立 daemon / SSH 集成测试和相关 Android 流程。测试命令见[测试指南](verification.md)。
 
-[protocol-samples.json](protocol-samples.json) 保存了脱敏消息示例，可与 `ProtocolTest` 和 `scripts/probe.py` 对照阅读。
+[protocol-samples.json](protocol-samples.json) 保存了使用示例 ID 和路径的模拟消息，可与 `ProtocolTest` 和 `scripts/probe.py` 对照阅读。`initialize` 中的 `clientInfo.name` 沿用协议标识 `remote_gpt_android`，`title` 为 `CodeTern`，`version` 取客户端版本。该标识与 Android 应用 ID 相互独立。
 
 ### 动态工具调用记录
 

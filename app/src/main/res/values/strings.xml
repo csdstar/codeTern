@@ -5,7 +5,7 @@
     <string name="ui_background_connection" formatted="false">Background connection</string>
     <string name="ui_keep_ssh_and_codex_sessions_connected" formatted="false">Keep SSH and Codex sessions connected</string>
     <string name="notify_channel_results">Task results</string>
-    <string name="notify_channel_results_description">When a task finishes or fails while GHub is in the background</string>
+    <string name="notify_channel_results_description">When a task finishes or fails while CodeTern is in the background</string>
     <string name="notify_channel_attention">Approvals and questions</string>
     <string name="notify_channel_attention_description">When Codex is waiting for your approval or answer</string>
     <string name="notify_session_fallback">Session</string>
@@ -15,8 +15,8 @@
     <string name="notify_question_title">Waiting for your answer · %1$s</string>
     <string name="notify_approval_fallback">Codex is asking for permission to continue.</string>
     <string name="notify_question_fallback">Codex has a question for you.</string>
-    <string name="notify_review_approval">Review in GHub</string>
-    <string name="notify_approval_unavailable">Could not submit: the connection is not active. Open GHub to respond.</string>
+    <string name="notify_review_approval">Review in CodeTern</string>
+    <string name="notify_approval_unavailable">Could not submit: the connection is not active. Open CodeTern to respond.</string>
     <plurals name="notify_summary_running">
         <item quantity="one">%1$d task running</item>
         <item quantity="other">%1$d tasks running</item>
@@ -164,7 +164,7 @@
     <string name="ui_back_to_files" formatted="false">Back to files</string>
     <string name="ui_save" formatted="false">Save</string>
     <string name="ui_remote_file_changed" formatted="false">Remote file changed</string>
-    <string name="ui_the_file_changed_after_you_opened_it" formatted="false">The file changed after you opened it. Reload it or overwrite it with your edits.</string>
+    <string name="ui_the_file_changed_after_you_opened_it" formatted="false">The file changed after you opened it. You can keep editing. Reloading discards local edits. Overwriting replaces the remote file.</string>
     <string name="ui_overwrite_remote_file" formatted="false">Overwrite remote file</string>
     <string name="ui_reload" formatted="false">Reload</string>
     <string name="ui_discard_unsaved_changes" formatted="false">Discard unsaved changes?</string>
@@ -228,7 +228,7 @@
     <string name="ui_server_backup_export_failed">Could not save the SSH backup.</string>
     <string name="ui_server_backup_no_new_connections">The backup contains no new SSH connections.</string>
     <string name="ui_server_backup_imported">SSH connections restored (%1$d). Add any required credentials before connecting.</string>
-    <string name="ui_server_backup_import_failed">Could not restore the SSH backup. Choose a valid GHub SSH backup file.</string>
+    <string name="ui_server_backup_import_failed">Could not restore the SSH backup. Choose a valid CodeTern or GHub SSH backup file.</string>
     <string name="ui_servers_189">%1$s servers</string>
     <string name="ui_ssh_connections_keys_and_jump_hosts" formatted="false">SSH connections, keys, and jump hosts</string>
     <string name="ui_keep_connected_in_background" formatted="false">Keep alive</string>
@@ -279,7 +279,6 @@
     <string name="ui_not_loaded" formatted="false">Not loaded</string>
     <string name="ui_app_server" formatted="false">App Server</string>
     <string name="ui_choose_model" formatted="false">Choose model</string>
-    <string name="ui_choose_model_current">Choose model: %1$s</string>
     <string name="ui_reasoning">Reasoning · %1$s</string>
     <string name="ui_uploading" formatted="false">Uploading</string>
     <string name="ui_ready" formatted="false">Ready</string>
@@ -298,16 +297,7 @@
     <string name="ui_no_models_loaded_connect_to_the_server" formatted="false">No models loaded. Connect to the server and try again.</string>
     <string name="ui_reload_models" formatted="false">Reload models</string>
     <string name="ui_reasoning_level" formatted="false">Reasoning level</string>
-    <string name="ui_reasoning_level_current">Reasoning level: %1$s</string>
     <string name="ui_this_model_does_not_offer_adjustable_reasoning" formatted="false">This model does not offer adjustable reasoning levels.</string>
-    <string name="ui_minimal" formatted="false">Minimal</string>
-    <string name="ui_low" formatted="false">Low</string>
-    <string name="ui_medium" formatted="false">Medium</string>
-    <string name="ui_high" formatted="false">High</string>
-    <string name="ui_extra_high" formatted="false">Extra high</string>
-    <string name="ui_maximum" formatted="false">Maximum</string>
-    <string name="ui_ultra" formatted="false">Ultra</string>
-    <string name="ui_default" formatted="false">Default</string>
     <string name="ui_archived_sessions" formatted="false">Archived sessions</string>
     <string name="ui_projects" formatted="false">Projects</string>
     <string name="ui_back_to_recent" formatted="false">Back to recent</string>
@@ -438,9 +428,7 @@
     <string name="ui_needs_attention" formatted="false">Needs attention</string>
     <string name="ui_disconnected" formatted="false">Disconnected</string>
     <string name="ui_language">Language</string>
-    <string name="ui_off">Off</string>
     <string name="ui_archive_session">Archive session</string>
-    <string name="ui_model_default">Model default</string>
     <string name="ui_uncertain_delivery">Delivery is unconfirmed. Check the session history before sending again.</string>
     <string name="ui_thread_unavailable_detail">This session was not found on the server. It may not have been created successfully. Local drafts and cached messages are preserved.</string>
     <string name="task_running">Running</string>
@@ -529,14 +517,14 @@
     <string name="terminal_modifier_locked">Locked</string>
     <string name="terminal_lock_modifier">Lock %1$s</string>
     <string name="terminal_unlock_modifier">Unlock %1$s</string>
-    <string name="ui_question_required" formatted="false">Your input is needed</string>
-    <string name="ui_question_blocking" formatted="false">Work is waiting for your answer.</string>
-    <string name="ui_question_nonblocking" formatted="false">You can answer while work continues.</string>
+    <string name="ui_question_required" formatted="false">Question</string>
+    <string name="ui_question_blocking" formatted="false">Waiting for your reply</string>
+    <string name="ui_question_nonblocking" formatted="false">Can answer later</string>
     <string name="ui_question_waiting" formatted="false">Waiting for your answer</string>
     <string name="ui_question_answer" formatted="false">Your answer</string>
     <string name="ui_question_empty_answer" formatted="false">No answer provided</string>
-    <string name="ui_question_other" formatted="false">Write another answer</string>
-    <string name="ui_question_submit" formatted="false">Submit answers</string>
+    <string name="ui_question_other" formatted="false">Write your own answer</string>
+    <string name="ui_question_submit" formatted="false">Send</string>
     <string name="ui_approval_decline_continue">Decline, keep going</string>
     <string name="ui_approval_cancel_turn">Stop task</string>
     <string name="ui_approval_view">View</string>
@@ -699,7 +687,7 @@
     <string name="ssh_config_clear">Clear selection</string>
     <string name="ssh_config_user">Username for hosts missing User</string>
     <string name="ssh_config_confirm">Add up to %1$d connections. Matching connections will be skipped. Check authentication before connecting.</string>
-    <string name="ssh_config_key_hint">Choose the folder containing your keys to match filenames for selected hosts and jump hosts, or pick files individually. Enable hidden files if needed. GHub encrypts saved keys after you confirm.</string>
+    <string name="ssh_config_key_hint">Choose the folder containing your keys to match filenames for selected hosts and jump hosts, or pick files individually. Enable hidden files if needed. CodeTern encrypts saved keys after you confirm.</string>
     <string name="ssh_config_unlink">Remove selection</string>
     <string name="ssh_config_save">Import</string>
     <string name="ssh_config_next">Continue</string>
@@ -708,4 +696,80 @@
     <string name="ssh_link_folder">Link keys from a folder</string>
     <string name="ssh_link_result">Linked %1$d of %2$d requested paths. Check the list below and pick any missing keys individually.</string>
     <string name="ssh_link_failed">Could not read the folder. Choose another folder or select keys individually.</string>
+    <string name="queue_item_moved">This message is no longer queued. Check the conversation before resending.</string>
+    <string name="ui_cached_file_changes">Only some file changes are cached. Refresh history to load the full list.</string>
+    <string name="ui_handle_file_before_target_change">Save or close the edited file before changing the SSH destination, or add a new connection.</string>
+    <string name="ui_reloading_file">Reloading…</string>
+    <string name="ui_discard_reload">Discard edits and reload</string>
+    <string name="search_session">Find in session</string>
+    <string name="search_hint">Messages, commands, file paths</string>
+    <string name="search_clear">Clear search</string>
+    <string name="search_scope">Search loaded content, newest first</string>
+    <string name="search_running">Searching…</string>
+    <string name="search_empty">No matches in loaded content</string>
+    <string name="search_count">Matching blocks in loaded content · %1$d</string>
+    <string name="search_recent">Showing the latest %1$d matching blocks</string>
+    <string name="search_too_long">Use at most %1$d characters</string>
+    <string name="search_changed">Content changed. Please search again.</string>
+    <string name="search_you">Your message</string>
+    <string name="search_reply">Codex reply</string>
+    <string name="search_execution">Execution details</string>
+    <string name="search_question">Question</string>
+    <string name="ui_tool_not_available_here">This device cannot run %1$s. Retry in the client that provides this tool, such as the desktop app. No permission was granted.</string>
+    <string name="usage_title">Codex usage</string>
+    <string name="usage_refresh">Refresh usage</string>
+    <string name="usage_days">%1$d d</string>
+    <string name="usage_hours">%1$d h</string>
+    <string name="usage_minutes">%1$d min</string>
+    <string name="usage_primary">Primary window</string>
+    <string name="usage_secondary">Secondary window</string>
+    <string name="usage_percent">%1$d%% used · %2$d%% remaining</string>
+    <string name="usage_reset">Resets at %1$s (local time)</string>
+    <string name="fork_session">Forked session</string>
+    <string name="fork_from">Forked from %1$s</string>
+    <string name="ui_done">Done</string>
+    <string name="ui_reset_effort">Reset effort</string>
+    <string name="ui_effort_not_available">This level is unavailable. Pick another level or reset it.</string>
+    <string name="ui_effort_only">Only %1$s is available</string>
+    <string name="ui_model_unavailable">This model is unavailable. Reload models or follow the session.</string>
+    <string name="ui_reload_before_effort">Reload models before sending a custom effort.</string>
+    <string name="ui_queue_local">On device</string>
+    <string name="ui_queued_locally">Queued on this device. Stay connected for automatic sending.</string>
+    <string name="ui_queue_wait_for_remote">Wait for the server queue to finish before queuing with custom settings. Your draft is saved.</string>
+    <string name="ui_queue_local_hint">For on-device messages, stay connected and keep the composer empty so they can send automatically.</string>
+    <string name="ui_queue_order">Messages are waiting on this device</string>
+    <string name="ui_queue_order_message">Add this draft to the end of the queue, or send it before the waiting messages. Go back to keep editing.</string>
+    <string name="ui_queue_send_first">Send this first</string>
+    <string name="ui_queue_append">Add to end</string>
+    <string name="ui_queue_paused">Queue paused. Open it to review or edit the first message.</string>
+    <string name="ui_queue_empty">This queued message is empty. Edit or remove it.</string>
+    <string name="ui_session_model">Session model · %1$s</string>
+    <string name="ui_question_skip">Skip</string>
+    <string name="ui_question_confirm_send">Confirm</string>
+    <string name="ui_question_next">Next</string>
+    <string name="ui_question_previous">Previous</string>
+    <string name="ui_question_collapse">Collapse question</string>
+    <string name="ui_question_expand">Expand question</string>
+    <string name="ui_question_notes">Add a note (optional)</string>
+    <string name="ui_question_input">Type your answer</string>
+    <string name="ui_question_skip_title">Skip unanswered questions?</string>
+    <plurals name="ui_question_skip_detail">
+        <item quantity="one">%1$d question will be skipped. Only the other answers will be sent.</item>
+        <item quantity="other">%1$d questions will be skipped. Only the other answers will be sent.</item>
+    </plurals>
+    <string name="ui_question_skip_all">All questions will be skipped. No answer text will be sent.</string>
+    <string name="ui_question_voice">Dictate with the system speech service</string>
+    <string name="ui_question_voice_unavailable">Speech input is unavailable. Type your answer instead.</string>
+    <string name="ui_question_async_unknown">Delivery could not be confirmed. Check the latest conversation before trying again.</string>
+    <string name="ui_question_async_changed">The task or question has changed. No reply was sent.</string>
+    <string name="ui_question_async_retry">I checked the history. Unlock reply</string>
+    <string name="ui_question_async_not_supported">This server cannot accept an answer during a turn. Reply on the original client.</string>
+    <string name="ui_question_answered">Answered</string>
+    <string name="ui_question_skipped">Skipped</string>
+    <string name="ui_question_back_to_message">Back to message</string>
+    <string name="ui_question_local_draft">Local answer for a question you can no longer submit here. Check the conversation before reusing it.</string>
+    <string name="ui_question_copy_answer">Copy answer</string>
+    <string name="ui_local_draft_unreadable">Could not load the local draft. Editing is paused to protect the original data. Retry or open it in a compatible version.</string>
+    <string name="ui_codetern_purpose">Manage remote Codex sessions over SSH</string>
+    <string name="ui_codetern_origin">CodeTern is an independent Android client based on GHub by iawnix and contributors. It is distributed under GPL-3.0-only and is not affiliated with or endorsed by OpenAI.</string>
 </resources>

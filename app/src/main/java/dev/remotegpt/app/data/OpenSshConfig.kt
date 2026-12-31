@@ -3,11 +3,18 @@ package dev.remotegpt.app.data
 import dev.remotegpt.client.*
 import java.util.Locale
 
+private const val IDENTITY_DIRECTORY = "~/.ssh/"
+
+// Only a literal directory in the config may opt a filename into folder matching.
+private fun introducesIdentityDirectory(pattern: String, expanded: String): Boolean =
+    !pattern.replace('\\', '/').startsWith(IDENTITY_DIRECTORY) &&
+        expanded.replace('\\', '/').startsWith(IDENTITY_DIRECTORY)
+
 /** Only exact names directly under ~/.ssh can be linked from a user-selected directory. */
 internal fun identityFileName(path: String): String? {
     val normalized = path.replace('\\', '/')
-    if (!normalized.startsWith("~/.ssh/")) return null
-    val name = normalized.removePrefix("~/.ssh/")
+    if (!normalized.startsWith(IDENTITY_DIRECTORY)) return null
+    val name = normalized.removePrefix(IDENTITY_DIRECTORY)
     if (name.isBlank() || name.length > 255 || name.startsWith('.') ||
         name.any { it in "/%$" || it.isISOControl() }) return null
     val stem = name.lowercase(Locale.ROOT).substringBefore('.')
@@ -16,12 +23,31 @@ internal fun identityFileName(path: String): String? {
     return name
 }
 
+private fun SshEndpoint.effectiveUser(defaultUser: String) = username.ifBlank { defaultUser.trim() }
+
 /** IdentityFile values are picker hints. They never become filesystem paths or commands. */
 internal class OpenSshConfig private constructor(
     val entries: List<Entry>, val skipped: Int, val partial: Boolean,
 ) {
-    class Entry(val profile: HostProfile, val keys: Map<String, String>) {
+    class Entry(val profile: HostProfile, private val identityPatterns: Map<String, String>) {
         val endpoints get() = profile.jumps + profile.endpoint
+        val keys get() = keysFor("")
+
+        /** A missing user must never turn an IdentityFile pattern into a different, shorter filename. */
+        fun keysFor(defaultUser: String): Map<String, String> = buildMap {
+            for (endpoint in endpoints) {
+                val pattern = identityPatterns[endpoint.credentialId] ?: continue
+                if ("%r" !in pattern) {
+                    put(endpoint.credentialId, pattern)
+                    continue
+                }
+                val user = endpoint.effectiveUser(defaultUser)
+                // Substitution cannot create a directory, a token or an environment reference.
+                if (user.isBlank() || user.any { it.isISOControl() || it in "/\\%$" }) continue
+                val path = pattern.replace("%r", user)
+                if (!introducesIdentityDirectory(pattern, path)) put(endpoint.credentialId, path)
+            }
+        }
     }
 
     fun plan(
@@ -32,7 +58,7 @@ internal class OpenSshConfig private constructor(
         val hosts = mutableListOf<HostProfile>()
         val credentials = mutableMapOf<String, Credential>()
         fun resolve(endpoint: SshEndpoint): SshEndpoint {
-            val user = endpoint.username.ifBlank { defaultUser.trim() }
+            val user = endpoint.effectiveUser(defaultUser)
             require(user.isNotBlank() && user.none(Char::isISOControl))
             return endpoint.copy(username = user)
         }
@@ -42,7 +68,7 @@ internal class OpenSshConfig private constructor(
             val profile = source.copy(endpoint = resolve(source.endpoint), jumps = source.jumps.map(::resolve))
             if (!known.add(profile.route())) continue
             hosts += profile
-            for ((id, path) in entry.keys) {
+            for ((id, path) in entry.keysFor(defaultUser)) {
                 mapped[path]?.takeIf { it.privateKey.isNotBlank() }?.let { credentials[id] = it }
             }
         }
@@ -112,14 +138,23 @@ internal class OpenSshConfig private constructor(
                         require(aliases.size <= 256)
                     }
                     "match" -> { partial = true; section = null }
-                    "identitiesonly" -> Unit // No ssh-agent. GHub only submits the chosen credential.
-                    "proxycommand" -> {
-                        if (section != null) section.fields.putIfAbsent(name, if (rest.equals("none", true)) "none" else "unsupported")
-                    }
+                    "identitiesonly" -> Unit // No ssh-agent. CodeTern only submits the chosen credential.
                     in supported -> {
                         val current = section ?: continue
-                        val value = words(rest).singleOrNull() ?: ""
-                        if (current.fields.putIfAbsent(name, value) != null && name == "identityfile") partial = true
+                        val value = try {
+                            words(rest).singleOrNull().orEmpty()
+                        } catch (e: IllegalArgumentException) {
+                            // An invalid route or identity rejects only aliases using that value.
+                            if (name != "identityfile" && name != "proxycommand" && name != "proxyjump") throw e
+                            ""
+                        }
+                        if (name == "proxycommand") {
+                            // Both proxy directives compete for the same first matching value.
+                            // Only a single "none" token may request a direct connection.
+                            current.fields.putIfAbsent("proxyjump", if (value.equals("none", true)) "none" else "")
+                        } else if (current.fields.putIfAbsent(name, value) != null && name == "identityfile") {
+                            partial = true
+                        }
                     }
                     else -> partial = true // Include, ForwardAgent, RemoteCommand etc. are never evaluated.
                 }
@@ -154,7 +189,6 @@ internal class OpenSshConfig private constructor(
         ) {
             require(alias.length in 1..255 && visited.add(alias.lowercase(Locale.ROOT)) && visited.size <= 33)
             val opts = options(alias)
-            require(opts["proxycommand"].orEmpty().ifEmpty { "none" }.equals("none", true))
             val host = (opts["hostname"] ?: alias).replace("%h", alias).removeSurrounding("[", "]")
             val user = userOverride ?: opts["user"].orEmpty()
             val port = (portOverride ?: opts["port"] ?: "22").toIntOrNull()
@@ -162,6 +196,7 @@ internal class OpenSshConfig private constructor(
             require((alias + user + host).none { it.isWhitespace() || it.isISOControl() || it in "%/$" })
             val route = opts["proxyjump"]
             if (route != null && !route.equals("none", true)) {
+                require(route.isNotEmpty())
                 for (jump in route.split(',')) {
                     val value = jump.removePrefix("ssh://")
                     val login = if ('@' in value) value.substringBefore('@').also { require(it.isNotEmpty() && ':' !in it) } else null
@@ -173,7 +208,9 @@ internal class OpenSshConfig private constructor(
                         visited, endpoints, keys)
                 }
             }
-            val identity = opts["identityfile"]?.takeUnless { it.equals("none", true) || it.isBlank() }
+            val identity = opts["identityfile"]?.also {
+                require(it.isNotBlank() && it.none(Char::isISOControl))
+            }?.takeUnless { it.equals("none", true) }
             val preferences = opts["preferredauthentications"]?.lowercase(Locale.ROOT)?.split(',')
                 ?: listOf("publickey", "password", "keyboard-interactive")
             val auth = preferences.firstNotNullOfOrNull {
@@ -187,10 +224,10 @@ internal class OpenSshConfig private constructor(
             } ?: throw IllegalArgumentException()
             val endpoint = SshEndpoint(host, port, user, auth = auth)
             if (auth == AuthKind.PRIVATE_KEY && identity != null) {
-                require(identity.none(Char::isISOControl))
                 val hint = identity.replace("%h", host).replace("%n", alias).replace("%p", port.toString())
-                    .replace("%r", user)
-                if ('%' !in hint && '$' !in hint) keys[endpoint.credentialId] = hint else partial = true
+                if ('%' in hint.replace("%r", "") || '$' in hint || introducesIdentityDirectory(identity, hint)) {
+                    partial = true
+                } else keys[endpoint.credentialId] = hint
             }
             endpoints += endpoint
         }
@@ -199,8 +236,12 @@ internal class OpenSshConfig private constructor(
             val result = mutableListOf<String>()
             val token = StringBuilder()
             var quote: Char? = null
+            var quoted = false
             fun flush() {
-                if (token.isNotEmpty()) { result += token.toString(); token.clear() }
+                // An empty quoted argument still counts when checking the number of values.
+                if (quoted || token.isNotEmpty()) result += token.toString()
+                token.clear()
+                quoted = false
             }
             var i = 0
             while (i < input.length) {
@@ -209,7 +250,7 @@ internal class OpenSshConfig private constructor(
                     ch == '\\' && i < input.length && input[i] in " \"'\\#" -> token.append(input[i++])
                     quote == ch -> quote = null
                     quote != null -> token.append(ch)
-                    ch == '"' || ch == '\'' -> quote = ch
+                    ch == '"' || ch == '\'' -> { quote = ch; quoted = true }
                     ch == '#' -> break
                     ch.isWhitespace() -> flush()
                     else -> token.append(ch)

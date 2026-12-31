@@ -21,6 +21,30 @@ class HostProfileBackupTest {
         codexPath = "/opt/bin/codex", socketPath = "/tmp/codex.sock", defaultCwd = "/home/operator/project",
     )
 
+    @Test fun codeternReadsExistingGhubProfilesAndKeepsThePortableFormat() {
+        // Fixed fixture. Using encode() to build the input here would hide accidental format changes.
+        val legacy = """{"format":"ghub-ssh-profiles","version":1,"profiles":[{
+            "name":"Lab","codexPath":"/opt/codex","socketPath":"/run/user/app.sock","defaultCwd":"/data",
+            "endpoint":{"host":"compute.example","port":2222,"username":"user","auth":"PRIVATE_KEY"},
+            "jumps":[{"host":"jump.example","port":22,"username":"member","auth":"INTERACTIVE"}]
+        }]}"""
+        val plan = ServerBackup.decode(legacy.encodeToByteArray(), null).plan(emptyList(), false)
+        val host = plan.hosts.single()
+        assertEquals(2222, host.endpoint.port)
+        assertEquals(AuthKind.PRIVATE_KEY, host.endpoint.auth)
+        assertEquals(AuthKind.INTERACTIVE, host.jumps.single().auth)
+        assertEquals("jump.example", host.jumps.single().host)
+        assertEquals("/opt/codex", host.codexPath)
+        assertEquals("/run/user/app.sock", host.socketPath)
+        assertEquals("/data", host.defaultCwd)
+        assertTrue(plan.secrets.isEmpty())
+        val exported = HostProfileBackup.encode(listOf(host)).decodeToString()
+        assertTrue(exported.contains("ghub-ssh-profiles"))
+        assertFalse(exported.contains("credentialId"))
+        assertTrue(ServerBackup.encrypted("GHUBSSH".encodeToByteArray() + 1.toByte()))
+        assertFalse(ServerBackup.encrypted("CODETERN".encodeToByteArray()))
+    }
+
     @Test fun roundTripPreservesConnectionSettingsWithFreshIds() {
         val bytes = HostProfileBackup.encode(listOf(profile))
         val json = bytes.decodeToString()

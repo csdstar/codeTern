@@ -19,7 +19,7 @@ enum class WorkspaceTab { SESSIONS, FILES, TERMINAL }
     val model: String? = null, val effort: String? = null,
     val mode: String? = null,
     val lastSubmission: SubmittedInput? = null, val edit: InterruptedInputEdit? = null,
-    val queued: List<QueuedInput> = emptyList())
+    val queued: List<QueuedInput> = emptyList(), val asyncQuestions: AsyncQuestionReceipt? = null)
 data class PendingQuestions(val request: ServerRequest, val submitted: Boolean = false)
 data class PendingApproval(val request: ServerRequest, val submitted: Boolean = false)
 data class PermissionSettings(val approval: String = "on-request", val sandbox: String = "workspace-write")
@@ -43,6 +43,8 @@ data class HostWorkspace(
     val archived: Boolean = false, val loadingThreads: Boolean = false,
     val selectedThread: String? = null, val conversations: Map<String, Conversation> = emptyMap(),
     val selectedSummary: ThreadSummary? = null,
+    // Metadata only. Parents outside the current page are not extra selectable threads.
+    val forkSources: Map<String, ThreadSummary> = emptyMap(),
     val threadProblems: Map<String, ThreadProblem> = emptyMap(),
     /** Ephemeral history reads that reconcile push events with the daemon snapshot. */
     val historySyncingThreads: Set<String> = emptySet(),
@@ -65,12 +67,22 @@ data class HostWorkspace(
     val collaborationModes: Set<String> = emptySet(), val modePickerThread: String? = null,
     val goals: Map<String, ThreadGoal> = emptyMap(), val goalSupported: Boolean? = null,
     val goalBusy: Set<String> = emptySet(), val goalEditorThread: String? = null,
-    val filePath: String = "", val files: List<RemoteFile> = emptyList(), val loadingFiles: Boolean = false,
+    val filePath: String = "", val files: List<RemoteFile> = emptyList(),
+    val directoryRequest: DirectoryRequest? = null, val editorRequest: EditorRequest? = null,
+    val restoringEditor: Boolean = false,
     val editor: TextFile? = null, val editorText: String = "", val fileConflict: Boolean = false,
     val terminals: List<TerminalTab> = emptyList(), val selectedTerminal: String? = null,
     val openingTerminalProjects: Set<String> = emptySet(),
     val loadingHistory: Boolean = false,
+    val draftReadFailures: Set<String> = emptySet(),
 )
+
+/** A parallel open can finish reading the old snapshot after the user starts editing. */
+internal fun HostWorkspace.installRestoredDraft(thread: String, draft: Draft?): HostWorkspace = when {
+    thread in drafts -> this
+    draft == null -> copy(draftReadFailures = draftReadFailures + thread)
+    else -> copy(drafts = drafts + (thread to draft), draftReadFailures = draftReadFailures - thread)
+}
 
 /** Codex reports the login kind as an identifier ("apiKey", "chatgpt"); show it as people say it. */
 fun accountTypeLabel(type: String): String = when (type.lowercase()) {
