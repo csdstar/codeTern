@@ -256,7 +256,11 @@ class PermissionChangesTest {
             }
         }.exceptionOrNull()
         assertSame(cancelled, failure)
-        assertSame(diskError, cancelled.suppressed.single())
+        // Gradle enables coroutine stacktrace recovery. withContext can rethrow a copy
+        // whose cause is the original IOException. Preserve the identity check on that chain.
+        val repair = cancelled.suppressed.single()
+        assertTrue(repair is java.io.IOException)
+        assertTrue(generateSequence(repair) { it.cause }.any { it === diskError })
     }
 
     @Test fun failedClearRequiresAReadEvenAfterAnAcknowledgement() = runTest {
