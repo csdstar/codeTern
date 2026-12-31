@@ -90,11 +90,15 @@ object Timeline {
         val seen = HashSet<String>()
         val items = ArrayList<TimelineItem>()
         val indices = mutableMapOf<String, Int>()
+        var revision = page.revisionOrNull()
         for (element in page.historyRows().asReversed()) {
             val turn = element.jsonObject
             val id = turn.historyId("id")
             check(seen.add(id)) { "Repeated history turn" }
             val status = turn.string("status") ?: "unknown"
+            // This client does not fetch experimental metadata continuations.
+            // Their presence disqualifies the snapshot from reuse across resume.
+            if (turn.obj("metadata")["nextCursor"]?.let { it != JsonNull } == true) revision = null
             val partial = when (turn.string("itemsView")) {
                 "full" -> false
                 null -> summary // Older App Servers may omit itemsView.
@@ -105,7 +109,7 @@ object Timeline {
             for (row in body) {
                 val raw = row.jsonObject
                 raw.historyId("id")
-                val item = parseItem(raw, id, status != "inProgress")
+                val item = parseItem(raw, id, status != "inProgress" || raw.historyItemComplete())
                 if (!item.complete && item.kind == "reasoning") {
                     val index = raw.array("summary").lastIndex
                     if (index >= 0) indices[item.identityKey] = index
@@ -116,7 +120,7 @@ object Timeline {
         val active = turns.lastOrNull { it.status == "inProgress" }?.id
         return normalized(Conversation(threadId, items, active, page.historyCursor(),
             if (active != null) "active" else "idle", streamingSummaryIndices = indices,
-            historyTurns = turns, itemsRevision = page.revisionOrNull()))
+            historyTurns = turns, itemsRevision = revision))
     }
 
     fun notification(state: Conversation, method: String, params: JsonObject): Conversation {
@@ -131,6 +135,8 @@ object Timeline {
         // A late start or delta cannot revive a terminal turn, including an empty failed turn.
         val terminalEvent = method == "turn/completed" || method == "item/completed"
         if (!terminalEvent && previous?.terminal == true) return state
+        if (method == "turn/completed" && previous?.terminal == true && turn.array("items").isEmpty() &&
+            previous.status == turn.string("status") && (turn.historyError() ?: previous.error) == previous.error) return state
         val result = applyNotification(state, method, params)
         if (result === state || (result.items === state.items && method.startsWith("item/"))) return state
         val header = when (method) {
@@ -138,13 +144,15 @@ object Timeline {
                 summary = turn.string("itemsView") != "full", error = turn.historyError())
             else -> previous ?: HistoryTurn(id, "inProgress", summary = true)
         }
+        val late = previous == null && terminalEvent && state.activeTurn != null && state.activeTurn != id
         val turns = when {
+            late && index.lastOrNull()?.id == state.activeTurn -> index.dropLast(1) + header + index.last()
             previous == null -> index + header
             previous == header -> index
             else -> index.toMutableList().also { it[position] = header }
         }
         // Avoid regrouping the conversation on the ordinary hot path (one token at a time).
-        val ordered = if (previous != null && position < index.lastIndex && result.items.size > state.items.size) {
+        val ordered = if ((late || previous != null && position < index.lastIndex) && result.items.size > state.items.size) {
             val bodies = result.items.groupBy { it.turnId }
             turns.flatMap { bodies[it.id].orEmpty() }
         } else result.items
