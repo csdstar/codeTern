@@ -14,6 +14,106 @@ class HistoryProtocolTest {
         }).toString())
     }
 
+    @Test fun summaryFallbackReadsOnlyOneTurnAndIsNeverTriggeredByPollingOrOtherErrors() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val refusal = "Invalid request: unknown variant `summary`, expected one of `full`, `notLoaded`"
+            val request = async { api.historySummary("t", "prev", limit = 8) }
+            testScheduler.runCurrent()
+            transport.fail(-32600, refusal)
+            testScheduler.runCurrent()
+            val fallback = transport.sent.last()
+            assertEquals("thread/turns/list", fallback.string("method"))
+            assertEquals("full", fallback.obj("params").string("itemsView"))
+            assertEquals("1", fallback.obj("params").string("limit"))
+            assertEquals("prev", fallback.obj("params").string("cursor"))
+            transport.respond(fallback, jsonObject("data" to JsonArray(emptyList())))
+            request.await()
+            for ((poll, reason) in listOf(true to refusal,
+                false to "Invalid request: unknown variant `other`, expected one of `summary`, `full`",
+                false to "Invalid cursor", false to "thread t already has an active writer")) {
+                val n = transport.sent.size
+                val read = async {
+                    runCatching { api.savedHistory("t", Conversation("t"), append = false, polling = poll, summary = true) }
+                }
+                testScheduler.runCurrent()
+                transport.fail(-32600, reason)
+                assertIs<RpcException>(read.await().exceptionOrNull())
+                assertEquals(n + 1, transport.sent.size)
+            }
+        }
+    }
+
+    @Test fun missingItemListSeeksAnExactTurnUsingOnlyValidatedOpaqueHeaderCursors() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val known = Conversation("t", historyTurns = listOf("a", "b", "c").map { HistoryTurn(it, "completed", true) })
+            fun headers(vararg ids: String) = buildJsonObject {
+                put("nextCursor", "opaque")
+                putJsonArray("data") { ids.forEach { id -> addJsonObject {
+                    put("id", id); put("status", "completed"); put("itemsView", "notLoaded"); putJsonArray("items") {}
+                } } }
+            }
+            fun full(id: String) = buildJsonObject {
+                put("nextCursor", "turns-only")
+                putJsonArray("data") { addJsonObject {
+                    put("id", id); put("status", "completed"); put("itemsView", "full")
+                    putJsonArray("items") { addJsonObject {
+                        put("id", "i"); put("type", "agentMessage"); put("text", "stored")
+                    } }
+                } }
+            }
+            fun start() = async { runCatching { api.turnItems("t", "a", known = known) } }.also {
+                testScheduler.runCurrent()
+                assertEquals("thread/items/list", transport.sent.last().string("method"))
+                transport.fail(-32600, "Invalid request: unknown variant `thread/items/list`, expected one of `initialize`")
+                testScheduler.runCurrent()
+                val params = transport.sent.last().obj("params")
+                assertEquals("notLoaded", params.string("itemsView"))
+                assertEquals("2", params.string("limit"))
+            }
+            val ok = start()
+            transport.respond(transport.sent.last(), headers("c", "b"))
+            testScheduler.runCurrent()
+            val params = transport.sent.last().obj("params")
+            assertEquals("full", params.string("itemsView"))
+            assertEquals("opaque", params.string("cursor"))
+            assertEquals("1", params.string("limit"))
+            transport.respond(transport.sent.last(), full("a"))
+            val merged = Timeline.mergeTurnItems(known, known, "a", ok.await().getOrThrow())
+            assertEquals("stored", merged.items.single().text)
+            assertFalse(merged.historyTurns.first().summary)
+            assertNull(merged.historyTurns.first().nextCursor)
+
+            for (invalid in listOf(headers("b", "c"), headers("c"), headers("c", "other"))) {
+                val refused = start()
+                transport.respond(transport.sent.last(), invalid)
+                assertIs<IllegalStateException>(refused.await().exceptionOrNull())
+                assertEquals("notLoaded", transport.sent.last().obj("params").string("itemsView"))
+            }
+            val rollback = start()
+            transport.respond(transport.sent.last(), headers("c", "b"))
+            testScheduler.runCurrent()
+            transport.respond(transport.sent.last(), full("wrong"))
+            assertIs<IllegalStateException>(rollback.await().exceptionOrNull())
+
+            val tooOld = known.copy(historyTurns = known.historyTurns + (0..64).map { HistoryTurn("t$it", "completed", true) })
+            for (state in listOf(known.copy(historyTruncated = true), tooOld, known.copy(threadId = "other"))) {
+                val n = transport.sent.size
+                val refused = async { runCatching { api.turnItems("t", "a", known = state) } }
+                testScheduler.runCurrent()
+                transport.fail(-32601, "Method not found")
+                assertIs<RpcException>(refused.await().exceptionOrNull())
+                assertEquals(n + 1, transport.sent.size)
+            }
+            assertTrue(transport.sent.drop(2).all { it.string("method") in setOf("thread/items/list", "thread/turns/list") })
+        }
+    }
+
     @Test fun historyReadsRequestExactViewsAndScopeWithoutWriting() = runTest {
         val transport = FixtureTransport()
         RpcClient(transport).use { rpc ->

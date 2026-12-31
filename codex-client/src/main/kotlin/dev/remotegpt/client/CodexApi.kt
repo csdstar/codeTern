@@ -54,8 +54,14 @@ class CodexApi(val rpc: RpcClient) {
     suspend fun historyHeaders(id: String, limit: Int = 4, cursor: String? = null) =
         turns(id, cursor, limit, "notLoaded")
 
-    suspend fun historySummary(id: String, cursor: String? = null, limit: Int = 4) =
+    suspend fun historySummary(id: String, cursor: String? = null, limit: Int = 4,
+        allowFullFallback: Boolean = true): JsonObject = try {
         turns(id, cursor, limit, "summary")
+    } catch (error: RpcException) {
+        // Never turn background polling into an unbounded history transfer.
+        if (!allowFullFallback || !error.unknownVariant("thread/turns/list", "summary")) throw error
+        history(id, cursor, limit = 1)
+    }
 
     suspend fun history(id: String, cursor: String? = null, limit: Int = 20) =
         turns(id, cursor, limit, "full")
@@ -67,15 +73,21 @@ class CodexApi(val rpc: RpcClient) {
     }
 
     suspend fun turnItems(id: String, turnId: String, cursor: String? = null, limit: Int = 40,
-        deferOutput: Boolean = true): JsonObject {
+        deferOutput: Boolean = true, known: Conversation? = null): JsonObject {
         require(id.isNotBlank() && turnId.isNotBlank() && limit > 0 && cursor?.isBlank() != true)
-        return rpc.request("thread/items/list", buildJsonObject {
+        val params = buildJsonObject {
             put("threadId", id); put("turnId", turnId); put("sortDirection", "asc"); put("limit", limit)
             cursor?.let { put("cursor", it) }
             if (deferOutput) putJsonObject("deferOutput") {
                 put("commandExecution", true); put("mcpToolCall", true)
             }
-        })
+        }
+        return try {
+            rpc.request("thread/items/list", params)
+        } catch (error: RpcException) {
+            if (cursor != null || known == null || !error.missingItemList()) throw error
+            singleTurnItems(id, turnId, known) ?: throw error
+        }
     }
 
     suspend fun readOutput(id: String, turnId: String, itemId: String): JsonObject {
