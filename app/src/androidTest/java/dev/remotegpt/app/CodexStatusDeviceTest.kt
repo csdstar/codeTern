@@ -18,6 +18,7 @@ import dev.remotegpt.app.ui.localResetTime
 import dev.remotegpt.client.*
 import java.text.NumberFormat
 import java.time.ZoneId
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -38,7 +39,8 @@ class CodexStatusDeviceTest {
         accountRateLimits = AccountRateLimits(RateLimitWindow(18, 300, 4_102_444_800L),
             RateLimitWindow(54, 10_080, 4_102_544_800L)),
     )
-    private val locale get() = InstrumentationRegistry.getInstrumentation().targetContext.resources.configuration.locales[0]
+    private val locale get() = InstrumentationRegistry.getInstrumentation()
+        .targetContext.resources.configuration.locales[0] ?: Locale.getDefault()
     private fun percent(value: Int) = NumberFormat.getPercentInstance(locale).format(value / 100.0)
     private fun state(ws: HostWorkspace) = WorkbenchState(activeHost = "test", workspaces = mapOf("test" to ws))
     private fun visible(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
