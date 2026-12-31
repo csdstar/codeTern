@@ -1539,9 +1539,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun flushResult(host: String, thread: String) {
-        dirtyResults.remove(host to thread)
-        val receipt = ui(host).results[thread]
-        if (receipt != null) resultStore.save(host, thread, receipt)
+        dirtyResults.flushLatest(host to thread, { ui(host).results[thread] }) { receipt ->
+            if (receipt != null) resultStore.save(host, thread, receipt)
+        }
     }
 
     fun markResultRead(thread: String) {
@@ -2770,11 +2770,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val editorWrites = Mutex()
     private suspend fun flushEditor(host: String) = editorWrites.withLock {
-        val ws = state.value.workspaces[host]?.takeUnless { it.restoringEditor } ?: return@withLock
-        dirtyEditors.remove(host)
-        editorDrafts.write(host, ws.editor?.takeIf { it.text != ws.editorText }?.let {
-            EditorDraft(it.path, it.text, it.sha256, ws.editorText)
-        })
+        if (state.value.workspaces[host]?.restoringEditor != false) return@withLock
+        dirtyEditors.flushLatest(host, {
+            val ws = ui(host)
+            ws.editor?.takeIf { it.text != ws.editorText }?.let {
+                EditorDraft(it.path, it.text, it.sha256, ws.editorText)
+            }
+        }) { editorDrafts.write(host, it) }
     }
     fun attachRemote(file: RemoteFile) {
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
@@ -2993,8 +2995,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         persistLater(key, 200) { flushDraft(host, thread) }
     }
     private suspend fun flushDraft(host: String, thread: String) = draftWrites.withLock {
-        dirtyDrafts.remove(host to thread)
-        ui(host).drafts[thread]?.let { dao.putDraft(DraftRow(host, thread, wireJson.encodeToString(it))) }
+        dirtyDrafts.flushLatest(host to thread, { ui(host).drafts[thread] }) { draft ->
+            if (draft != null) dao.putDraft(DraftRow(host, thread, wireJson.encodeToString(draft)))
+        }
     }
     fun flush() = launchStorage {
         // Flush only entries with pending local mutations rather than rewriting every host unconditionally.

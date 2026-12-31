@@ -35,6 +35,21 @@ class HardeningUnitTest {
         assertTrue(HostProfilePolicy.shouldRemoveSecret(AuthKind.PASSWORD, Credential(privateKey = "KEY")))
     }
 
+    @Test fun editorDraftStoreSurfacesFailedDeletion() = runBlocking {
+        val dir = Files.createTempDirectory("blocked-draft").toFile()
+        try {
+            val target = File(dir, "draft.json").apply { mkdir() }
+            val marker = File(target, "keep").apply { writeText("test") }
+            try {
+                EditorDraftStore(dir).write("draft", null)
+                fail("The previous draft wasn't removed")
+            } catch (_: java.io.IOException) { }
+            assertTrue(marker.isFile)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun editorDraftStoreRecoversFromCorruptedJson() = runBlocking {
         val dir = Files.createTempDirectory("editor-draft-test").toFile()
         try {

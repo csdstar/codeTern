@@ -40,7 +40,7 @@ internal class EditorDraftStore(private val directory: File) {
             directory.mkdirs()
             val target = baseFile(host)
             if (draft == null) {
-                target.delete()
+                if (target.exists() && !target.delete()) throw java.io.IOException("Cannot remove editor draft")
                 return@withLock
             }
             val temp = File(directory, "${target.name}.${UUID.randomUUID()}.tmp")
@@ -49,10 +49,8 @@ internal class EditorDraftStore(private val directory: File) {
                     out.write(wireJson.encodeToString(draft).toByteArray())
                     out.fd.sync()
                 }
-                if (!temp.renameTo(target)) {
-                    target.delete()
-                    if (!temp.renameTo(target)) throw java.io.IOException("Cannot commit editor draft")
-                }
+                // Same-directory replacement preserves the old draft if the rename fails.
+                if (!temp.renameTo(target)) throw java.io.IOException("Cannot commit editor draft")
             } finally {
                 temp.delete()
             }
