@@ -20,8 +20,8 @@ import time
 
 
 class Client:
-    def __init__(self, command):
-        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def __init__(self, command, *, cwd=None, env=None, experimental=False):
+        self.proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.events = queue.Queue()
         self.next_id = 100
         self.key = base64.b64encode(os.urandom(16)).decode()
@@ -40,7 +40,10 @@ class Client:
         self.lock = threading.Lock()
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
-        self.request("initialize", {"clientInfo": {"name": "remote_gpt_probe", "version": "0.1.0"}})
+        init = {"clientInfo": {"name": "remote_gpt_probe", "version": "0.1.0"}}
+        if experimental:
+            init["capabilities"] = {"experimentalApi": True}
+        self.request("initialize", init)
         self.send({"method": "initialized", "params": {}})
 
     def _read(self):
@@ -55,7 +58,7 @@ class Client:
                     size = struct.unpack("!H", self.proc.stdout.read(2))[0]
                 elif size == 127:
                     size = struct.unpack("!Q", self.proc.stdout.read(8))[0]
-                data = self.proc.stdout.read(size)
+                data = self.read_payload(size)
                 if opcode == 8:
                     return
                 if opcode == 9:
@@ -69,6 +72,9 @@ class Client:
         except Exception as exc:
             self.events.put({"probeError": str(exc)})
 
+    def read_payload(self, size):
+        return self.proc.stdout.read(size)
+
     def frame(self, payload, opcode=1):
         mask = os.urandom(4)
         if len(payload) < 126:
@@ -78,8 +84,11 @@ class Client:
         else:
             header = bytes([128 | opcode, 255]) + struct.pack("!Q", len(payload))
         with self.lock:
-            self.proc.stdin.write(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
-            self.proc.stdin.flush()
+            self.write_frame(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def write_frame(self, data):
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
 
     def send(self, msg):
         self.frame(json.dumps(msg).encode())

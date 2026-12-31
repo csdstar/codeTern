@@ -1,5 +1,6 @@
 package dev.remotegpt.client
 
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
 class CodexApi(val rpc: RpcClient) {
@@ -19,7 +20,18 @@ class CodexApi(val rpc: RpcClient) {
         return Page(result.array("data").map { threadSummary(it.jsonObject, archived) }.distinctBy { it.id }, result.string("nextCursor"))
     }
 
-    suspend fun resume(id: String) = rpc.request("thread/resume", jsonObject("threadId" to str(id), "excludeTurns" to JsonPrimitive(true)))
+    suspend fun resume(id: String): JsonObject {
+        val params = jsonObject("threadId" to str(id), "excludeTurns" to JsonPrimitive(true))
+        return try {
+            rpc.request("thread/resume", params)
+        } catch (e: RpcException) {
+            // This specific readiness failure can briefly occur while the rollout store starts.
+            // Do not retry writer conflicts, generic method errors, timeouts, or mutations.
+            if (e.method != "thread/resume" || e.code != -32601 || e.message?.trim() != "list_turns is not supported yet") throw e
+            delay(300)
+            rpc.request("thread/resume", params)
+        }
+    }
     suspend fun read(id: String) = rpc.request("thread/read", jsonObject("threadId" to str(id)))
     /** Read-only discovery across every loaded-thread page, independent of UI filters. */
     suspend fun loadedThreads(): List<String> {
@@ -36,12 +48,43 @@ class CodexApi(val rpc: RpcClient) {
     }
 
     /** Metadata only: never resume a thread or download its command/message bodies. */
-    suspend fun latestTurnStatus(id: String): JsonObject? = rpc.request("thread/turns/list", jsonObject(
-        "threadId" to str(id), "limit" to JsonPrimitive(1), "sortDirection" to str("desc"),
-        "itemsView" to str("notLoaded"))).array("data").firstOrNull() as? JsonObject
-    suspend fun history(id: String, cursor: String? = null, limit: Int = 20) = rpc.request("thread/turns/list", jsonObject(
-        "threadId" to str(id), "cursor" to str(cursor), "limit" to JsonPrimitive(limit),
-        "sortDirection" to str("desc"), "itemsView" to str("full")))
+    suspend fun latestTurnStatus(id: String): JsonObject? =
+        historyHeaders(id, limit = 1).array("data").firstOrNull() as? JsonObject
+
+    suspend fun historyHeaders(id: String, limit: Int = 4, cursor: String? = null) =
+        turns(id, cursor, limit, "notLoaded")
+
+    suspend fun historySummary(id: String, cursor: String? = null, limit: Int = 4) =
+        turns(id, cursor, limit, "summary")
+
+    suspend fun history(id: String, cursor: String? = null, limit: Int = 20) =
+        turns(id, cursor, limit, "full")
+
+    private suspend fun turns(id: String, cursor: String?, limit: Int, view: String): JsonObject {
+        require(id.isNotBlank() && limit > 0 && cursor?.isBlank() != true)
+        return rpc.request("thread/turns/list", jsonObject("threadId" to str(id), "cursor" to str(cursor),
+            "limit" to JsonPrimitive(limit), "sortDirection" to str("desc"), "itemsView" to str(view)))
+    }
+
+    suspend fun turnItems(id: String, turnId: String, cursor: String? = null, limit: Int = 40,
+        deferOutput: Boolean = true): JsonObject {
+        require(id.isNotBlank() && turnId.isNotBlank() && limit > 0 && cursor?.isBlank() != true)
+        return rpc.request("thread/items/list", buildJsonObject {
+            put("threadId", id); put("turnId", turnId); put("sortDirection", "asc"); put("limit", limit)
+            cursor?.let { put("cursor", it) }
+            if (deferOutput) putJsonObject("deferOutput") {
+                put("commandExecution", true); put("mcpToolCall", true)
+            }
+        })
+    }
+
+    suspend fun readOutput(id: String, turnId: String, itemId: String): JsonObject {
+        require(id.isNotBlank() && turnId.isNotBlank() && itemId.isNotBlank())
+        return rpc.request("thread/items/read", buildJsonObject {
+            put("threadId", id); put("turnId", turnId)
+            putJsonArray("itemIds") { add(itemId) }
+        })
+    }
 
     /** Open the same thread, including empty threads created by older clients. */
     suspend fun resumeOrReadEmpty(id: String): ThreadSummary {
@@ -50,8 +93,12 @@ class CodexApi(val rpc: RpcClient) {
             if (thread.id != id) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
             return thread
         }
+        suspend fun resumed(): ThreadSummary {
+            val response = resume(id)
+            return verifiedThread(response).copy(resumeItemsRevision = response.revisionOrNull())
+        }
         try {
-            return verifiedThread(resume(id))
+            return resumed()
         } catch (e: RpcException) {
             if (e.code != -32600 || e.message != "no rollout found for thread id $id") throw e
         }
@@ -77,7 +124,7 @@ class CodexApi(val rpc: RpcClient) {
         }
         // Another client may have sent the first message during these reads.
         // Retry subscription once, never thread/start or turn/start.
-        return verifiedThread(resume(id))
+        return resumed()
     }
 
     suspend fun create(cwd: String): ThreadSummary {
