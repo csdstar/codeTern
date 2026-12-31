@@ -26,16 +26,10 @@ private const val CODEX_LIMIT_ID = "codex"
 internal fun parseAccountRateLimits(response: JsonObject): AccountRateLimits? {
     val modern = response.obj("rateLimitsByLimitId").entries.mapNotNull { (key, value) ->
         val snapshot = value as? JsonObject ?: return@mapNotNull null
-        val id = snapshot.nonBlankString("limitId") ?: key.cleanLabel()
-            ?: return@mapNotNull null
+        val id = snapshot.bucketId(key) ?: return@mapNotNull null
         RateLimitSnapshot(id, snapshot, mapKey = key)
     }.sortedWith(compareByDescending<RateLimitSnapshot> { it.mapKey == it.id }.thenBy { it.mapKey })
-    val legacy = (response["rateLimits"] as? JsonObject)?.let { snapshot ->
-        val limitId = snapshot["limitId"]
-        val id = snapshot.nonBlankString("limitId")
-            ?: CODEX_LIMIT_ID.takeIf { limitId == null || limitId == JsonNull }
-        id?.let { RateLimitSnapshot(it, snapshot) }
-    }
+    val legacy = response.singleRateLimit()
     // When the Codex bucket is absent, current servers mirror an independent bucket here.
     val snapshots = modern + listOfNotNull(legacy)
     val codex = snapshots.filter { it.id == CODEX_LIMIT_ID }
@@ -47,8 +41,48 @@ internal fun parseAccountRateLimits(response: JsonObject): AccountRateLimits? {
     return AccountRateLimits(standard?.primary, standard?.secondary, planType, additional)
 }
 
+private fun JsonObject.singleRateLimit(): RateLimitSnapshot? {
+    val snapshot = this["rateLimits"] as? JsonObject ?: return null
+    return RateLimitSnapshot(snapshot.bucketId(CODEX_LIMIT_ID) ?: return null, snapshot)
+}
+
+// Only absence implies a default. A malformed independent ID must not overwrite the Codex quota.
+private fun JsonObject.bucketId(default: String): String? = when (this["limitId"]) {
+    null, JsonNull -> default.cleanLabel()
+    else -> nonBlankString("limitId")
+}
+
+/**
+ * account/rateLimits/updated is a sparse change to one bucket. Nulls do not clear the
+ * other window or account metadata. A full account/rateLimits/read replaces the snapshot.
+ */
+fun mergeAccountRateLimits(previous: AccountRateLimits?, params: JsonObject): AccountRateLimits? {
+    val update = params.singleRateLimit() ?: return previous
+    val limits = previous ?: AccountRateLimits(null, null)
+    val plan = update.planType ?: limits.planType
+    val bucket = update.toBucket() ?: return if (plan == limits.planType) previous else limits.copy(planType = plan)
+    if (bucket.id == CODEX_LIMIT_ID) {
+        val primary = bucket.primary.merge(limits.primary)
+        val secondary = bucket.secondary.merge(limits.secondary)
+        if (primary == limits.primary && secondary == limits.secondary && plan == limits.planType) return previous
+        return limits.copy(primary = primary, secondary = secondary, planType = plan)
+    }
+    val old = limits.additionalBuckets.firstOrNull { it.id == bucket.id }
+    val merged = bucket.copy(name = bucket.name ?: old?.name,
+        primary = bucket.primary.merge(old?.primary), secondary = bucket.secondary.merge(old?.secondary))
+    if (merged == old && plan == limits.planType) return previous
+    val others = limits.additionalBuckets.filterNot { it.id == bucket.id }
+    return limits.copy(planType = plan, additionalBuckets = (others + merged).sortedBy { it.id })
+}
+
+private fun RateLimitWindow?.merge(previous: RateLimitWindow?): RateLimitWindow? {
+    if (this == null) return previous
+    if (previous == null || (durationMinutes != null && durationMinutes != previous.durationMinutes)) return this
+    return copy(durationMinutes = durationMinutes ?: previous.durationMinutes, resetsAt = resetsAt ?: previous.resetsAt)
+}
+
 private data class RateLimitSnapshot(val id: String, val fields: JsonObject, val mapKey: String? = null) {
-    val planType: String? get() = fields.nonBlankString("planType")?.takeUnless { it == "unknown" }
+    val planType: String? get() = knownCodexPlan(fields.nonBlankString("planType"))
 
     fun toBucket(): AccountRateLimitBucket? {
         val primary = parseWindow(fields.obj("primary"))
@@ -61,7 +95,13 @@ private data class RateLimitSnapshot(val id: String, val fields: JsonObject, val
 private fun JsonObject.nonBlankString(key: String): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.cleanLabel()
 
-private fun String.cleanLabel() = takeUnless { it.any(Char::isISOControl) }?.trim()?.takeIf(String::isNotEmpty)
+// The server supplies public bucket IDs and model names. Reject credential-shaped, opaque,
+// multiline and directional text before storing or rendering it. Never fall back to a raw payload.
+private val privateLabel = Regex("""(?i)\b(?:sk-|gh[pousr]_|github_pat_|bearer\b|eyJ[\w-]+\.)|[a-z0-9_]{32,}""")
+private fun String.cleanLabel(): String? {
+    if (length !in 1..96 || any { !it.isLetterOrDigit() && it !in " ._:/()+-" }) return null
+    return trim().takeIf { it.isNotEmpty() && !privateLabel.containsMatchIn(it) }
+}
 
 private fun JsonObject.integer(key: String): Long? =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
