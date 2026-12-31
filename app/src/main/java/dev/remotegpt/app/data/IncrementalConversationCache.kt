@@ -33,16 +33,19 @@ internal fun planConversationCache(previous: Conversation?, current: Conversatio
 }
 
 /** Validate the entire manifest before establishing a writable disk baseline. */
-internal fun decodeStoredConversation(rows: ConversationCacheRows): Conversation? {
+internal fun decodeStoredConversation(
+    rows: ConversationCacheRows, storedKey: (String) -> String = { it },
+): Conversation? {
     val header = rows.header.singleOrNull()?.json
     if (header?.startsWith(ITEM_CACHE_PREFIX) != true) return decodeConversationCache(rows.header.map { it.json })
     return runCatching {
         val manifest = wireJson.decodeFromString<Manifest>(header.removePrefix(ITEM_CACHE_PREFIX))
-        require(manifest.items.distinct().size == manifest.items.size && manifest.items.size <= 64)
+        require(rows.header.single().chunkIndex == 0)
+        require(manifest.items.distinct().size == manifest.items.size && manifest.items.size <= MAX_CACHE_ITEMS)
         val byItem = rows.items.groupBy { it.itemKey }
-        require(byItem.keys == manifest.items.toSet())
+        require(byItem.keys == manifest.items.map(storedKey).toSet())
         val items = manifest.items.map { key ->
-            val chunks = byItem.getValue(key).sortedBy { it.chunkIndex }
+            val chunks = byItem.getValue(storedKey(key)).sortedBy { it.chunkIndex }
             require(chunks.map { it.chunkIndex } == chunks.indices.toList())
             wireJson.decodeFromString<TimelineItem>(chunks.joinToString("") { it.json }).also { require(it.identityKey == key) }
         }

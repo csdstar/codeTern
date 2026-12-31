@@ -4,6 +4,8 @@ import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.migration.Migration
+import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.wireJson
 
 @Entity(tableName = "hosts") data class HostRow(@PrimaryKey val id: String, val json: String)
 @Entity(tableName = "threads", primaryKeys = ["hostId", "threadId"])
@@ -19,6 +21,19 @@ data class ConversationCacheRows(val header: List<ConversationChunkRow>, val ite
 data class DraftRow(val hostId: String, val threadId: String, val json: String)
 @Entity(tableName = "thread_results", primaryKeys = ["hostId", "threadId"])
 data class ThreadResultRow(val hostId: String, val threadId: String, val json: String)
+
+/** Only anonymous SHA-256 route/account handles are persisted here. */
+@Entity(tableName = "history_sources")
+data class HistorySourceRow(@PrimaryKey val hostId: String, val target: String, val owner: String?, val legacyOwner: String?)
+
+/** The existing chunk/item tables use space as a partition key. Only legacy entries use the original host ID. */
+@Entity(tableName = "history_entries", primaryKeys = ["space", "threadId"])
+data class HistoryEntryRow(
+    val space: String, val threadId: String, val hostId: String,
+    val savedAt: Long, val accessedAt: Long, val bytes: Long,
+    val wrappedKey: String?, val position: String?,
+)
+data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt: Long, val bytes: Long)
 
 @Dao interface WorkbenchDao {
     @Query("SELECT * FROM hosts") fun hosts(): Flow<List<HostRow>>
@@ -48,7 +63,7 @@ data class ThreadResultRow(val hostId: String, val threadId: String, val json: S
     suspend fun deleteConversationItems(host: String, thread: String, keys: List<String>)
     @Query("DELETE FROM conversation_items WHERE hostId = :host AND threadId = :thread")
     suspend fun deleteConversationItems(host: String, thread: String)
-    @Query("DELETE FROM conversation_items WHERE hostId = :host") suspend fun deleteConversationItems(host: String)
+    @Query("DELETE FROM conversation_items WHERE hostId = :host OR hostId IN (SELECT space FROM history_entries WHERE hostId = :host)") suspend fun deleteConversationItems(host: String)
     @Query("DELETE FROM conversation_items") suspend fun clearConversationItems()
     @Transaction suspend fun conversationSnapshot(host: String, thread: String): ConversationCacheRows =
         ConversationCacheRows(conversationChunks(host, thread), conversationItems(host, thread))
@@ -62,6 +77,41 @@ data class ThreadResultRow(val hostId: String, val threadId: String, val json: S
         if (changed.isNotEmpty()) putConversationItems(changed)
         if (header != null) replaceConversationChunks(host, thread, listOf(ConversationChunkRow(host, thread, 0, header)))
     }
+    @Query("SELECT * FROM history_sources WHERE hostId = :host")
+    suspend fun historySource(host: String): HistorySourceRow?
+    @Upsert suspend fun putHistorySource(row: HistorySourceRow)
+    @Query("DELETE FROM history_sources WHERE hostId = :host")
+    suspend fun forgetHistorySource(host: String)
+    @Query("SELECT * FROM history_entries WHERE space = :space AND threadId = :thread")
+    suspend fun historyEntry(space: String, thread: String): HistoryEntryRow?
+    @Upsert suspend fun putHistoryEntry(row: HistoryEntryRow)
+    @Query("SELECT space FROM history_entries WHERE hostId = :host AND threadId = :thread")
+    suspend fun historySpaces(host: String, thread: String): List<String>
+    @Query("""SELECT EXISTS(SELECT 1 FROM conversations WHERE hostId = :space AND threadId = :thread)
+        OR EXISTS(SELECT 1 FROM conversation_chunks WHERE hostId = :space AND threadId = :thread)
+        OR EXISTS(SELECT 1 FROM conversation_items WHERE hostId = :space AND threadId = :thread)""")
+    suspend fun hasConversationRows(space: String, thread: String): Boolean
+    @Query("DELETE FROM history_entries WHERE space = :space AND threadId = :thread")
+    suspend fun deleteHistoryEntry(space: String, thread: String)
+    @Query("UPDATE history_entries SET accessedAt = :time WHERE space = :space AND threadId = :thread")
+    suspend fun touchHistory(space: String, thread: String, time: Long)
+    @Query("SELECT space, threadId, savedAt, bytes FROM history_entries ORDER BY accessedAt DESC, savedAt DESC, rowid DESC")
+    suspend fun historyBudget(): List<HistoryBudgetRow>
+    @Query("DELETE FROM history_entries WHERE hostId = :host")
+    suspend fun deleteHistoryEntries(host: String)
+    @Query("DELETE FROM history_entries")
+    suspend fun clearHistoryEntries()
+    @Query("SELECT COALESCE(SUM(length(CAST(json AS BLOB))), 0) FROM conversation_items WHERE hostId = :space AND threadId = :thread AND itemKey IN (:keys)")
+    suspend fun itemStorageBytes(space: String, thread: String, keys: List<String>): Long
+    @Query("SELECT COALESCE(SUM(length(CAST(json AS BLOB))), 0) FROM conversation_chunks WHERE hostId = :space AND threadId = :thread")
+    suspend fun headerStorageBytes(space: String, thread: String): Long
+    @Transaction suspend fun dropHistory(space: String, thread: String) {
+        deleteConversation(space, thread)
+        deleteConversationChunks(space, thread)
+        deleteConversationItems(space, thread)
+        deleteHistoryEntry(space, thread)
+    }
+
     @Query("SELECT * FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun draft(host: String, thread: String): DraftRow?
     @Upsert suspend fun putDraft(row: DraftRow)
     @Query("DELETE FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun deleteDraft(host: String, thread: String)
@@ -73,10 +123,17 @@ data class ThreadResultRow(val hostId: String, val threadId: String, val json: S
     @Query("DELETE FROM thread_results") suspend fun clearResults()
     @Query("DELETE FROM threads WHERE hostId = :host") suspend fun deleteThreads(host: String)
     @Query("DELETE FROM conversations WHERE hostId = :host") suspend fun deleteConversations(host: String)
-    @Query("DELETE FROM conversation_chunks WHERE hostId = :host") suspend fun deleteConversationChunks(host: String)
+    @Query("DELETE FROM conversation_chunks WHERE hostId = :host OR hostId IN (SELECT space FROM history_entries WHERE hostId = :host)") suspend fun deleteConversationChunks(host: String)
     @Query("DELETE FROM drafts WHERE hostId = :host") suspend fun deleteDrafts(host: String)
+    @Transaction suspend fun deleteHistory(host: String) {
+        deleteConversations(host)
+        deleteConversationChunks(host)
+        deleteConversationItems(host)
+        deleteHistoryEntries(host)
+        forgetHistorySource(host)
+    }
     @Transaction suspend fun deleteWorkspace(host: String) {
-        deleteHost(host); deleteThreads(host); deleteConversations(host); deleteConversationChunks(host); deleteConversationItems(host); deleteDrafts(host); deleteResults(host)
+        deleteHost(host); deleteThreads(host); deleteHistory(host); deleteDrafts(host); deleteResults(host)
     }
     @Query("DELETE FROM conversations") suspend fun clearConversations()
     @Query("DELETE FROM conversation_chunks") suspend fun clearConversationChunks()
@@ -84,7 +141,7 @@ data class ThreadResultRow(val hostId: String, val threadId: String, val json: S
     @Query("DELETE FROM drafts") suspend fun clearDrafts()
 }
 
-@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class, ThreadResultRow::class], version = 4, exportSchema = true)
+@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class, ThreadResultRow::class, HistorySourceRow::class, HistoryEntryRow::class], version = 5, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() { abstract fun workbench(): WorkbenchDao }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -102,5 +159,35 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 val MIGRATION_3_4 = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS thread_results (`hostId` TEXT NOT NULL, `threadId` TEXT NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`hostId`, `threadId`))")
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS history_sources (
+            hostId TEXT NOT NULL PRIMARY KEY, target TEXT NOT NULL, owner TEXT, legacyOwner TEXT)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS history_entries (
+            space TEXT NOT NULL, threadId TEXT NOT NULL, hostId TEXT NOT NULL,
+            savedAt INTEGER NOT NULL, accessedAt INTEGER NOT NULL, bytes INTEGER NOT NULL,
+            wrappedKey TEXT, position TEXT, PRIMARY KEY(space, threadId))""")
+        // Freeze the old target before a profile can be edited. Never infer it from a later login.
+        db.query("SELECT id, json FROM hosts").use { cursor ->
+            while (cursor.moveToNext()) {
+                val host = cursor.getString(0)
+                val profile = try { wireJson.decodeFromString<HostProfile>(cursor.getString(1)) }
+                    catch (_: IllegalArgumentException) { continue }
+                if (profile.id == host) db.execSQL("INSERT INTO history_sources (hostId, target) VALUES (?, ?)",
+                    arrayOf(host, ConversationScope.forProfile(profile, null).target))
+            }
+        }
+        // Leave old payloads intact until a successful encrypted rewrite. Count their actual bytes
+        // for retention without materializing all conversation bodies on the JVM during startup.
+        val now = System.currentTimeMillis()
+        db.execSQL("""INSERT INTO history_entries(space, threadId, hostId, savedAt, accessedAt, bytes)
+            SELECT hostId, threadId, hostId, ?, ?, SUM(size) FROM (
+                SELECT hostId, threadId, length(CAST(json AS BLOB)) AS size FROM conversations
+                UNION ALL SELECT hostId, threadId, SUM(length(CAST(json AS BLOB))) FROM conversation_chunks GROUP BY hostId, threadId
+                UNION ALL SELECT hostId, threadId, SUM(length(CAST(json AS BLOB))) FROM conversation_items GROUP BY hostId, threadId
+            ) GROUP BY hostId, threadId""", arrayOf(now, now))
     }
 }

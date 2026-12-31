@@ -34,7 +34,7 @@ class RemoteApplication : Application() {
     }
     val database by lazy {
         Room.databaseBuilder(this, AppDatabase::class.java, "workbench.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
     }
     val secrets by lazy { SecretStore(this) }
     val settings by lazy { Settings(this) }

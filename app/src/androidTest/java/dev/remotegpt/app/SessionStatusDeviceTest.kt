@@ -4,7 +4,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.client.*
-import dev.remotegpt.app.data.decodeStoredConversation
+import dev.remotegpt.app.data.ConversationScope
+import dev.remotegpt.app.data.ConversationStore
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.*
@@ -30,6 +31,9 @@ class SessionStatusDeviceTest {
             override suspend fun keyboard(prompt: KeyboardPrompt): List<String> = error("Unexpected keyboard prompt")
         }
         val vm = app.workbench()
+        val disk = ConversationStore(app.database)
+        val offline = ConversationScope.forProfile(profile, null)
+        val dao = app.database.workbench()
         app.settings.trust(endpoint.host, endpoint.port, args.getString("fingerprint")!!)
         val save = withContext(Dispatchers.Main) { vm.saveProfile(profile, mapOf(endpoint.credentialId to credential)) }
         save.join()
@@ -164,7 +168,7 @@ class SessionStatusDeviceTest {
                     // must nevertheless reach Room before the turn completes.
                     withTimeout(8_000) {
                         while (true) {
-                            val saved = decodeStoredConversation(app.database.workbench().conversationSnapshot(profile.id, thread))
+                            val saved = disk.load(offline, thread)?.conversation
                             val checkpoint = saved?.items?.firstOrNull { it.turnId == streaming && it.kind == "agentMessage" }
                             if (checkpoint != null && checkpoint.text.length >= prefixLength) {
                                 assertTrue(checkpoint.text.startsWith("SYNC_000\n"))
@@ -185,7 +189,13 @@ class SessionStatusDeviceTest {
                     val expected = (0 until 640).joinToString("") { "SYNC_${it.toString().padStart(3, '0')}\n" }
                     assertEquals(expected, partial())
                     withContext(Dispatchers.Main) { vm.flush() }.join()
-                    val cached = decodeStoredConversation(app.database.workbench().conversationSnapshot(profile.id, thread))!!
+                    val checkpoint = checkNotNull(disk.load(offline, thread))
+                    assertFalse(checkpoint.legacy)
+                    val cached = checkpoint.conversation
+                    val space = checkNotNull(dao.historySource(profile.id)?.owner)
+                    val encrypted = dao.conversationSnapshot(space, thread)
+                    assertTrue(encrypted.items.isNotEmpty())
+                    assertTrue(encrypted.items.none { it.json.contains("SYNC_000") })
                     assertEquals(expected, cached.items.first { it.turnId == streaming && it.kind == "agentMessage" }.text)
                     assertEquals(3, cached.items.count { it.kind == "agentMessage" })
 
@@ -194,7 +204,9 @@ class SessionStatusDeviceTest {
                     withContext(Dispatchers.Main) { vm.disconnect(profile.id) }
                     withContext(Dispatchers.Main) { vm.clearCache() }.join()
                     assertNull(vm.state.value.workspace.conversations[thread])
-                    val cleared = app.database.workbench().conversationSnapshot(profile.id, thread)
+                    assertNull(disk.load(offline, thread))
+                    assertNull(dao.historyEntry(space, thread))
+                    val cleared = dao.conversationSnapshot(space, thread)
                     assertTrue(cleared.header.isEmpty())
                     assertTrue(cleared.items.isEmpty())
                     val restoredAfterClear = vm.syncTimings.count("connection_restore")

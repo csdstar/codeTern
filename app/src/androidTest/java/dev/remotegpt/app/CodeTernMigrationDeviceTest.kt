@@ -118,11 +118,11 @@ class CodeTernMigrationDeviceTest {
             seedVersionThree(name)
             repeat(2) { pass ->
                 val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                    .addMigrations(MIGRATION_3_4).build()
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
                 try {
                     val dao = database.workbench()
                     verifyWorkspace(dao)
-                    assertEquals(4, database.openHelper.readableDatabase.version)
+                    assertEquals(5, database.openHelper.readableDatabase.version)
                     if (pass == 0) assertTrue(dao.results("demo").isEmpty())
                     val store = ResultReceiptStore(dao, readLegacy = { legacy[it].orEmpty() }, clearLegacy = { legacy.remove(it) })
                     assertEquals(receipts, store.loadHost("demo"))
