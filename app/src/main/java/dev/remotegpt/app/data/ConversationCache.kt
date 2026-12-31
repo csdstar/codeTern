@@ -4,6 +4,10 @@ import dev.remotegpt.client.Conversation
 import dev.remotegpt.client.TimelineItem
 import dev.remotegpt.client.wireJson
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 private const val MAX_CACHED_EDITS = 8
 private const val MAX_CACHED_TAIL_CHARS = 8_192
@@ -26,6 +30,28 @@ private fun String.cacheTail(): String {
 }
 
 internal const val MAX_CACHE_ITEMS = 64
+// Bound retained payload before serializing: 64 assistant messages alone can be tens of MiB.
+// The store also applies an exact ciphertext limit after UTF-8 encoding and authentication.
+internal const val MAX_CACHE_CHARS = 4L * 1024 * 1024
+
+private fun JsonElement.payloadChars(depth: Int = 0): Long = when {
+    depth > 64 -> MAX_CACHE_CHARS + 1
+    this is JsonPrimitive -> content.length.toLong()
+    this is JsonArray -> sumOf { 1 + it.payloadChars(depth + 1) }
+    this is JsonObject -> entries.sumOf { it.key.length + 4 + it.value.payloadChars(depth + 1) }
+    else -> MAX_CACHE_CHARS + 1
+}
+
+private fun TimelineItem.payloadChars(): Long {
+    val command = commandExecution
+    val tool = dynamicToolCall
+    return text.length.toLong() + id.length + turnId.length + kind.length + executionStatus.orEmpty().length +
+        imagePaths.sumOf { it.length.toLong() } + fileEdits.sumOf { it.path.length.toLong() + it.diff.length } +
+        command?.command.orEmpty().length + command?.workingDirectory.orEmpty().length +
+        questions.sumOf { q -> q.title.length + q.options.sumOf { it.length.toLong() } } +
+        (tool?.arguments?.payloadChars() ?: 0L) + tool?.contentItems.orEmpty().sumOf { it.payloadChars() } +
+        tool?.tool.orEmpty().length + tool?.namespace.orEmpty().length
+}
 
 private fun TimelineItem.forCache(): TimelineItem {
     val body = when (kind) {
@@ -56,39 +82,49 @@ internal fun compactConversation(conversation: Conversation): Conversation {
     val items = conversation.items
     val index = conversation.historyTurns
     var turns = index.takeLast(MAX_CACHE_ITEMS)
-    var window = items.takeLast(MAX_CACHE_ITEMS)
     val incomplete = mutableSetOf<String>()
+    var remaining = MAX_CACHE_CHARS
+    var window = items.takeLast(MAX_CACHE_ITEMS).map { item ->
+        item.forCache().also { if (it !== item) incomplete += item.turnId }
+    }.takeLastWhile { item ->
+        remaining -= item.payloadChars()
+        remaining >= 0L
+    }
     if (window.size < items.size) {
         val cut = items[items.size - window.size - 1].turnId
-        if (cut == window.first().turnId) {
+        var summaryOnly = false
+        if (window.isEmpty() || cut == window.first().turnId) {
             window = window.dropWhile { it.turnId == cut }
             if (window.isEmpty()) {
                 val start = items.indexOfLast { it.turnId != cut } + 1
                 val turn = items.subList(start, items.size)
+                remaining = MAX_CACHE_CHARS
                 window = listOfNotNull(turn.firstOrNull { it.kind == "userMessage" },
-                    turn.lastOrNull { it.kind == "agentMessage" })
+                    turn.lastOrNull { it.kind == "agentMessage" }).map { it.forCache() }.filter { item ->
+                    val size = item.payloadChars()
+                    (size <= remaining).also { if (it) remaining -= size }
+                }
                 incomplete += cut
+                summaryOnly = true
             }
         }
         val boundary = turns.indexOfFirst { it.id == cut }
-        if (boundary >= 0) turns = turns.drop(if (cut in incomplete) boundary else boundary + 1)
+        if (boundary >= 0) turns = turns.drop(if (summaryOnly) boundary else boundary + 1)
     }
     if (index.size > MAX_CACHE_ITEMS) {
         // Empty turns can consume the whole turn window even with fewer than 64 items.
         val kept = turns.mapTo(mutableSetOf()) { it.id }
         window = window.filter { it.turnId in kept }
     }
-    val compact = window.map { item ->
-        item.forCache().also { if (it !== item) incomplete += item.turnId }
-    }
-    val truncated = conversation.historyTruncated || compact.size < items.size || turns.size < index.size
+    val truncated = conversation.historyTruncated || window.size < items.size || turns.size < index.size ||
+        index.isEmpty() && incomplete.isNotEmpty()
     val cachedTurns = turns.map { turn ->
         // A cursor in the middle of a turn belongs to the old server read. Keep the
         // visible prefix offline but fetch fresh details from the start on reconnect.
         if (turn.nextCursor != null || turn.detailCount != 0) incomplete += turn.id
         if (turn.id in incomplete) turn.copy(summary = true, nextCursor = null, detailCount = 0) else turn
     }
-    return conversation.copy(items = compact, historyTurns = cachedTurns, historyTruncated = truncated,
+    return conversation.copy(items = window, historyTurns = cachedTurns, historyTruncated = truncated,
         nextCursor = conversation.nextCursor.takeUnless { truncated },
         itemsRevision = conversation.itemsRevision.takeUnless { truncated || incomplete.isNotEmpty() })
 }
@@ -108,7 +144,7 @@ internal fun splitCacheText(json: String): List<String> {
 
 internal fun decodeConversationCache(chunks: List<String>): Conversation? {
     if (chunks.isEmpty()) return null
-    return runCatching {
+    return try {
         if (chunks.first().startsWith(CHUNK_PREFIX) || chunks.first().startsWith(OLD_CHUNK_PREFIX)) {
             val prefix = if (chunks.first().startsWith(CHUNK_PREFIX)) CHUNK_PREFIX else OLD_CHUNK_PREFIX
             require(chunks.all { it.startsWith(prefix) })
@@ -118,9 +154,10 @@ internal fun decodeConversationCache(chunks: List<String>): Conversation? {
         } else {
             // Existing installed versions stored one complete Conversation per row.
             chunks.map { wireJson.decodeFromString<Conversation>(it) }.reduce { first, next ->
+                require(first.threadId == next.threadId)
                 first.copy(items = first.items + next.items, activeTurn = next.activeTurn,
                     nextCursor = next.nextCursor, status = next.status)
             }.copy(historyTruncated = true, nextCursor = null)
         }
-    }.getOrNull()
+    } catch (_: IllegalArgumentException) { null }
 }

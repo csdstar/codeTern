@@ -162,12 +162,16 @@ class HistoryStoreDeviceTest {
         assertFalse(dao.hasConversationRows(checkNotNull(account.owner), "second"))
         assertEquals(2, dao.historyBudget().size)
         clock++
-        assertTrue(write("second", second.snapshot).reset)
-        assertEquals(second.snapshot, store.load(offline, "second")?.conversation)
+        assertNull(store.save(account, "second", second.snapshot, second.snapshot))
+        val updated = second.snapshot.copy(items = listOf(question, answer.copy(text = "new answer")))
+        val rebuilt = checkNotNull(store.save(account, "second", second.snapshot, updated))
+        assertTrue(rebuilt.reset)
+        assertEquals(updated, store.load(offline, "second")?.conversation)
         clock = 199
         store.savePosition(account, "second", ReadingPosition(question.identityKey, 1))
         assertEquals(104L, checkNotNull(store.load(offline, "second")).savedAt)
         clock = 204
+        assertNull(store.save(account, "second", rebuilt.snapshot, updated))
         assertNull(store.load(offline, "second"))
         assertTrue(dao.historyBudget().isEmpty())
         assertFalse(dao.hasConversationRows(checkNotNull(account.owner), "second"))
@@ -179,7 +183,8 @@ class HistoryStoreDeviceTest {
         store.clear()
         assertTrue(dao.historyBudget().isEmpty())
         assertEquals(account.owner, dao.historySource(profile.id)?.owner)
-        assertTrue(write("thread", saved.snapshot).reset)
+        assertNull(store.save(account, "thread", saved.snapshot, body))
+        assertTrue(write("thread").reset)
         assertTrue(checkNotNull(store.load(offline, "thread")).conversation.items.isNotEmpty())
     }
 

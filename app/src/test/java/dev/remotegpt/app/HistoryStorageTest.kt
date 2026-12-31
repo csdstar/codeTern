@@ -3,6 +3,8 @@ package dev.remotegpt.app
 import dev.remotegpt.app.data.*
 import dev.remotegpt.client.*
 import java.security.GeneralSecurityException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import javax.crypto.KeyGenerator
 import org.junit.Assert.*
 import org.junit.Test
@@ -114,6 +116,59 @@ class HistoryStorageTest {
         assertNull(saved.nextCursor)
         assertNull(saved.itemsRevision)
         assertEquals(saved, compactConversation(saved))
+    }
+
+    @Test fun invalidLegacyRowsAndNoncontiguousHeadersNeverBecomeTrustedBaselines() {
+        val one = Conversation("one", listOf(TimelineItem("a", "turn", "agentMessage", "ok", true)))
+        val two = one.copy(threadId = "two")
+        assertNull(decodeConversationCache(listOf(wireJson.encodeToString(one), wireJson.encodeToString(two))))
+        val header = ConversationChunkRow("host", "one", 0, encodeConversationCache(one).single())
+        assertEquals(one, decodeStoredConversation(ConversationCacheRows(listOf(header), emptyList())))
+        assertNull(decodeStoredConversation(ConversationCacheRows(listOf(header.copy(chunkIndex = 2)), emptyList())))
+        val orphan = ConversationItemRow("host", "one", "unknown", 0, "{}")
+        assertNull(decodeStoredConversation(ConversationCacheRows(listOf(header), listOf(orphan))))
+        val patch = planConversationCache(null, one)
+        val json = patch.changed.values.single().single()
+        val item = orphan.copy(itemKey = cacheTag(one.items.single().identityKey), json = json)
+        val rows = ConversationCacheRows(listOf(header.copy(json = checkNotNull(patch.header))), listOf(item))
+        assertEquals(one, decodeStoredConversation(rows, ::cacheTag))
+        assertNull(decodeStoredConversation(rows.copy(items = listOf(item.copy(chunkIndex = 1))), ::cacheTag))
+        assertNull(decodeStoredConversation(rows.copy(items = listOf(item.copy(json = "{}"))), ::cacheTag))
+    }
+
+    @Test fun payloadBudgetKeepsCompleteTurnsAndLimitsStructuredAndSingleHugeMessages() {
+        val large = "x".repeat(1024 * 1024)
+        val turns = (1..20).map { HistoryTurn("t$it", "completed", true) }
+        val messages = turns.flatMap { turn -> listOf(
+            TimelineItem("q", turn.id, "userMessage", "question", true),
+            TimelineItem("a", turn.id, "agentMessage", large, true),
+        ) }
+        val input = Conversation("thread", messages, nextCursor = "old", historyTurns = turns, itemsRevision = "rev")
+        val compact = compactConversation(input)
+        assertEquals(turns.takeLast(3), compact.historyTurns)
+        assertEquals(messages.takeLast(6), compact.items)
+        assertTrue(compact.historyTruncated)
+        assertNull(compact.itemsRevision)
+        assertNull(compact.nextCursor)
+        assertEquals(compact, compactConversation(compact))
+
+        val oversized = "x".repeat(MAX_CACHE_CHARS.toInt() + 1)
+        val finalTurn = HistoryTurn("last", "completed", false)
+        val prompt = TimelineItem("q", "last", "userMessage", "question", true)
+        val result = TimelineItem("a", "last", "agentMessage", "answer", true)
+        val dynamic = TimelineItem("tool", "last", "dynamicToolCall", "", true,
+            dynamicToolCall = DynamicToolCallDetails("view", arguments = JsonPrimitive(oversized)))
+        val full = input.copy(items = listOf(prompt, dynamic, result), historyTurns = listOf(finalTurn))
+        val summary = planConversationCache(null, full).snapshot
+        assertEquals(listOf(prompt, result), summary.items)
+        assertTrue(summary.historyTruncated)
+        assertTrue(summary.historyTurns.single().summary)
+        assertNull(summary.itemsRevision)
+        val omitted = compactConversation(full.copy(items = listOf(prompt, result.copy(text = oversized))))
+        assertEquals(listOf(prompt), omitted.items)
+        assertTrue(omitted.historyTurns.single().summary)
+        assertTrue(omitted.historyTruncated)
+        assertEquals(omitted, compactConversation(omitted))
     }
 
     @Test fun completeSummaryKeepsRevisionButLostDetailsAndPartialTurnsNeverReuseOne() {

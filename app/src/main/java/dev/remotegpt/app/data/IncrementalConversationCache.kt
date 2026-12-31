@@ -34,24 +34,33 @@ internal fun planConversationCache(previous: Conversation?, current: Conversatio
 
 /** Validate the entire manifest before establishing a writable disk baseline. */
 internal fun decodeStoredConversation(
-    rows: ConversationCacheRows, storedKey: (String) -> String = { it },
+    rows: ConversationCacheRows,
+    storedKey: (String) -> String = { it },
+    openChunk: (ConversationItemRow) -> String = { it.json },
 ): Conversation? {
+    if (rows.header.indices.any { it != rows.header[it].chunkIndex }) return null
     val header = rows.header.singleOrNull()?.json
-    if (header?.startsWith(ITEM_CACHE_PREFIX) != true) return decodeConversationCache(rows.header.map { it.json })
-    return runCatching {
+    if (header?.startsWith(ITEM_CACHE_PREFIX) != true) {
+        if (rows.items.isNotEmpty()) return null
+        return decodeConversationCache(rows.header.map { it.json })
+    }
+    return try {
         val manifest = wireJson.decodeFromString<Manifest>(header.removePrefix(ITEM_CACHE_PREFIX))
-        require(rows.header.single().chunkIndex == 0)
-        require(manifest.items.distinct().size == manifest.items.size && manifest.items.size <= MAX_CACHE_ITEMS)
+        require(manifest.items.size <= MAX_CACHE_ITEMS)
+        val keys = manifest.items.map(storedKey)
         val byItem = rows.items.groupBy { it.itemKey }
-        require(byItem.keys == manifest.items.map(storedKey).toSet())
-        val items = manifest.items.map { key ->
-            val chunks = byItem.getValue(storedKey(key)).sortedBy { it.chunkIndex }
-            require(chunks.map { it.chunkIndex } == chunks.indices.toList())
-            wireJson.decodeFromString<TimelineItem>(chunks.joinToString("") { it.json }).also { require(it.identityKey == key) }
+        require(byItem.size == keys.size && byItem.keys == keys.toSet())
+        // Open and parse one item at a time. Keeping the decrypted chunk list for
+        // every item would pin another full copy of a multi-MiB conversation.
+        val items = manifest.items.mapIndexed { index, key ->
+            val chunks = byItem.getValue(keys[index]).sortedBy { it.chunkIndex }
+            require(chunks.indices.all { it == chunks[it].chunkIndex })
+            val json = if (chunks.size == 1) openChunk(chunks.single()) else chunks.joinToString("", transform = openChunk)
+            wireJson.decodeFromString<TimelineItem>(json).also { require(it.identityKey == key) }
         }
         manifest.conversation.copy(items = items,
             nextCursor = manifest.conversation.nextCursor.takeUnless { manifest.conversation.historyTruncated })
-    }.getOrNull()
+    } catch (_: IllegalArgumentException) { null }
 }
 
 internal fun ConversationCacheRows.isIncremental() = header.singleOrNull()?.json?.startsWith(ITEM_CACHE_PREFIX) == true
