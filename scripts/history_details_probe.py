@@ -6,16 +6,14 @@ The loopback model produces one text reply. Command and MCP records are syntheti
 events in a new, temporary rollout. No command or MCP invocation is submitted.
 Only aggregate counters and booleans go to stdout, including on failure.
 """
-import argparse
 import concurrent.futures
 import json
 import os
 from pathlib import Path
 import tempfile
 import threading
-import time
 
-from history_benchmark import encoded, page, server, synthetic_rollout, template
+from history_benchmark import SafeParser, attach, encoded, page, server, synthetic_rollout, template
 
 
 OUTPUT = "命令结果🙂\tvalue\x1b[32m✓\x1b[0m\r\n" * 2600 + "tail\n"
@@ -47,19 +45,6 @@ def fixture(root, options):
             payload["item"] = call
     rollout.write_text("".join(encoded(row) + "\n" for row in events), encoding="utf8")
     return home, thread, ids
-
-
-def attach(client, thread):
-    for attempt in range(2):
-        try:
-            response = client.request("thread/resume", dict(threadId=thread, excludeTurns=True))
-        except RuntimeError as error:
-            if attempt or str(error) != "thread/resume: {'code': -32601, 'message': 'list_turns is not supported yet'}":
-                raise
-            time.sleep(.3)
-            continue
-        assert response["thread"]["id"] == thread and not response["thread"]["turns"]
-        return response
 
 
 def details(client, thread, turn, full, kind):
@@ -144,7 +129,8 @@ def run(root, options):
         mcp, m = details(peer, thread, ids[-2], previous, "mcpToolCall")
         if options.expect_output:
             assert command == mcp == (options.expect_output == "deferred")
-        for turn, key in ((ids[0], "cmd-7-0"), (ids[-1], "synthetic-unknown")):
+        command_id = next(it["id"] for it in newest["items"] if it["type"] == "commandExecution")
+        for turn, key in ((ids[0], command_id), (ids[-1], "synthetic-unknown")):
             response = peer.request("thread/items/read", dict(threadId=thread, turnId=turn, itemIds=[key]))
             assert response["data"] == []
         return dict(ok=True, turns=len(ids), shared_clients=2, item_pages=n + m,
@@ -152,11 +138,6 @@ def run(root, options):
                     command_deferred=command, mcp_deferred=mcp, failed_inline=True,
                     exact_outputs=True, missing_items_empty=True, cold_revision=bool(cold.get("itemsRevision")),
                     verified_revision=all(versions) and len(set(versions)) == 1)
-
-
-class SafeParser(argparse.ArgumentParser):
-    def error(self, message):
-        self.exit(2, '{"ok":false,"arguments":false}\n')
 
 
 def main():
