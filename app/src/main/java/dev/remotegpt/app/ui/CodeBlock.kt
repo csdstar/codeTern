@@ -331,7 +331,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             if (details.outputTruncated) Text(tr(R.string.ui_cached_output_tail), Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (item.text.isNotEmpty()) CodeBlock(item.text, "output", tr(R.string.ui_command_output), tr(R.string.ui_copy_output), framed = false)
-            else Text(tr(if (item.isRunningCommand()) R.string.ui_waiting_command_output else R.string.ui_no_command_output),
+            else if (!item.outputDeferred) Text(tr(if (item.isRunningCommand()) R.string.ui_waiting_command_output else R.string.ui_no_command_output),
                 Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

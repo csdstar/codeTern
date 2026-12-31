@@ -4,6 +4,7 @@ package dev.remotegpt.app.ui
 import dev.remotegpt.app.tr
 import dev.remotegpt.app.R
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.semantics.Role
@@ -51,6 +52,7 @@ import dev.remotegpt.client.*
     val turns = remember(timeline) { timeline.groupBy { it.turnId }.entries.toList() }
     val status = ws.results[thread]?.status?.takeIf { it.isNotBlank() } ?: state.conversation?.status
     val turnStatus = when {
+        thread in ws.staleHistory && status in setOf("inProgress", "active") -> "unknown"
         !observing -> status
         ws.connection != ConnectionStatus.ONLINE && status in setOf("inProgress", "active") -> "unknown"
         else -> status?.let(::snapshotStatus)
@@ -95,10 +97,12 @@ import dev.remotegpt.client.*
         }
     }
     // A snapshot can report a running task without a stream delivering any output to this client.
-    val streamingTurn = state.conversation?.activeTurn.takeUnless { observing }
-    val rows = remember(timeline, markdownBlocks, streamingTurn, completedTurn, turnStatus) {
+    val headers = state.conversation?.historyTurns.orEmpty()
+    val cached = thread in ws.staleHistory
+    val streamingTurn = state.conversation?.activeTurn.takeUnless { observing || cached }
+    val rows = remember(timeline, markdownBlocks, streamingTurn, completedTurn, turnStatus, headers) {
         buildConversationRowsWithAst(turns, markdownBlocks, streamingTurn,
-            completedTurn, turnStatus)
+            completedTurn, turnStatus).withHistoryControls(headers, streamingTurn)
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // A live event is immediately useful, but a completed turn is only shown
@@ -140,10 +144,22 @@ import dev.remotegpt.client.*
     var chooseQueueOrder by remember(state.activeHost, thread, observing) { mutableStateOf(false) }
     // These values live in Workbench's per-host/per-thread SaveableStateProvider,
     // together with rememberLazyListState's saved index and pixel offset.
-    var followingLatest by rememberSaveable(thread) { mutableStateOf(true) }
+    val savedAnchor = ws.readingAnchors[thread]
+    var restoringAnchor by remember(state.activeHost, thread) { mutableStateOf(true) }
+    var followingLatest by rememberSaveable(thread) { mutableStateOf(savedAnchor == null) }
     var userScrolling by remember(thread) { mutableStateOf(false) }
+    var requestEarlier by remember(thread) { mutableStateOf(false) }
+    var confirmHistory by remember(thread) { mutableStateOf(false) }
+    val earlier = state.conversation?.nextCursor != null
+    val busyTurn = ws.loadingDetails[thread]
+    val full = thread in ws.loadingFullHistory
+    val historyReady = outputConnected && !cached && !outputSyncing && (problem == null || observing)
+    val historyActions = HistoryActions(historyReady, busyTurn) { turn, item ->
+        followingLatest = false
+        vm.loadTurnDetails(turn, item)
+    }
     var newContent by rememberSaveable(thread) { mutableStateOf(false) }
-    val completedContentLoaded = timeline.any { it.turnId == completedTurn && it.complete }
+    val completedContentLoaded = !cached && timeline.any { it.turnId == completedTurn && it.complete }
     val scope = rememberCoroutineScope()
     var seenCompletion by rememberSaveable(thread) { mutableStateOf(completedTurn) }
     val latestVersion = timeline.lastOrNull()?.let { "${it.identityKey}:${it.text.hashCode()}:${it.complete}" }
@@ -188,6 +204,8 @@ import dev.remotegpt.client.*
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
                     // Stop before the user's scroll, never in response to content
                     // growth or an IME resize. Do not consume the gesture.
+                    restoringAnchor = false
+                    if (available.y > 0) requestEarlier = true
                     followingLatest = false
                     userScrolling = true
                 }
@@ -273,12 +291,60 @@ import dev.remotegpt.client.*
         onSave = { objective, budget -> vm.changeGoal(thread, objective = objective, budget = budget) },
         onStatus = { vm.changeGoal(thread, status = it) }, onClear = { vm.changeGoal(thread, clear = true) },
     )
-    val showEmpty = (problem == null || observing) && timeline.isEmpty() && !ws.loadingHistory && ws.connection == ConnectionStatus.ONLINE
-    val leadingRows = (if (state.conversation?.nextCursor != null) 1 else 0) +
-        (if (showEmpty || ws.loadingHistory && timeline.isEmpty()) 1 else 0)
+    val hasHistory = earlier || headers.any { it.summary } || timeline.any { it.outputDeferred } || full
+    val showEmpty = (problem == null || observing) && rows.isEmpty() && !ws.loadingHistory && ws.connection == ConnectionStatus.ONLINE
+    val leadingRows = (if (hasHistory) 1 else 0) +
+        (if (showEmpty || ws.loadingHistory && rows.isEmpty()) 1 else 0)
     val firstPendingIndex = leadingRows + rows.size
     val currentRows by rememberUpdatedState(rows)
     val rowsOffset by rememberUpdatedState(leadingRows)
+    val host = state.activeHost.orEmpty()
+    val firstRow = rows.firstOrNull()?.key
+    val parsing = assistantItems.any { it.identityKey !in markdownBlocks }
+    LaunchedEffect(thread, firstRow, savedAnchor, parsing, cached, ws.loadingHistory) {
+        if (!restoringAnchor || rows.isEmpty() || userScrolling) return@LaunchedEffect
+        if (savedAnchor != null) {
+            followingLatest = false
+            val index = rows.resolveAnchor(savedAnchor, parsing)
+            if (index < 0 && (parsing || ws.loadingHistory || cached)) return@LaunchedEffect
+            if (index >= 0) {
+                withFrameNanos { }
+                if (!userScrolling && restoringAnchor) listState.scrollToItem(rowsOffset + index,
+                    if (rows[index].key == savedAnchor.itemKey) savedAnchor.offset else 0)
+            } else followingLatest = true
+        }
+        restoringAnchor = false
+    }
+    // Record settled user positions only. Automatic layout, incoming tokens and the IME
+    // never rewrite the last intentional anchor while history is being reconciled.
+    LaunchedEffect(thread, followingLatest, userScrolling, restoringAnchor) {
+        if (userScrolling || restoringAnchor || listState.isScrollInProgress || selection.active) return@LaunchedEffect
+        if (followingLatest) vm.rememberReading(host, thread, null)
+        else {
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+                it.index >= rowsOffset && it.index < rowsOffset + currentRows.size && it.offset + it.size > 0
+            } ?: return@LaunchedEffect
+            val row = currentRows.getOrNull(info.index - rowsOffset) ?: return@LaunchedEffect
+            if (info.key == row.key) vm.rememberReading(host, thread, ReadingAnchor(row.key, (-info.offset).coerceAtLeast(0), row.turnId))
+        }
+    }
+    LaunchedEffect(thread, requestEarlier, userScrolling, earlier, historyReady, busyTurn) {
+        if (!requestEarlier || userScrolling || selection.active) return@LaunchedEffect
+        requestEarlier = false
+        if (earlier && historyReady && busyTurn == null && listState.firstVisibleItemIndex <= 1) {
+            followingLatest = false
+            vm.loadOlder()
+        }
+    }
+    if (confirmHistory) AlertDialog(onDismissRequest = { confirmHistory = false },
+        title = { Text(tr(R.string.history_all)) }, text = { Text(tr(R.string.history_confirm)) },
+        confirmButton = { TextButton(onClick = {
+            confirmHistory = false
+            followingLatest = false
+            vm.loadOlder(full = true)
+        }, enabled = historyReady && busyTurn == null) { Text(tr(R.string.history_all)) } },
+        dismissButton = { TextButton(onClick = { confirmHistory = false }) { Text(tr(R.string.history_cancel)) } },
+    )
     LaunchedEffect(searchTarget) {
         val hit = searchTarget ?: return@LaunchedEffect
         try {
@@ -358,7 +424,21 @@ import dev.remotegpt.client.*
             ConversationViewport(modifier = Modifier.weight(1f), onBottomControls = onBottomControls,
                 topInset = if (problem != null) 0.dp else LocalWorkbenchTopInset.current,
                 dock = {
-                    if (editingQuestion == null) CodexStatusChip(state, onClick = { showStatus = true })
+                    if (editingQuestion == null) {
+                        val backdrop = MaterialTheme.colorScheme.surface
+                        if (full || cached) Row(Modifier.fillMaxWidth().background(backdrop).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr(when {
+                                full -> R.string.history_loading_all
+                                state.conversation?.historyTruncated == true -> R.string.history_truncated
+                                else -> R.string.history_local
+                            }), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (full) TextButton(onClick = vm::cancelHistoryLoad) { Text(tr(R.string.history_cancel)) }
+                        }
+                        CodexStatusChip(state, onClick = { showStatus = true },
+                            modifier = Modifier.background(backdrop, MaterialTheme.shapes.large))
+                    }
                     if (observing) return@ConversationViewport
                     if (archived) InfoCard(tr(R.string.ui_this_session_is_archived_restore_it_to), tr(R.string.ui_restore_session)) { vm.archive(thread, false) }
                     val bannerText = when {
@@ -411,7 +491,7 @@ import dev.remotegpt.client.*
                         goal = ws.goals[thread], onGoal = { vm.showGoalEditor() },
                         permissions = ws.permissions[thread] ?: PermissionSettings(), onPermissions = { vm.showPermissionEditor() },
                         onEffort = vm::selectEffort, onReloadModels = { vm.reloadModels() },
-                        online = ws.connection == ConnectionStatus.ONLINE && problem == null && !ws.loadingHistory, archived = archived,
+                        online = outputConnected && problem == null && !ws.loadingHistory && !cached, archived = archived,
                         onText = vm::draftText, onRemoveAttachment = vm::removeAttachment, onRetryAttachment = vm::retryAttachment, onModel = vm::selectModel,
                         onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = {
                             if (draft.edit == null && draft.queued.any { it.remoteId == null } &&
@@ -425,7 +505,7 @@ import dev.remotegpt.client.*
                         onQueue = { vm.send(appendWhenIdle = true) },
                         onSteer = { vm.steer() },
                         revision = revision,
-                        running = state.conversation?.activeTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
+                        running = streamingTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
                     )
                     if (ws.permissionEditorThread == thread) PermissionPickerSheet(ws.permissions[thread] ?: PermissionSettings(),
                         onApply = { approval, sandbox -> vm.applyPermissions(approval, sandbox) }, onDismiss = { vm.showPermissionEditor(false) })
@@ -435,8 +515,14 @@ import dev.remotegpt.client.*
                         .searchHighlight(listState, highlightedRow).nestedScroll(scrollIntent).chatSelectionInput(selection) { userScrolling = false; followingLatest = false },
                     state = listState, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (state.conversation?.nextCursor != null) item(key = "control:older") { TextButton(onClick = { followingLatest = false; vm.loadOlder() }, modifier = Modifier.fillMaxWidth()) { Text(tr(R.string.ui_load_earlier_messages)) } }
-                    if (ws.loadingHistory && timeline.isEmpty()) item(key = "control:syncing") {
+                    if (hasHistory) item(key = "control:older") {
+                        HistoryPager(earlier, historyReady && busyTurn == null, busyTurn != null && (full || busyTurn.isEmpty()), full,
+                            load = { all ->
+                                followingLatest = false
+                                if (all) confirmHistory = true else vm.loadOlder()
+                            }, cancel = vm::cancelHistoryLoad)
+                    }
+                    if (ws.loadingHistory && rows.isEmpty()) item(key = "control:syncing") {
                         SyncStatusRow(tr(R.string.ui_syncing_session_messages), Modifier.padding(vertical = 18.dp))
                     }
                     if (showEmpty && observing) item(key = "control:empty") {
@@ -460,12 +546,12 @@ import dev.remotegpt.client.*
                                         onAnswer = { batch, answers -> vm.answerAsyncQuestions(host, thread, batch, answers) })
                                 })
                         } else ConversationRowContent(
-                            row = row, selection = selection,
+                            row = row, selection = selection, history = historyActions,
                             executionFocus = if (row.key == highlightedRow) searchTarget?.executionItem else null,
                             preview = vm::previewImage,
                             turnStatus = turnStatus.takeIf { ws.results[thread]?.turnId == row.turnId },
                             syncing = outputSyncing,
-                            connected = outputConnected && (!observing || state.conversation?.activeTurn != row.turnId),
+                            connected = outputConnected && !cached && (!observing || state.conversation?.activeTurn != row.turnId),
                             imagePreviews = ws.imagePreviews,
                             imageLoading = ws.imageLoading,
                             onLoadImage = vm::loadImagePreview,
@@ -538,7 +624,7 @@ import dev.remotegpt.client.*
 
     if (searching) ConversationSearchSheet(
         rows = rows, query = query, onQuery = { query = it }, loading = outputSyncing,
-        onEarlier = if (state.conversation?.nextCursor != null && outputConnected)
+        onEarlier = if (earlier && historyReady && busyTurn == null)
             ({ followingLatest = false; vm.loadOlder(); Unit }) else null,
         onDismiss = { searching = false },
         onJump = { hit ->

@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.first
     onExpand: () -> Unit = {},
     selection: ChatSelection? = null,
     executionFocus: String? = null,
+    history: HistoryActions? = null,
 ) {
     when (row) {
         is ConversationRow.User -> Column {
@@ -101,10 +102,13 @@ import kotlinx.coroutines.flow.first
             imageLoading = imageLoading, onLoadImage = onLoadImage,
         )
         is ConversationRow.Question -> TimelineCard(row.item, preview)
-        is ConversationRow.Execution -> ExecutionSummary(
-            row.items, row.active, row.imageCount, syncing, connected,
-            preview, turnStatus, imagePreviews, imageLoading, onLoadImage, onExpand, executionFocus,
-        )
+        is ConversationRow.Execution -> Column {
+            ExecutionSummary(
+                row.items, row.active, row.imageCount, syncing, connected,
+                preview, turnStatus ?: row.header?.status, imagePreviews, imageLoading, onLoadImage, onExpand, executionFocus,
+                row.header, history,
+            )
+        }
         is ConversationRow.Image -> TimelineCard(row.item, preview, imagePreviews = imagePreviews,
             imageLoading = imageLoading, onLoadImage = onLoadImage)
         is ConversationRow.Files -> FileSummary(row.items, preview)
@@ -131,6 +135,8 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
     onLoadImage: (String) -> Unit,
     onExpand: () -> Unit,
     executionFocus: String?,
+    header: HistoryTurn? = null,
+    history: HistoryActions? = null,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableIntStateOf(0) }
@@ -140,6 +146,13 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
             page = index / EXECUTION_PAGE_SIZE
             expanded = true
         }
+    }
+    if (header != null) {
+        HistoryDisclosure(header, history, steps.isNotEmpty()) {
+            onExpand()
+            expanded = true
+        }
+        if (steps.isEmpty()) return
     }
     val lastPage = (steps.size - 1).coerceAtLeast(0) / EXECUTION_PAGE_SIZE
     val currentPage = page.coerceAtMost(lastPage)
@@ -228,7 +241,10 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
                             }
                             Box(highlight) {
                                 TimelineCard(item, preview, imagePreviews = imagePreviews, imageLoading = imageLoading,
-                                    onLoadImage = onLoadImage, revealForSearch = focused)
+                                    onLoadImage = onLoadImage, revealForSearch = focused,
+                                    deferredOutput = if (item.outputDeferred) ({
+                                        HistoryOutputButton(item, history)
+                                    }) else null)
                             }
                         }
                     }

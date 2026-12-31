@@ -1,5 +1,6 @@
 package dev.remotegpt.app.ui
 
+import dev.remotegpt.client.HistoryTurn
 import dev.remotegpt.client.TimelineItem
 
 /** A conversation row is the unit measured by the outer LazyColumn. */
@@ -43,6 +44,7 @@ internal sealed interface ConversationRow {
         override val turnId: String,
         val items: List<TimelineItem>,
         val active: Boolean,
+        val header: HistoryTurn? = null,
     ) : ConversationRow {
         val imageCount = items.count { it.kind == "imageView" }
         override val key = "execution:$turnId"
@@ -146,5 +148,34 @@ private fun buildConversationRowsFromPreparsed(
         if (answer?.complete == true && !active) {
             add(ConversationRow.Reply(turnId, answer, completed = turnStatus == "completed" && completedTurn == turnId))
         }
+    }
+}
+
+/** Keep placeholders in the same row model used for search, selection and pending-card offsets.
+ * A turn with no summary items must remain discoverable, including failed and tool-only turns. */
+internal fun List<ConversationRow>.withHistoryControls(
+    headers: List<HistoryTurn>, streaming: String?,
+): List<ConversationRow> {
+    if (headers.isEmpty()) return this
+    val groups = groupBy { it.turnId }.toMutableMap()
+    return buildList {
+        for (header in headers) {
+            val id = header.id
+            val group = groups.remove(id).orEmpty()
+            val hasExecution = group.any { it is ConversationRow.Execution }
+            val needsControl = header.summary || header.error != null ||
+                header.status == "failed" || header.status == "interrupted" || group.isEmpty()
+            if (!needsControl) {
+                addAll(group)
+            } else if (hasExecution) {
+                group.forEach { add(if (it is ConversationRow.Execution) it.copy(header = header) else it) }
+            } else {
+                val prompts = group.takeWhile { it is ConversationRow.User }
+                addAll(prompts)
+                add(ConversationRow.Execution(id, emptyList(), id == streaming, header))
+                addAll(group.drop(prompts.size))
+            }
+        }
+        groups.values.forEach { addAll(it) }
     }
 }

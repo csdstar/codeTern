@@ -202,6 +202,7 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
     preparsedMarkdown: Any? = null,
     questionContent: (@Composable () -> Unit)? = null,
     revealForSearch: Boolean = false,
+    deferredOutput: (@Composable () -> Unit)? = null,
 ) {
     // Compaction is a lifecycle marker, with no parameters or summary body to expand.
     // Ignore the old placeholder text as well, so existing offline caches display correctly.
@@ -290,6 +291,7 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
                                 modifier = Modifier.padding(bottom = if (tool) 14.dp else 0.dp))
                         }
                     }
+                    if (item.outputDeferred) deferredOutput?.invoke()
                     if (item.imagePaths.isNotEmpty() && (item.text.isNotBlank() || item.questions.isNotEmpty())) Spacer(Modifier.height(8.dp))
                     item.imagePaths.forEachIndexed { index, path ->
                         key(path, index) {

@@ -2,4 +2,17 @@
     <string name="history_new_connection">To keep existing sessions and drafts separate, add the new SSH target as a new connection.</string>
     <string name="history_read_failed">Could not fetch this page. Saved messages are still available. Tap to try again.</string>
     <string name="history_command_local">This command runs locally. Open it in the composer or edit the queued message.</string>
+    <string name="history_more">Load more steps</string>
+    <string name="history_details">Show turn details</string>
+    <string name="history_details_offline">Turn summary · reconnect for details</string>
+    <string name="history_output">Load saved output</string>
+    <string name="history_output_offline">Reconnect to load output</string>
+    <string name="history_empty_turn">No saved items in this turn</string>
+    <string name="history_all">Load all history</string>
+    <string name="history_loading_all">Loading full history…</string>
+    <string name="history_cancel">Cancel</string>
+    <string name="history_fetching">Loading…</string>
+    <string name="history_confirm">Include all earlier messages and saved tool output? This may use significant mobile data. You can cancel at any time.</string>
+    <string name="history_local">Cached · waiting for sync</string>
+    <string name="history_truncated">Some history is available offline · sync to see more</string>
 </resources>

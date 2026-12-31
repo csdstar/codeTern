@@ -2,4 +2,17 @@
     <string name="history_new_connection">该连接已有会话或草稿。更换主机、用户名或跳板机时请新建连接，以免混用本地数据。</string>
     <string name="history_read_failed">这页暂时未能加载，已读内容仍然保留。可点击重试。</string>
     <string name="history_command_local">此命令由客户端处理。请从输入框打开，或编辑排队中的消息。</string>
+    <string name="history_more">继续加载本轮记录</string>
+    <string name="history_details">查看本轮执行过程</string>
+    <string name="history_details_offline">当前为摘要，联网后可查看执行过程</string>
+    <string name="history_output">加载已保存的输出</string>
+    <string name="history_output_offline">联网后可加载输出</string>
+    <string name="history_empty_turn">本轮暂无已保存记录</string>
+    <string name="history_all">加载完整历史</string>
+    <string name="history_loading_all">正在加载完整历史…</string>
+    <string name="history_cancel">取消</string>
+    <string name="history_fetching">正在加载…</string>
+    <string name="history_confirm">将加载更早的消息和已保存的工具输出，可能消耗大量流量。你可以随时取消。</string>
+    <string name="history_local">本地缓存 · 等待同步</string>
+    <string name="history_truncated">本地仅保留部分历史 · 联网后可补齐</string>
 </resources>
