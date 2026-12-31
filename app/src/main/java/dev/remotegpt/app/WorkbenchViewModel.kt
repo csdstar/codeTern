@@ -93,7 +93,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private val connectionActive get() = foreground || backgroundKeepAlive
     private val uploads = mutableMapOf<String, Job>()
     private val persistence = mutableMapOf<String, Job>()
-    private val imageLoads = mutableMapOf<String, Job>()
+    private val imageLoads = mutableMapOf<Pair<String, String>, Job>()
+    private val clearingHostImages = mutableSetOf<String>()
     private val terminalOpenings = mutableMapOf<Pair<String, String>, Job>()
     private val terminalManager = TerminalManager(
         parentScope = viewModelScope,
@@ -598,7 +599,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             (draft.attachments + draft.edit?.input?.attachments.orEmpty() + draft.queued.flatMap { it.input.attachments })
                 .forEach { uploads.remove(it.id)?.cancel() }
         }
-        imageCache.clearHost(profile.id)
+        retireHostImages(profile.id)
+        clearHostImages(profile.id)
         val others = savedProfiles().filter { it.id != profile.id }
         val remainingHostKeys = others.flatMapTo(HashSet(), ::profileHostKeyNames)
         val unusedSecrets = profile.credentialIds() - others.flatMap { it.credentialIds() }.toSet()
@@ -845,7 +847,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         proxyOnly.remove(host)
         terminalOpenings.keys.filter { it.first == host }.toList().forEach { terminalOpenings.remove(it)?.cancel() }
         terminalManager.releaseHost(host, ui(host).terminals)
-        imageLoads.keys.filter { it.startsWith("$host:") }.toList().forEach { imageLoads.remove(it)?.cancel() }
+        cancelImageLoads(host)
         connectionEpochs[host] = UUID.randomUUID().toString()
         reconnectJobs.remove(host)?.cancel()
         healthChecks.remove(host)?.cancel()
@@ -1432,6 +1434,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         revokedHistory += host
         invalidateHistory(host)
+        retireHostImages(host)
         // Leave drafts and delivery fences untouched. A restored draft has no authority to send.
         update(host) { it.resetUsage().copy(
             notificationNonce = UUID.randomUUID().toString(),
@@ -1450,6 +1453,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun detachAccount(host: String) {
         // The marker also disables offline reads. Retire it only after both stores are clean.
         dao.beginAccountCleanup(host)
+        clearHostImages(host)
         try { withContext(Dispatchers.IO) { taskNotifier.dismissHost(host) } }
         catch (e: CancellationException) { throw e }
         catch (e: RuntimeException) { record("notification_cleanup_failed", e.javaClass.simpleName) }
@@ -3512,32 +3516,53 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun download(path: String, uri: Uri) = performFile { _, rt -> withContext(Dispatchers.IO) {
         app.contentResolver.openOutputStream(uri, "w")?.use { rt.files.download(path, it) } ?: error(tr(R.string.ui_cannot_open_the_save_location))
     }; message(tr(R.string.ui_download_complete)) }
+    private fun cancelImageLoads(host: String) {
+        imageLoads.keys.filter { it.first == host }.forEach { imageLoads.remove(it)?.cancel() }
+    }
+
+    private fun retireHostImages(host: String) {
+        clearingHostImages += host
+        cancelImageLoads(host)
+        mutable.update { it.withoutHostImages(host) }
+    }
+
+    private suspend fun clearHostImages(host: String) {
+        clearingHostImages += host
+        imageCache.clearHost(host)
+        clearingHostImages -= host
+    }
+
     private fun requestImage(path: String, show: Boolean) {
         if (clearingImages) return
         val host = state.value.activeHost ?: return
-        val key = "$host:$path"
+        if (host in clearingHostImages) return
+        val key = host to path
+        val generation = imageGeneration
+        val owner = historyEpochs[host]
+        fun current() = generation == imageGeneration && host in state.value.workspaces && owner === historyEpochs[host]
         if (imageLoads[key]?.isActive == true) {
-            if (show) {
-                val generation = imageGeneration
-                viewModelScope.launch { imageLoads[key]?.join(); if (generation == imageGeneration) ui(host).imagePreviews[path]?.let { file -> mutable.update { it.copy(previewImage = file) } } }
+            if (show) viewModelScope.launch {
+                imageLoads[key]?.join()
+                if (current() && host == state.value.activeHost) ui(host).imagePreviews[path]?.let { file ->
+                    mutable.update { it.copy(previewImage = file) }
+                }
             }
             return
         }
-        val generation = imageGeneration
         update(host) { it.copy(imageLoading = it.imageLoading + path) }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val entry = imageCache.get(key, { state.value.previewImage }, host = host) { output ->
+                val entry = imageCache.get("$host:$path", { state.value.previewImage }, host = host) { output ->
                     val rt = withContext(Dispatchers.Main) { waitForFileRuntime(host) }
                         ?: error(tr(R.string.ui_remote_files_are_temporarily_unavailable))
                     rt.files.download(path, output, maxBytes = 20L * 1024 * 1024)
                 }
                 ensureActive()
-                if (generation != imageGeneration) return@launch
+                if (!current()) return@launch
                 mutable.update { all -> all.copy(workspaces = all.workspaces.mapValues { (id, ws) ->
                     ws.copy(imagePreviews = ws.imagePreviews.filterValues { it in entry.retained } +
                         if (id == host) mapOf(path to entry.file.absolutePath) else emptyMap())
-                }, previewImage = if (show) entry.file.absolutePath else all.previewImage) }
+                }, previewImage = if (show && all.activeHost == host) entry.file.absolutePath else all.previewImage) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message(errorText(e)) }
             finally {

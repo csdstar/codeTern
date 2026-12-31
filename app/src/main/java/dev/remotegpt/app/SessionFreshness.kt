@@ -144,6 +144,13 @@ internal fun HostWorkspace.resetUsage() = copy(
 internal fun WorkbenchState.withoutArchiveUndo(host: String): WorkbenchState =
     if (archiveUndo?.host == host) copy(archiveUndo = null) else this
 
+internal fun WorkbenchState.withoutHostImages(host: String): WorkbenchState {
+    val ws = workspaces[host] ?: return this
+    val visible = previewImage?.takeUnless { it in ws.imagePreviews.values }
+    return copy(previewImage = visible, workspaces = workspaces + (host to
+        ws.copy(imagePreviews = emptyMap(), imageLoading = emptySet())))
+}
+
 internal fun HostWorkspace.resetHistory() = copy(
     conversations = emptyMap(), staleHistory = emptySet(), lastHistorySync = emptyMap(),
     readingAnchors = emptyMap(), loadingDetails = emptyMap(), loadingFullHistory = emptySet(),

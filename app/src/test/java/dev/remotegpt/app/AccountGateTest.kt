@@ -10,6 +10,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AccountGateTest {
+    @Test fun accountChangeClosesOnlyItsOwnPreviewAndKeepsOfflineImagesOnOtherHosts() {
+        val a = HostWorkspace(imagePreviews = mapOf("/result.png" to "local-a"), imageLoading = setOf("/next.png"))
+        val b = HostWorkspace(imagePreviews = mapOf("/result.png" to "local-b"), imageLoading = setOf("/next.png"))
+        val state = WorkbenchState(activeHost = "h1", workspaces = mapOf("h1" to a, "h10" to b),
+            previewImage = "local-a")
+        val cleared = state.withoutHostImages("h1")
+        assertNull(cleared.previewImage)
+        assertTrue(cleared.workspace.imagePreviews.isEmpty())
+        assertTrue(cleared.workspace.imageLoading.isEmpty())
+        assertSame(b, cleared.workspaces.getValue("h10"))
+        assertEquals("local-b", state.copy(previewImage = "local-b").withoutHostImages("h1").previewImage)
+        assertEquals(a.imagePreviews, a.withStaleConnection("offline").imagePreviews)
+        assertSame(state, state.withoutHostImages("missing"))
+    }
+
     @Test fun startupWaitsForAStableIdentityBeforeAnyRestoreOrWrite() = runTest {
         val gate = AccountGate()
         val sent = mutableListOf<String>()
