@@ -13,7 +13,7 @@ suspend fun CodexApi.savedHistory(
     val cursor = if (append) current.nextCursor else null
     val peek = polling && !append && current.baselineLoaded && !current.historyTruncated && last != null
     if (peek) {
-        val one = if (summary) historySummary(thread, limit = 1) else history(thread, limit = 1)
+        val one = if (summary) historySummary(thread, limit = 1, allowFullFallback = false) else history(thread, limit = 1)
         val latest = one.array("data").singleOrNull() as? JsonObject
         val hasOlder = current.historyTurns.size > 1 || current.items.firstOrNull()?.turnId?.let { it != last } == true ||
             current.nextCursor != null
@@ -24,7 +24,8 @@ suspend fun CodexApi.savedHistory(
             (emptyKnown || latest.array("items").isNotEmpty()) &&
             (!hasOlder || !one.string("nextCursor").isNullOrBlank())) return one
     }
-    val page = if (summary) historySummary(thread, cursor, limit = if (append) 8 else 4) else history(thread, cursor)
+    val page = if (summary) historySummary(thread, cursor, limit = if (append) 8 else 4, allowFullFallback = !polling)
+        else history(thread, cursor)
     // A missing body is not an authoritative deletion of the cached conversation.
     val turns = page["data"] as? JsonArray ?: error("Missing saved turns")
     check(append || (current.items.isEmpty() && current.historyTurns.isEmpty()) ||
