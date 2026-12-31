@@ -139,11 +139,13 @@ object Timeline {
             previous.status == turn.string("status") && (turn.historyError() ?: previous.error) == previous.error) return state
         val result = applyNotification(state, method, params)
         if (result === state || (result.items === state.items && method.startsWith("item/"))) return state
-        val header = when (method) {
-            "turn/completed" -> HistoryTurn(id, turn.string("status") ?: "completed",
-                summary = turn.string("itemsView") != "full", error = turn.historyError())
-            else -> previous ?: HistoryTurn(id, "inProgress", summary = true)
-        }
+        val header = if (method == "turn/completed") {
+            // The notification usually contains no items. It does not invalidate a
+            // continuation already loaded by the user on this same subscription.
+            val full = turn.string("itemsView") == "full" && turn.array("items").isNotEmpty()
+            val known = previous?.takeUnless { full } ?: HistoryTurn(id, "completed", summary = !full)
+            known.copy(status = turn.string("status") ?: "completed", error = turn.historyError())
+        } else previous ?: HistoryTurn(id, "inProgress", summary = true)
         val late = previous == null && terminalEvent && state.activeTurn != null && state.activeTurn != id
         val turns = when {
             late && index.lastOrNull()?.id == state.activeTurn -> index.dropLast(1) + header + index.last()
@@ -156,7 +158,9 @@ object Timeline {
             val bodies = result.items.groupBy { it.turnId }
             turns.flatMap { bodies[it.id].orEmpty() }
         } else result.items
-        return result.copy(items = ordered, historyTurns = turns, itemsRevision = null)
+        val event = if (method.startsWith("turn/") && result.stateRevision != state.stateRevision)
+            result.stateRevision to id else state.lastTurnEvent
+        return result.copy(items = ordered, historyTurns = turns, itemsRevision = null, lastTurnEvent = event)
     }
 
     private fun applyNotification(state: Conversation, method: String, params: JsonObject): Conversation {
@@ -250,7 +254,8 @@ object Timeline {
             canReuse(cached, before) && canReuse(cached, after) &&
             before.historyTurns.map { it.id } == after.historyTurns.map { it.id }
 
-    /** reset starts a new subscription generation. Never carry unverified bodies/cursors across it. */
+    /** On reset, [before] is the hydrated cache captured BEFORE thread/resume, [live] includes all
+     * intervening events. This keeps pushes received before the first page request identifiable. */
     fun refresh(before: Conversation, live: Conversation, page: Conversation, verified: Boolean = false,
         reset: Boolean = false): Conversation = refreshHistory(before, live, page, verified, reset)
 

@@ -109,8 +109,13 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         fresh.take(oldTurns.size - anchor).map { it.id }
     val prefix = if (continuous) oldTurns.take(anchor) else emptyList()
 
-    val changed = live.stateRevision != before.stateRevision || live.activeTurn != before.activeTurn || live.status != before.status
-    val active = if (changed) live.activeTurn else page.activeTurn
+    // A metadata poll may have set activeTurn on an old cache while resume was in flight.
+    // It cannot override the first authoritative page, or create an otherwise empty turn.
+    val eventId = live.lastTurnEvent?.takeIf { it != before.lastTurnEvent }?.second
+    val legacyUpdate = sameConnection && live.historyTurns.isEmpty() &&
+        (live.stateRevision != before.stateRevision || live.activeTurn != before.activeTurn || live.status != before.status)
+    var active = if (legacyUpdate) live.activeTurn else page.activeTurn
+    var status = if (legacyUpdate) live.status else page.status
     val turns = ArrayList<HistoryTurn>()
     val items = ArrayList<TimelineItem>()
     val indices = live.streamingSummaryIndices.toMutableMap()
@@ -129,14 +134,19 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         val recent = liveById[id]
         val completedDuringRead = recent?.terminal == true && recent.status != oldById[id]?.status
         val expanded = continuous && header.summary && recent != null &&
-            (!recent.summary || recent.nextCursor != null) && recent.status == header.status &&
+            (!recent.summary || recent.nextCursor != null || live.lastTurnEvent?.second == id) &&
+            recent.status == header.status &&
             (before.itemsRevision == null || page.itemsRevision == null || before.itemsRevision == page.itemsRevision) &&
             snapshot.isSubsequenceOf(current)
         val selected = when {
-            completedDuringRead && (recent?.status != header.status || header.error == null && recent.error != null) ->
-                checkNotNull(recent)
+            completedDuringRead && recent != null && (recent.status != header.status || header.error == null && recent.error != null) ->
+                header.copy(status = recent.status, error = recent.error)
             expanded -> checkNotNull(recent).copy(error = header.error)
             else -> header
+        }
+        if (id == active && selected.terminal && completedDuringRead) {
+            active = null
+            status = selected.status
         }
         val preserve = expanded || continuous &&
             (id == page.activeTurn || id == active || (header.summary && before.activeTurn == id))
@@ -149,15 +159,34 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
     // A newly started turn can be empty, or already finished, by the time the response is applied.
     val visible = turns.mapTo(hashSetOf()) { it.id }
     for (turn in liveTurns) {
-        if (turn.id !in visible && turn.id !in oldById) {
-            keep(turn)
-            exact = false
+        if (turn.id in visible) continue
+        val previousTurn = oldById[turn.id]
+        if (previousTurn != null && (previousTurn.terminal || turn.id != before.activeTurn)) continue
+        val old = previous[turn.id].orEmpty().associateBy { it.id }
+        val additions = now[turn.id].orEmpty().filter { it.arrivedSince(old[it.id]) }
+        if (turn.id != eventId && additions.isEmpty() &&
+            (previousTurn != null || turn !in live.historyTurns)) continue
+        if (previousTurn != null && additions.isEmpty() && turn.terminal) continue
+        // Only newly arrived bodies can fill a tail absent from the authoritative page.
+        // An old partial item cursor and a polled status do not survive a reset or rollback.
+        turns += turn.copy(summary = true, nextCursor = null, detailCount = 0)
+        items += additions
+        if (turn.status == "inProgress" && additions.any { !it.complete }) {
+            active = turn.id
+            status = "active"
         }
+        exact = false
+    }
+    val latest = turns.lastOrNull()
+    if (latest != null && eventId == latest.id) {
+        active = latest.id.takeIf { latest.status == "inProgress" }
+        status = if (active != null) "active" else latest.status
     }
     return Timeline.normalized(page.copy(
         items = items, historyTurns = turns, nextCursor = if (prefix.isEmpty()) page.nextCursor else before.nextCursor,
         itemsRevision = page.itemsRevision.takeIf { exact }, activeTurn = active,
-        status = if (changed) live.status else page.status, stateRevision = live.stateRevision,
+        status = status, stateRevision = live.stateRevision,
+        lastTurnEvent = live.lastTurnEvent.takeIf { sameConnection || eventId != null },
         streamingSummaryIndices = indices,
     ))
 }
@@ -165,9 +194,17 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
 /** A projection is allowed to omit commands, but must not replace or reorder known messages. */
 private fun List<TimelineItem>.isSubsequenceOf(full: List<TimelineItem>): Boolean {
     var index = 0
-    for (item in full) if (index < size && this[index] == item) index++
+    for (item in full) {
+        if (index == size) break
+        val projected = this[index]
+        if (item == projected || item.id == projected.id && item.copy(complete = projected.complete) == projected) index++
+    }
     return index == size
 }
+
+/** turn/completed marks pending rows complete en masse. That alone does not validate a cached body. */
+private fun TimelineItem.arrivedSince(old: TimelineItem?) =
+    old == null || this != old && !(complete && !old.complete && copy(complete = false) == old)
 
 /** Choose a server snapshot or an in-flight event per item, retaining the reasoning index of
  * the chosen text. Missing stream items stay before the next known item, not at the end. */
@@ -181,7 +218,7 @@ internal fun reconcileItems(old: List<TimelineItem>, live: List<TimelineItem>, s
     var pending = mutableListOf<TimelineItem>()
     for (item in live) {
         if (item.id !in keys) {
-            if (preserve || item != previous[item.id]) pending += item
+            if (preserve || item.arrivedSince(previous[item.id])) pending += item
         } else if (pending.isNotEmpty()) {
             preceding[item.id] = pending
             pending = mutableListOf()
@@ -190,7 +227,7 @@ internal fun reconcileItems(old: List<TimelineItem>, live: List<TimelineItem>, s
     val result = buildList {
         for (saved in snapshot) {
             addAll(preceding[saved.id].orEmpty())
-            val active = current[saved.id]?.takeIf { sameConnection || it != previous[it.id] }
+            val active = current[saved.id]?.takeIf { sameConnection || it.arrivedSince(previous[it.id]) }
             val changed = active != null && active != previous[saved.id]
             val selected = when {
                 active == null -> saved
