@@ -41,6 +41,8 @@ data class ThreadSummary(
     val model: String? = null, val reasoningEffort: String? = null,
     val approvalPolicy: String? = null, val sandboxPolicy: String? = null,
     val forkedFromId: String? = null,
+    // Only this specific resume response can authorize a cross-connection revision check.
+    @kotlinx.serialization.Transient val resumeItemsRevision: String? = null,
 )
 
 data class ModelOption(val id: String, val name: String, val efforts: List<String>,
@@ -143,11 +145,20 @@ data class TimelineItem(
     val questions: List<AsyncUserQuestion> = emptyList(),
     val dynamicToolCall: DynamicToolCallDetails? = null,
     val fileEditsTruncated: Boolean = false,
+    val outputDeferred: Boolean = false,
 ) {
     // Identity within a conversation. Length-prefixing avoids delimiter collisions.
     // Computed, so existing serialized caches remain compatible.
     val identityKey: String get() = "${turnId.length}:$turnId$id"
 }
+
+/** The turn index is independent of item count. Even a failed or empty turn can be paged.
+ * nextCursor and detailCount refer solely to a partially expanded, ascending item list. */
+@Serializable
+data class HistoryTurn(
+    val id: String, val status: String, val summary: Boolean,
+    val error: String? = null, val nextCursor: String? = null, val detailCount: Int = 0,
+)
 
 @Serializable
 data class Conversation(
@@ -161,6 +172,8 @@ data class Conversation(
     @kotlinx.serialization.Transient val stateRevision: Long = 0,
     // Immutable per-item active summary part index across live reasoning deltas.
     @kotlinx.serialization.Transient internal val streamingSummaryIndices: Map<String, Int> = emptyMap(),
+    val historyTurns: List<HistoryTurn> = emptyList(),
+    val itemsRevision: String? = null,
 )
 
 data class ServerRequest(val epoch: String, val id: JsonElement, val method: String, val params: JsonObject) {

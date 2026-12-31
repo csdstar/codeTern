@@ -84,27 +84,74 @@ object Timeline {
             }.takeIf { questions -> questions.any { it.title.isNotBlank() } }.orEmpty() else emptyList())
     }
 
-    fun history(threadId: String, page: JsonObject): Conversation {
-        val turns = page.array("data").map { it.jsonObject }.reversed()
-        val active = turns.lastOrNull { it.string("status") == "inProgress" }
+    /** thread/turns/list is descending, but the UI, cache and item continuations are chronological. */
+    fun history(threadId: String, page: JsonObject, summary: Boolean = false): Conversation {
+        val turns = ArrayList<HistoryTurn>()
+        val seen = HashSet<String>()
+        val items = ArrayList<TimelineItem>()
         val indices = mutableMapOf<String, Int>()
-        val items = turns.flatMap { turn ->
-            val complete = turn.string("status") != "inProgress"
-            turn.array("items").map { raw ->
-                val item = parseItem(raw.jsonObject, turn.string("id").orEmpty(), complete)
-                if (!complete && item.kind == "reasoning") {
-                    val index = raw.jsonObject.array("summary").lastIndex
+        for (element in page.historyRows().asReversed()) {
+            val turn = element.jsonObject
+            val id = turn.historyId("id")
+            check(seen.add(id)) { "Repeated history turn" }
+            val status = turn.string("status") ?: "unknown"
+            val partial = when (turn.string("itemsView")) {
+                "full" -> false
+                null -> summary // Older App Servers may omit itemsView.
+                else -> true // summary, notLoaded, or a newer projection
+            }
+            turns += HistoryTurn(id, status, partial, turn.historyError())
+            val body = turn["items"] as? JsonArray ?: error("Missing turn items")
+            for (row in body) {
+                val raw = row.jsonObject
+                raw.historyId("id")
+                val item = parseItem(raw, id, status != "inProgress")
+                if (!item.complete && item.kind == "reasoning") {
+                    val index = raw.array("summary").lastIndex
                     if (index >= 0) indices[item.identityKey] = index
                 }
-                item
+                items += item
             }
         }
-        return normalized(Conversation(threadId, items, active?.string("id"), page.string("nextCursor"),
-            if (active != null) "active" else "idle", streamingSummaryIndices = indices))
+        val active = turns.lastOrNull { it.status == "inProgress" }?.id
+        return normalized(Conversation(threadId, items, active, page.historyCursor(),
+            if (active != null) "active" else "idle", streamingSummaryIndices = indices,
+            historyTurns = turns, itemsRevision = page.revisionOrNull()))
     }
 
     fun notification(state: Conversation, method: String, params: JsonObject): Conversation {
         if (params.string("threadId") != state.threadId) return state
+        if (!needsBaseline(method)) return applyNotification(state, method, params)
+        val turn = params.obj("turn")
+        val id = (if (method.startsWith("turn/")) turn.string("id") else params.string("turnId"))
+            ?.takeIf { it.isNotBlank() } ?: return state
+        val index = state.turnIndex()
+        val position = index.indexOfLast { it.id == id }
+        val previous = index.getOrNull(position)
+        // A late start or delta cannot revive a terminal turn, including an empty failed turn.
+        val terminalEvent = method == "turn/completed" || method == "item/completed"
+        if (!terminalEvent && previous?.terminal == true) return state
+        val result = applyNotification(state, method, params)
+        if (result === state || (result.items === state.items && method.startsWith("item/"))) return state
+        val header = when (method) {
+            "turn/completed" -> HistoryTurn(id, turn.string("status") ?: "completed",
+                summary = turn.string("itemsView") != "full", error = turn.historyError())
+            else -> previous ?: HistoryTurn(id, "inProgress", summary = true)
+        }
+        val turns = when {
+            previous == null -> index + header
+            previous == header -> index
+            else -> index.toMutableList().also { it[position] = header }
+        }
+        // Avoid regrouping the conversation on the ordinary hot path (one token at a time).
+        val ordered = if (previous != null && position < index.lastIndex && result.items.size > state.items.size) {
+            val bodies = result.items.groupBy { it.turnId }
+            turns.flatMap { bodies[it.id].orEmpty() }
+        } else result.items
+        return result.copy(items = ordered, historyTurns = turns, itemsRevision = null)
+    }
+
+    private fun applyNotification(state: Conversation, method: String, params: JsonObject): Conversation {
         return when (method) {
             "turn/started" -> state.copy(activeTurn = params.obj("turn").string("id"), status = "active", stateRevision = state.stateRevision + 1)
             "turn/completed" -> {
@@ -185,79 +232,25 @@ object Timeline {
         }
     }
 
-    fun older(current: Conversation, page: Conversation): Conversation {
-        require(current.baselineLoaded && !current.historyTruncated) { "Restore the latest history before paging a truncated cache" }
-        val ids = current.items.map { it.identityKey }.toSet()
-        return normalized(current.copy(items = page.items.filterNot { it.identityKey in ids } + current.items,
-            nextCursor = page.nextCursor,
-            streamingSummaryIndices = page.streamingSummaryIndices.filterKeys { it !in ids } + current.streamingSummaryIndices))
-    }
+    fun older(current: Conversation, page: Conversation): Conversation = prependHistory(current, page)
 
-    /** Keep older pages and events received while the history request was in flight. */
-    fun refresh(before: Conversation, live: Conversation, page: Conversation): Conversation {
-        // Only the oldest returned turn can join the page to a pre-existing
-        // prefix. A new notification near its end says nothing about the gap.
-        val oldestTurn = page.items.firstOrNull()?.turnId
-        val preserveOlder = page.nextCursor != null && !oldestTurn.isNullOrEmpty() &&
-            before.baselineLoaded && live.baselineLoaded && !before.historyTruncated && !live.historyTruncated
-        val overlap = if (preserveOlder) before.items.indexOfFirst { it.turnId == oldestTurn } else -1
-        val older = if (overlap > 0) before.items.take(overlap) else emptyList()
-        val beforeItems = before.items.associateBy { it.identityKey }
-        val liveItems = live.items.associateBy { it.identityKey }
-        val snapshotIds = page.items.map { it.identityKey }.toSet()
-        val indices = live.streamingSummaryIndices.toMutableMap()
-        val items = page.items.map { snapshot ->
-            val current = liveItems[snapshot.identityKey]
-            val selected = when {
-                snapshot.complete -> snapshot
-                // Active-turn history has no per-item status for compaction markers.
-                // A known completion must survive that less precise snapshot.
-                snapshot.kind == "contextCompaction" && current?.complete == true -> snapshot.copy(complete = true)
-                current != null && current.complete && current != beforeItems[current.identityKey] -> current
-                current != null && snapshot.text.startsWith(current.text) -> snapshot
-                current != null && current != beforeItems[current.identityKey] -> current
-                current != null && current.text.startsWith(snapshot.text) -> current
-                else -> snapshot
-            }
-            // The part index belongs to the source of the selected text, including refreshes
-            // where a partial server page loses to an in-flight delta.
-            if (selected === snapshot && !snapshot.complete && snapshot.kind == "reasoning") {
-                val key = snapshot.identityKey
-                val index = page.streamingSummaryIndices[key]
-                if (index != null) indices[key] = index else if (snapshot.text != current?.text) indices.remove(key)
-            }
-            selected
-        }
-        val stateChanged = live.stateRevision != before.stateRevision || live.activeTurn != before.activeTurn || live.status != before.status
-        val activeTurn = if (stateChanged) live.activeTurn else page.activeTurn
-        // Active history can omit unfinished items entirely. Absence is not deletion;
-        // keep the stream already on screen as well as events received during the read.
-        val arrived = live.items.filter { it.identityKey !in snapshotIds && (
-            it.identityKey !in beforeItems || it != beforeItems[it.identityKey] ||
-                it.turnId == page.activeTurn || it.turnId == activeTurn) }
-        // Anchor omitted messages to the next shared item, preserving live order.
-        // Appending them all at the end moves commentary behind later tool calls.
-        val arrivedIds = arrived.map { it.identityKey }.toSet()
-        val preceding = mutableMapOf<String, List<TimelineItem>>()
-        val pending = mutableListOf<TimelineItem>()
-        live.items.forEach { item ->
-            if (item.identityKey in arrivedIds) pending += item
-            else if (item.identityKey in snapshotIds && pending.isNotEmpty()) {
-                preceding[item.identityKey] = pending.toList()
-                pending.clear()
-            }
-        }
-        val mergedItems = items.flatMap { preceding[it.identityKey].orEmpty() + it } + pending
-        return normalized(page.copy(
-            items = older + mergedItems,
-            nextCursor = if (older.isNotEmpty()) before.nextCursor else page.nextCursor,
-            activeTurn = activeTurn,
-            status = if (stateChanged) live.status else page.status,
-            baselineLoaded = true,
-            stateRevision = live.stateRevision,
-            streamingSummaryIndices = indices,
-        ))
-    }
+    /** Only a verified read on both sides of resume may promote cached summaries to live history. */
+    fun canReuse(cached: Conversation, headers: Conversation): Boolean = canReuseSummaries(cached, headers)
+
+    fun canReuse(cached: Conversation, before: Conversation, resumeRevision: String?, after: Conversation): Boolean =
+        !resumeRevision.isNullOrBlank() && resumeRevision == cached.itemsRevision &&
+            canReuse(cached, before) && canReuse(cached, after) &&
+            before.historyTurns.map { it.id } == after.historyTurns.map { it.id }
+
+    /** reset starts a new subscription generation. Never carry unverified bodies/cursors across it. */
+    fun refresh(before: Conversation, live: Conversation, page: Conversation, verified: Boolean = false,
+        reset: Boolean = false): Conversation = refreshHistory(before, live, page, verified, reset)
+
+    fun mergeTurnItems(before: Conversation, live: Conversation, turnId: String, page: JsonObject): Conversation =
+        mergeHistoryItems(before, live, turnId, page)
+
+    fun mergeOutput(before: Conversation, live: Conversation, turnId: String, itemId: String,
+        page: JsonObject): Conversation = mergeHistoryOutput(before, live, turnId, itemId, page)
 
     private val streamingKinds = setOf("agentMessage", "commandExecution", "plan", "reasoning")
 
