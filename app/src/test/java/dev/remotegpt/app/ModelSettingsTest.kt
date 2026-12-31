@@ -10,6 +10,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModelSettingsTest {
+    @Test fun appliedPolicyPersistsAcrossListAndModelChangesWithoutInventingUnknownValues() {
+        val original = ThreadSummary("t", "title", "/work", model = "a", approvalPolicy = "on-request",
+            sandboxPolicy = "workspace-write")
+        val updated = original.copy(approvalPolicy = "never", sandboxPolicy = "danger-full-access")
+        val state = HostWorkspace(threads = listOf(original), selectedThread = "t", selectedSummary = original)
+            .afterSettings(updated)
+        val list = ThreadSummary("t", "new", "/work", model = "b").withSessionSettings(state.threads.single())
+        assertEquals(PermissionSettings("never", "danger-full-access"), list.editorPermissions())
+        assertEquals(updated, state.selectedSummary)
+        assertEquals(PermissionSettings("", ""), ThreadSummary("u", "", "").withSessionSettings(updated).editorPermissions())
+        val restricted = state.afterSettings(updated.copy(approvalPolicy = null, sandboxPolicy = null))
+        assertEquals(PermissionSettings("", ""), restricted.threads.single().editorPermissions())
+        assertEquals(restricted.threads.single(), restricted.selectedSummary)
+    }
+
+    @Test fun staleAndReadOnlyThreadsCannotUseTheSettingsOrGoalEditors() {
+        val online = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = "t")
+        assertTrue(online.canEditSession("t", false))
+        assertFalse(online.canEditSession("other", false))
+        assertFalse(online.canEditSession("t", true))
+        assertFalse(online.copy(loadingHistory = true).canEditSession("t", false))
+        assertFalse(online.copy(historySyncingThreads = setOf("t")).canEditSession("t", false))
+        assertFalse(online.copy(staleHistory = setOf("t")).canEditSession("t", false))
+        assertFalse(online.copy(connection = ConnectionStatus.CHECKING).canEditSession("t", false))
+        assertFalse(online.copy(threadProblems = mapOf("t" to ThreadProblem("occupied", writerConflict = true)))
+            .canEditSession("t", false))
+    }
+
     private val levels = listOf("low", "medium", "xhigh", "max", "persistent", "Custom-v2")
     private val models = listOf(
         ModelOption("a", "Model A", levels, "medium", true),

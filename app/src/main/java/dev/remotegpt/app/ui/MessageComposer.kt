@@ -52,6 +52,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
         "${tr(R.string.ui_permission_full)} · ${tr(R.string.ui_permission_auto)}"
     permissions.sandbox == "danger-full-access" -> tr(R.string.ui_permission_full)
     permissions.approval == "never" -> tr(R.string.ui_permission_auto)
+    permissions.sandbox.isBlank() || permissions.approval.isBlank() -> tr(R.string.ui_unknown)
     permissions.sandbox == "read-only" -> tr(R.string.ui_permission_read_only)
     permissions.approval == "untrusted" -> tr(R.string.ui_permission_untrusted)
     else -> tr(R.string.ui_permission_ask)
@@ -98,7 +99,8 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
     val haptic = rememberHaptic()
     val editable = draftReady && !archived && inputDraft.delivery == "draft"
     val riskyPermissions = permissions.sandbox == "danger-full-access" || permissions.approval == "never"
-    val customPermissions = permissions.sandbox != "workspace-write" || permissions.approval != "on-request"
+    val customPermissions = riskyPermissions || permissions.sandbox.isNotBlank() &&
+        permissions.approval.isNotBlank() && (permissions.sandbox != "workspace-write" || permissions.approval != "on-request")
     val permissionSummary = permissionSummaryText(permissions)
     val composerShape = MaterialTheme.shapes.large
     Surface(
@@ -445,7 +447,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
 @Composable internal fun PermissionPickerSheet(current: dev.remotegpt.app.PermissionSettings, onApply: (String, String) -> Unit, onDismiss: () -> Unit) {
     var approval by remember(current) { mutableStateOf(current.approval) }
     var sandbox by remember(current) { mutableStateOf(current.sandbox) }
-    var confirmDanger by remember { mutableStateOf(false) }
+    var confirmDanger by remember(current) { mutableStateOf(false) }
     val newlyDangerous = (sandbox == "danger-full-access" && current.sandbox != "danger-full-access") ||
         (approval == "never" && current.approval != "never")
     WorkbenchBottomSheet(
@@ -486,6 +488,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             }
             Spacer(Modifier.height(8.dp))
             Button(
+                enabled = approval.isNotBlank() && sandbox.isNotBlank(),
                 onClick = {
                     if (newlyDangerous) confirmDanger = true
                     else { onApply(approval, sandbox); onDismiss() }

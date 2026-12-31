@@ -95,11 +95,13 @@ internal fun HostWorkspace.withContextEvent(thread: String, method: String, para
 internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
     val old = contextUsage[thread]
     return copy(staleHistory = staleHistory + thread,
+        permissionEditorThread = permissionEditorThread?.takeUnless { it == thread },
+        goalEditorThread = goalEditorThread?.takeUnless { it == thread },
         contextUsage = if (old == null) contextUsage else contextUsage + (thread to old.copy(stale = true, compacting = false)))
 }
 
 internal fun HostWorkspace.withStaleConnection() = copy(
-    staleHistory = staleHistory + conversations.keys,
+    staleHistory = staleHistory + conversations.keys, permissionEditorThread = null, goalEditorThread = null,
     contextUsage = contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
     rateLimitsStale = true, loadingAccountRateLimits = false,
     loadingDetails = emptyMap(), loadingFullHistory = emptySet(),
@@ -137,4 +139,22 @@ internal class HistoryEpochs {
     operator fun get(host: String): Any = active.getOrPut(host) { Any() }
     fun invalidate(host: String) { active.remove(host) }
     fun clear() { active.clear() }
+}
+
+/** Only body delivery may enrich a completed turn. A delayed start must not
+ * replace the active turn's usage, change the receipt, or schedule queue work. */
+internal fun HostWorkspace.obsoleteTurnEvent(thread: String, method: String, params: JsonObject): Boolean {
+    val start = method == "turn/started"
+    if (!start && method != "thread/tokenUsage/updated") return false
+    val id = (if (start) params.obj("turn").string("id") else params.string("turnId"))
+        ?.takeIf { it.isNotBlank() } ?: return true
+    val receipt = results[thread]
+    val body = conversations[thread]
+    if (!start) {
+        // A final usage report can arrive after completion, even before the first report.
+        val newest = body?.activeTurn ?: body?.historyTurns?.lastOrNull()?.id ?: receipt?.turnId
+        if (newest == id) return false
+    }
+    if (receipt?.turnId == id && receipt.status in setOf("failed", "completed", "interrupted")) return true
+    return Timeline.ended(body, id)
 }

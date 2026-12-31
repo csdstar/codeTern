@@ -12,6 +12,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -32,7 +35,10 @@ import kotlinx.coroutines.delay
 
 /** Invalidate a window at its next known reset without periodic polling or a network request. */
 @Composable private fun quotaClock(limits: AccountRateLimits?): Long {
-    val now by produceState(System.currentTimeMillis() / 1000, limits) {
+    // A sleep can elapse without advancing Android's uptime-based coroutine delay.
+    var resumed by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumed++ }
+    val now by produceState(System.currentTimeMillis() / 1000, limits, resumed) {
         while (true) {
             val current = System.currentTimeMillis()
             value = current / 1000
@@ -107,9 +113,11 @@ private fun compactStatus(
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr(R.string.codex_status_title), Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = onRefresh, enabled = ws.connection == ConnectionStatus.ONLINE && !ws.loadingAccountRateLimits) {
+            val refresh = tr(R.string.codex_status_refresh)
+            IconButton(onClick = onRefresh, modifier = Modifier.semantics { contentDescription = refresh },
+                enabled = ws.connection == ConnectionStatus.ONLINE && !ws.loadingAccountRateLimits) {
                 if (ws.loadingAccountRateLimits) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Icon(WorkbenchIcons.Refresh, tr(R.string.codex_status_refresh))
+                else Icon(WorkbenchIcons.Refresh, null)
             }
             IconButton(onClick = onDismiss) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close)) }
         }

@@ -123,6 +123,10 @@ object Timeline {
             historyTurns = turns, itemsRevision = revision))
     }
 
+    /** Also used before updating status, receipts or quota indicators. */
+    fun ended(state: Conversation?, id: String): Boolean =
+        state?.turnIndex()?.lastOrNull { it.id == id }?.terminal == true
+
     fun notification(state: Conversation, method: String, params: JsonObject): Conversation {
         if (params.string("threadId") != state.threadId) return state
         if (!needsBaseline(method)) return applyNotification(state, method, params)

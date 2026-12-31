@@ -115,6 +115,8 @@ import dev.remotegpt.client.*
     val composerDraft = draft.composerDraft()
     val settings = composerDraft.input().resolveSettings(ws.modelOptions, state.thread)
     val archived = state.thread?.archived == true
+    val editableSession = ws.canEditSession(thread, archived || state.thread == null)
+    val permissions = state.thread.editorPermissions()
     val problem = ws.threadProblems[thread]
     val async = remember(state.conversation, draft.asyncQuestions, questions, observing, archived) {
         if (archived || observing) emptyMap() else ws.asyncBatches(thread).associateBy { it.itemId }
@@ -279,14 +281,14 @@ import dev.remotegpt.client.*
     if (showStatus) CodexStatusSheet(state,
         onDismiss = { showStatus = false },
         onRefresh = { state.activeHost?.let(vm::refreshAccountRateLimits) },
-        onPermissions = if (!observing && outputConnected && problem == null && !archived && !outputSyncing)
+        onPermissions = if (editableSession)
             ({ vm.showPermissionEditor() }) else null,
     )
     if (!observing && ws.goalEditorThread == thread) GoalEditorSheet(
         goal = ws.goals[thread], initialObjective = dev.remotegpt.client.sessionCommand(draft.text)
             ?.takeIf { it.name == "/goal" }?.argument.orEmpty(),
         supported = ws.goalSupported == true, busy = thread in ws.goalBusy,
-        enabled = ws.connection == ConnectionStatus.ONLINE && !archived,
+        enabled = editableSession,
         onDismiss = { vm.showGoalEditor(false) },
         onSave = { objective, budget -> vm.changeGoal(thread, objective = objective, budget = budget) },
         onStatus = { vm.changeGoal(thread, status = it) }, onClear = { vm.changeGoal(thread, clear = true) },
@@ -489,7 +491,7 @@ import dev.remotegpt.client.*
                         modeMenu = ws.modePickerThread == thread,
                         onOpenModeMenu = { vm.showModePicker() }, onDismissModeMenu = { vm.showModePicker(false) },
                         goal = ws.goals[thread], onGoal = { vm.showGoalEditor() },
-                        permissions = ws.permissions[thread] ?: PermissionSettings(), onPermissions = { vm.showPermissionEditor() },
+                        permissions = permissions, onPermissions = { vm.showPermissionEditor() },
                         onEffort = vm::selectEffort, onReloadModels = { vm.reloadModels() },
                         online = outputConnected && problem == null && !ws.loadingHistory && !cached, archived = archived,
                         onText = vm::draftText, onRemoveAttachment = vm::removeAttachment, onRetryAttachment = vm::retryAttachment, onModel = vm::selectModel,
@@ -507,7 +509,7 @@ import dev.remotegpt.client.*
                         revision = revision,
                         running = streamingTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
                     )
-                    if (ws.permissionEditorThread == thread) PermissionPickerSheet(ws.permissions[thread] ?: PermissionSettings(),
+                    if (editableSession && ws.permissionEditorThread == thread) PermissionPickerSheet(permissions,
                         onApply = { approval, sandbox -> vm.applyPermissions(approval, sandbox) }, onDismiss = { vm.showPermissionEditor(false) })
                 }) { listPadding, dockHeight ->
                 LazyColumn(
@@ -612,9 +614,9 @@ import dev.remotegpt.client.*
             onMode = if (!observing && !archived && thread in ws.drafts && composerDraft.delivery == "draft")
                 ({ onOptionsChange(false); vm.showModePicker() }) else null,
             modeLabel = tr(if (composerDraft.mode == "plan") R.string.ui_mode_plan else R.string.ui_mode_execute),
-            onGoal = if (!observing && ws.connection == ConnectionStatus.ONLINE && !archived) ({ onOptionsChange(false); vm.showGoalEditor() }) else null,
-            onPermissions = if (!observing && ws.connection == ConnectionStatus.ONLINE && !archived) ({ onOptionsChange(false); vm.showPermissionEditor() }) else null,
-            permissionLabel = permissionSummaryText(ws.permissions[thread] ?: PermissionSettings()),
+            onGoal = if (editableSession) ({ onOptionsChange(false); vm.showGoalEditor() }) else null,
+            onPermissions = if (editableSession) ({ onOptionsChange(false); vm.showPermissionEditor() }) else null,
+            permissionLabel = permissionSummaryText(permissions),
             onFind = if (timeline.isEmpty()) null else ({ onOptionsChange(false); searching = true }),
             onRefresh = { onOptionsChange(false); vm.refreshConversation() },
             onRename = if (observing) null else ({ onOptionsChange(false); rename = true }),

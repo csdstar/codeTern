@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionFreshnessTest {
+    @Test fun replayedStartsAndOldUsageCannotReplaceTheNewTurn() {
+        val turns = listOf(HistoryTurn("old", "completed", true), HistoryTurn("now", "inProgress", true))
+        val state = HostWorkspace(conversations = mapOf("t" to Conversation("t", activeTurn = "now", historyTurns = turns)))
+        fun start(id: String) = buildJsonObject { putJsonObject("turn") { put("id", id) } }
+        fun usage(id: String) = buildJsonObject { put("turnId", id) }
+        assertTrue(state.obsoleteTurnEvent("t", "turn/started", start("old")))
+        assertFalse(state.obsoleteTurnEvent("t", "turn/started", start("now")))
+        assertFalse(state.obsoleteTurnEvent("t", "turn/started", start("next")))
+        assertTrue(state.obsoleteTurnEvent("t", "thread/tokenUsage/updated", usage("old")))
+        assertFalse(state.obsoleteTurnEvent("t", "thread/tokenUsage/updated", usage("now")))
+        assertFalse(state.obsoleteTurnEvent("t", "turn/completed", start("old")))
+        val ended = HostWorkspace(results = mapOf("t" to ResultReceipt("now", "completed")))
+        assertTrue(ended.obsoleteTurnEvent("t", "turn/started", start("now")))
+        assertFalse(ended.obsoleteTurnEvent("t", "thread/tokenUsage/updated", usage("now")))
+    }
+
     private val host = HostProfile(name = "fixture", endpoint = SshEndpoint("host.invalid", username = "alice"))
     private fun login(handle: String) = buildJsonObject {
         putJsonObject("account") { put("type", "chatgpt"); put("email", handle); put("planType", "free") }

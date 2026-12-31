@@ -60,6 +60,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         var allowOfflineHistory = true
         var loadedThreads: Set<String> = emptySet()
         val statusVersions = mutableMapOf<String, Long>()
+        val settingsVersions = mutableMapOf<String, Long>()
         var goalVersion = 0L
         var overviewVersion = 0L
         val syncWake = Channel<Unit>(Channel.CONFLATED)
@@ -1020,6 +1021,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 is RpcEvent.Notification -> {
                     val thread = event.params.string("threadId")
                     if (rt.switchingAccount && event.method != "account/updated") continue
+                    if (thread != null && ui(host).obsoleteTurnEvent(thread, event.method, event.params)) continue
                     when (event.method) {
                         "account/updated" -> when (rt.account.updated(event.params.string("reason") == "workspaceRoutingReady")) {
                             AccountGate.Change.CHECK_AGAIN -> Unit // startup verification will re-read
@@ -1027,6 +1029,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             AccountGate.Change.REPLACE -> {
                                 replaceAccount(host, rt)
                                 return
+                            }
+                        }
+                        "thread/settings/updated" -> if (thread != null && !ui(host).observing(thread)) {
+                            val current = summary(host, thread)
+                            if (current != null && event.params["threadSettings"] is JsonObject) {
+                                val next = current.withSettingsUpdate(event.params)
+                                rt.settingsVersions[thread] = (rt.settingsVersions[thread] ?: 0) + 1
+                                if (next !== current) rememberSummary(host, next)
                             }
                         }
                         "account/rateLimits/updated" -> if (!rt.switchingAccount) {
@@ -1377,7 +1387,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         update(host) { it.resetUsage().copy(
             selectedThread = null, selectedSummary = null, threads = emptyList(), projectThreads = emptyMap(),
             threadListRevision = it.threadListRevision + 1, nextThreads = null,
-            results = emptyMap(), goals = emptyMap(), permissions = emptyMap(),
+            results = emptyMap(), goals = emptyMap(),
             approvals = emptyList(), pendingQuestions = emptyList(), attentionSyncingThreads = emptySet(),
             historySyncingThreads = emptySet(), loadingHistory = false, threadProblems = emptyMap(),
             stoppingTurns = emptyMap(), permissionEditorThread = null, goalEditorThread = null, modePickerThread = null,
@@ -1902,20 +1912,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         ui(host).threads.firstOrNull { it.id == thread } ?: ui(host).selectedSummary?.takeIf { it.id == thread }
 
     private fun rememberSummary(host: String, summary: ThreadSummary) {
-        update(host) { ws ->
-            val syncedPermissions = if (summary.approvalPolicy != null || summary.sandboxPolicy != null) {
-                val existing = ws.permissions[summary.id] ?: PermissionSettings()
-                ws.permissions + (summary.id to PermissionSettings(
-                    approval = summary.approvalPolicy ?: existing.approval,
-                    sandbox = summary.sandboxPolicy ?: existing.sandbox,
-                ))
-            } else ws.permissions
-            ws.copy(
-                threads = ws.threads.filterNot { it.id == summary.id } + summary,
-                selectedSummary = if (ws.selectedThread == summary.id) summary else ws.selectedSummary,
-                permissions = syncedPermissions,
-            )
-        }
+        update(host) { ws -> ws.afterSettings(summary) }
         rememberProjects(host, listOf(summary))
         launchStorage { dao.putThreads(listOf(ThreadRow(host, summary.id, wireJson.encodeToString(summary)))) }
     }
@@ -2429,8 +2426,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
         check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
-        if (subscription != null) check(rt.sessions.canSend(thread, subscription,
-            firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
+        if (subscription != null) check(thread !in ui(host).staleHistory &&
+            rt.sessions.canSend(thread, subscription, firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
         return try { write() } catch (e: RpcException) {
@@ -2540,7 +2537,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun changeGoal(thread: String, objective: String? = null, status: String? = null, clear: Boolean = false, budget: Long? = null) = perform { host, rt ->
         val ws = ui(host)
-        if (thread != ws.selectedThread || ws.observing(thread) || thread in ws.goalBusy || summary(host, thread)?.archived == true) return@perform
+        if (!ws.canEditSession(thread, summary(host, thread)?.archived != false) || thread in ws.goalBusy) return@perform
+        val subscription = rt.sessions.subscriptionVersion(thread)
         if (ws.goalSupported != true) { message(tr(R.string.ui_goal_unavailable)); return@perform }
         if (objective != null && objective.isBlank()) return@perform
         val originalText = ws.drafts[thread]?.text
@@ -2548,7 +2546,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         update(host) { it.copy(goalBusy = it.goalBusy + thread) }
         try {
             val version = rt.goalVersion
-            val goal = writeThread(host, thread, rt) {
+            val goal = writeThread(host, thread, rt, subscription) {
                 if (clear) { rt.api.clearGoal(thread); null } else rt.api.setGoal(thread, objective, status, budget)
             }
             if (runtimes[host] === rt) update(host) { it.copy(
@@ -2587,8 +2585,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun applyPermissions(approval: String, sandbox: String) = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
-        writeThread(host, thread, rt) { rt.api.updatePermissions(thread, approval, sandbox) }
-        update(host) { it.copy(permissions = it.permissions + (thread to PermissionSettings(approval, sandbox)), permissionEditorThread = null) }
+        if (!ui(host).canEditSession(thread, summary(host, thread)?.archived != false)) return@perform
+        val subscription = rt.sessions.subscriptionVersion(thread)
+        val issued = (rt.settingsVersions[thread] ?: 0) + 1
+        rt.settingsVersions[thread] = issued
+        writeThread(host, thread, rt, subscription) { rt.api.updatePermissions(thread, approval, sandbox) }
+        if (runtimes[host] !== rt || !rt.sessions.canSend(thread, subscription)) return@perform
+        // A newer server notification takes precedence. Older servers may only acknowledge the write.
+        if (rt.settingsVersions[thread] == issued) summary(host, thread)?.let {
+            rememberSummary(host, it.copy(approvalPolicy = approval, sandboxPolicy = sandbox))
+        }
+        update(host) { if (it.permissionEditorThread == thread) it.copy(permissionEditorThread = null) else it }
     }
     fun reloadModels() = perform { host, rt ->
         val models = rt.api.models()
@@ -2913,7 +2920,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun sendInput(host: String, rt: Runtime, thread: String, edited: Boolean,
                                   queued: QueuedInput? = null, after: LocalQueue.Trigger? = null) {
         val ws = ui(host)
-        if (thread in ws.threadProblems || (ws.selectedThread == thread && ws.loadingHistory) || thread in ws.historySyncingThreads) {
+        if (thread in ws.threadProblems || thread in ws.staleHistory ||
+            (ws.selectedThread == thread && ws.loadingHistory) || thread in ws.historySyncingThreads) {
             message(tr(R.string.ui_restore_this_session_before_sending_your_draft)); return
         }
         if (summary(host, thread)?.archived == true || ws.conversations[thread]?.activeTurn != null || thread in ws.stoppingTurns) return
@@ -3615,7 +3623,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 for (profile in changed) {
                     invalidateHistory(profile.id)
                     update(profile.id) { ws -> ws.resetUsage().copy(selectedThread = null, selectedSummary = null,
-                        projectThreads = emptyMap(), threads = emptyList(), goals = emptyMap(), permissions = emptyMap(),
+                        projectThreads = emptyMap(), threads = emptyList(), goals = emptyMap(),
                         threadListRevision = ws.threadListRevision + 1, threadProblems = emptyMap(), results = emptyMap()) }
                     dao.deleteThreads(profile.id)
                     app.settings.forkProjects(profile.id, emptyList())

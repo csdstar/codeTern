@@ -50,5 +50,22 @@ internal fun ThreadSummary.withSessionSettings(previous: ThreadSummary?): Thread
     val sameModel = model == null || model == previous.model
     return copy(model = model ?: previous.model,
         reasoningEffort = reasoningEffort ?: previous.reasoningEffort.takeIf { sameModel },
+        approvalPolicy = approvalPolicy ?: previous.approvalPolicy,
+        sandboxPolicy = sandboxPolicy ?: previous.sandboxPolicy,
         forkedFromId = forkedFromId ?: previous.forkedFromId)
 }
+
+/** The editor and status view share one authoritative source. Empty denotes a
+ * policy this client has not received or cannot represent, never a safe default. */
+internal fun ThreadSummary?.editorPermissions() = PermissionSettings(
+    approval = this?.approvalPolicy.orEmpty(), sandbox = this?.sandboxPolicy.orEmpty())
+
+internal fun HostWorkspace.canEditSession(thread: String, archived: Boolean): Boolean =
+    connection == ConnectionStatus.ONLINE && selectedThread == thread && !archived &&
+        thread !in threadProblems && thread !in staleHistory && !loadingHistory && thread !in historySyncingThreads
+
+internal fun HostWorkspace.afterSettings(summary: ThreadSummary): HostWorkspace = copy(
+    threads = if (threads.any { it.id == summary.id }) threads.map { if (it.id == summary.id) summary else it }
+        else threads + summary,
+    selectedSummary = if (selectedThread == summary.id) summary else selectedSummary,
+)
