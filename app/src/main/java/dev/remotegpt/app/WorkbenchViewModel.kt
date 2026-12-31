@@ -487,9 +487,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             for (endpoint in profile.jumps + profile.endpoint) {
                 require(endpoint.host.isNotBlank() && endpoint.username.isNotBlank() && endpoint.port in 1..65535) { tr(R.string.ui_enter_a_host_username_and_valid_port) }
             }
-            val endpoints = profile.jumps + profile.endpoint
-            val used = endpoints.map { it.credentialId }.toSet()
-            val previous = storedProfile(profile.id)
+            val current = savedProfiles()
+            val previous = current.find { it.id == profile.id }
             if (!HostProfilePolicy.matchesEditor(profile.id, opened, previous)) {
                 message(tr(R.string.ssh_edit_outdated))
                 onSaved(false)
@@ -502,39 +501,24 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             checkTarget()
-            val credentialsChanged = withContext(Dispatchers.IO) {
-                var anyChanged = false
-                for (endpoint in endpoints) {
-                    val id = endpoint.credentialId
-                    val raw = credentials[id]
-                    val existing = runCatching { app.secrets.read(id) }.getOrNull() ?: Credential()
-                    if (endpoint.auth == AuthKind.INTERACTIVE) {
-                        if (!HostProfilePolicy.isEmpty(existing)) {
-                            app.secrets.remove(id)
-                            anyChanged = true
-                        }
-                        continue
-                    }
-                    if (raw == null) continue
-                    val scrubbed = HostProfilePolicy.scrubCredential(endpoint.auth, raw)
-                    if (existing != scrubbed) {
-                        if (HostProfilePolicy.shouldRemoveSecret(endpoint.auth, scrubbed)) app.secrets.remove(id)
-                        else app.secrets.save(id, scrubbed)
-                        anyChanged = true
-                    }
-                }
-                anyChanged
+            val plan = withContext(Dispatchers.IO) {
+                planProfileEdit(current, profile, credentials, app.secrets::read)
             }
-            val connectionChanged = previous != null && (previous.endpoint != profile.endpoint || previous.jumps != profile.jumps ||
-                previous.codexPath != profile.codexPath || previous.socketPath != profile.socketPath || credentialsChanged)
+            val updated = plan.hosts.single()
+            val connectionChanged = previous != null && (previous.endpoint != updated.endpoint || previous.jumps != updated.jumps ||
+                previous.codexPath != updated.codexPath || previous.socketPath != updated.socketPath)
             val needsReconnect = connectionChanged && (profile.id in desiredConnections || ui(profile.id).connection != ConnectionStatus.OFFLINE)
+            if (targetChanged) flushEditor(profile.id)
             checkTarget()
             if (connectionChanged) disconnect(profile.id)
             if (targetChanged) update(profile.id) { it.resetFileTarget() }
-            dao.putHost(HostRow(profile.id, wireJson.encodeToString(profile)))
-            withContext(Dispatchers.IO) { previous?.let { old -> (old.jumps + old.endpoint).filter { it.credentialId !in used }.forEach { app.secrets.remove(it.credentialId) } } }
+            val clean = applyProfilePlan(current, plan)
             if (previous == null && state.value.profiles.none { it.id != profile.id }) selectHost(profile.id)
-            message(tr(if (needsReconnect) R.string.ui_connection_saved_reconnect else R.string.ui_connection_saved))
+            message(tr(when {
+                !clean -> R.string.backup_cleanup_failed
+                needsReconnect -> R.string.ui_connection_saved_reconnect
+                else -> R.string.ui_connection_saved
+            }))
             onSaved(true)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { message(e.message ?: tr(R.string.ui_save_failed)); onSaved(false) }
@@ -571,7 +555,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 .forEach { uploads.remove(it.id)?.cancel() }
         }
         imageCache.clearHost(profile.id)
-        val remainingHostKeys = state.value.profiles.filter { it.id != profile.id }.flatMapTo(HashSet(), ::profileHostKeyNames)
+        val others = savedProfiles().filter { it.id != profile.id }
+        val remainingHostKeys = others.flatMapTo(HashSet(), ::profileHostKeyNames)
+        val unusedSecrets = profile.credentialIds() - others.flatMap { it.credentialIds() }.toSet()
         val unusedHostKeys = profileHostKeyNames(profile) - remainingHostKeys
         mutable.update { it.copy(workspaces = it.workspaces - profile.id) }
         cacheWrites.withLock {
@@ -579,7 +565,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             dao.deleteWorkspace(profile.id)
         }
         app.settings.removeHost(profile.id, unusedHostKeys)
-        withContext(Dispatchers.IO) { (profile.jumps + profile.endpoint).forEach { app.secrets.remove(it.credentialId) } }
+        withContext(Dispatchers.IO) { unusedSecrets.forEach(app.secrets::remove) }
     }
 
     override suspend fun credential(id: String) = withContext(Dispatchers.IO) { app.secrets.read(id) }
@@ -3125,11 +3111,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             message(tr(R.string.backup_disconnect))
             return false
         }
+        val clean = applyProfilePlan(current, plan)
+        if (!clean) message(tr(R.string.backup_cleanup_failed))
+        return clean
+    }
+
+    private suspend fun applyProfilePlan(current: List<HostProfile>, plan: RestorePlan): Boolean {
         currentCoroutineContext().ensureActive()
         replacingHosts = plan.replacements
         try {
             // Finish or undo staged Keystore writes even if the Activity is closed during commit.
-            val clean = withContext(NonCancellable + Dispatchers.IO) {
+            return withContext(NonCancellable + Dispatchers.IO) {
                 plan.commit(app.secrets::save, app.secrets::remove) {
                     app.database.withTransaction {
                         check(savedProfiles().associateBy { it.id } == current.associateBy { it.id })
@@ -3140,8 +3132,6 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             }
-            if (!clean) message(tr(R.string.backup_cleanup_failed))
-            return clean
         } finally { replacingHosts = emptySet() }
     }
 
