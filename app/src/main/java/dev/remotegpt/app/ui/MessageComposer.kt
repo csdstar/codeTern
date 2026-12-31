@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -32,6 +33,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import dev.remotegpt.app.composerDraft
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +75,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
     draftReady: Boolean = true,
     onCommand: (String) -> Unit = { command -> onText("$command ") },
     onRetryAttachment: (String) -> Unit = {},
+    onStatus: () -> Unit = {},
 ) {
     val edit = draft.edit
     val inputDraft = draft.composerDraft()
@@ -225,9 +229,43 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                     }
                 },
             )
-            val command = sessionCommand(inputDraft.text)
-            val commandSuggestions = if (editable) sessionCommandSuggestions(inputDraft.text) else emptyList()
-            if (commandSuggestions.isNotEmpty()) SlashCommandSuggestions(commandSuggestions, onCommand)
+            val command = remember(inputDraft.text) { sessionCommand(inputDraft.text) }
+            val commandSuggestions = remember(inputDraft.text, editable, edit != null) {
+                if (editable && edit == null) sessionCommandSuggestions(inputDraft.text) else emptyList()
+            }
+            val commandIssue = when {
+                command == null -> null
+                !command.supported -> tr(R.string.slash_cli_only, command.name)
+                command.opensPanel && command.argument.isNotEmpty() -> tr(R.string.slash_no_arguments, command.name)
+                edit != null -> tr(R.string.ui_edit_command_hint)
+                command.name == "/permissions" && !online -> tr(R.string.slash_permissions_offline)
+                else -> null
+            }
+            fun openPanel(name: String) {
+                // Only an argument-free command (or a completion prefix) reaches this path.
+                // Clearing its text leaves attachments, overrides and queued messages intact.
+                focus.clearFocus()
+                onText("")
+                when (name) {
+                    "/status" -> onStatus()
+                    "/permissions" -> onPermissions()
+                    "/model" -> optionsMenu = true
+                }
+            }
+            fun submit() {
+                if (!editable || commandIssue != null) return
+                if (command?.opensPanel == true) openPanel(command.name) else onSend()
+            }
+            if (editable && commandIssue != null) {
+                Text(commandIssue, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            } else if (commandSuggestions.isNotEmpty()) {
+                SlashCommandSuggestions(commandSuggestions) { name ->
+                    if (sessionCommand(name)?.opensPanel == true && (name != "/permissions" || online)) openPanel(name)
+                    else onCommand(name)
+                }
+            }
             val commandAction = command != null
             val queueable = hasContent && inputDraft.attachments.all { it.state == "ready" } && edit == null
             // While a turn runs, the round button always stops it. Anything typed meanwhile is
@@ -235,7 +273,8 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
             if (running && inputDraft.delivery == "sending") LinearProgressIndicator(Modifier.fillMaxWidth())
             if (running && editable && (commandAction || queueable)) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
-                if (commandAction) TextButton(onClick = { haptic(false); onSend() }, enabled = online && !stopping) {
+                if (commandAction) TextButton(onClick = { haptic(false); submit() },
+                    enabled = commandIssue == null && (command?.opensPanel == true || online && !stopping)) {
                     Text(tr(R.string.ui_run_slash_command))
                 } else {
                     TextButton(onClick = { haptic(false); onSteer() }, enabled = online && !stopping,
@@ -269,7 +308,13 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                         }
                         Icon(WorkbenchIcons.ExpandMore, null, Modifier.padding(start = 2.dp).size(14.dp))
                     }
-                    val enabled = if (running) online && !stopping else editable && online && inputDraft.attachments.all { it.state == "ready" } && hasContent && (edit == null || revision?.canResend == true)
+                    val enabled = when {
+                        running -> online && !stopping
+                        commandIssue != null -> false
+                        command?.opensPanel == true -> editable
+                        else -> editable && online && inputDraft.attachments.all { it.state == "ready" } &&
+                            hasContent && (edit == null || revision?.canResend == true)
+                    }
                     val sendLabel = tr(when {
                         stopping -> R.string.ui_stopping_task
                         running -> R.string.ui_stop_task
@@ -279,7 +324,7 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                         else -> R.string.ui_send_message
                     })
                     val sendInteractionSource = remember { MutableInteractionSource() }
-                    IconButton(onClick = { haptic(true); if (running) onStop() else onSend() }, enabled = enabled,
+                    IconButton(onClick = { haptic(true); if (running) onStop() else submit() }, enabled = enabled,
                         interactionSource = sendInteractionSource,
                         modifier = Modifier.size(48.dp).workbenchPressScale(enabled, sendInteractionSource)
                             .semantics { contentDescription = sendLabel }) {
@@ -359,23 +404,35 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .7f)),
     ) {
-        Column(Modifier.padding(vertical = 4.dp)) {
-            Text(tr(R.string.ui_slash_commands), Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // Keep the editor and the stop button visible above a phone keyboard, even for all five choices.
+        val single = commands.size == 1
+        val scroll = key(commands) { rememberScrollState() }
+        Row(if (single) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll)) {
             commands.forEach { command ->
-                val description = tr(if (command == "/plan") R.string.ui_slash_plan_description else R.string.ui_slash_goal_description)
+                val description = tr(when (command) {
+                    "/plan" -> R.string.ui_slash_plan_description
+                    "/goal" -> R.string.ui_slash_goal_description
+                    "/status" -> R.string.slash_status_description
+                    "/permissions" -> R.string.slash_permissions_description
+                    else -> R.string.slash_model_description
+                })
                 Surface(
                     onClick = { onCommand(command) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    modifier = if (single) Modifier.fillMaxWidth() else Modifier.semantics {
+                        contentDescription = "$command · $description"
+                    },
                     color = Color.Transparent,
                     shape = MaterialTheme.shapes.small,
                 ) {
-                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Text(command, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Text(description, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Icon(WorkbenchIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (single) {
+                            Spacer(Modifier.width(12.dp))
+                            Text(description, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(WorkbenchIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }

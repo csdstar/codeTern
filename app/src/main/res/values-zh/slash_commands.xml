@@ -1,0 +1,8 @@
+<resources>
+    <string name="slash_cli_only">CodeTern 暂不支持在对话中使用 %1$s。草稿已保留。</string>
+    <string name="slash_no_arguments">请单独输入 %1$s 打开面板。当前草稿未发送。</string>
+    <string name="slash_permissions_offline">请先重新连接会话，再修改权限。</string>
+    <string name="slash_status_description">查看上下文与账户额度</string>
+    <string name="slash_permissions_description">查看审批与沙箱设置</string>
+    <string name="slash_model_description">选择模型与推理强度</string>
+</resources>

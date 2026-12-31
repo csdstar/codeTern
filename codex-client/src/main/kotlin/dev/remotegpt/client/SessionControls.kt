@@ -2,26 +2,45 @@ package dev.remotegpt.client
 
 import kotlinx.serialization.json.*
 
-/** Only exact, supported command names are interpreted; paths and code remain text. */
-data class SessionCommand(val name: String, val argument: String)
+/** A recognized client command must never fall through to a prompt or queued turn. */
+data class SessionCommand(val name: String, val argument: String) {
+    val supported get() = name in supportedSessionCommands
+    val opensPanel get() = name in panelCommands
+}
 
-/** Commands handled by the client before a message is sent to the App Server. */
-val supportedSessionCommands = listOf("/plan", "/goal")
+private val panelCommands = listOf("/status", "/permissions", "/model")
+val supportedSessionCommands = listOf("/plan", "/goal") + panelCommands
+
+// Exact built-in names and aliases from codex-rs/tui/src/slash_command.rs (0.165–0.180).
+// These actions belong to the CLI. Recognize them for a helpful refusal, never for completion.
+private val cliOnlyCommands = setOf(
+    "/presets", "/daybreak", "/ide", "/keymap", "/vim", "/setup-default-sandbox", "/experimental",
+    "/approve", "/memories", "/skills", "/import", "/hooks", "/review", "/rename", "/new", "/archive",
+    "/delete", "/resume", "/fork", "/worktree", "/app", "/init", "/compact", "/config", "/recap",
+    "/voice", "/persistent", "/agents", "/dot", "/side", "/btw", "/copy", "/export", "/raw", "/tui",
+    "/diff", "/mention", "/daemon", "/rc", "/remote", "/warnings", "/cd", "/pwd", "/cwd", "/usage",
+    "/debug-config", "/title", "/statusline", "/theme", "/pets", "/pet", "/mcp", "/apps", "/plugins",
+    "/logout", "/quit", "/exit", "/feedback", "/rollout", "/ps", "/stop", "/clean", "/clear",
+    "/test-approval", "/subagents", "/debug-m-drop", "/debug-m-update",
+)
 
 fun sessionCommand(text: String): SessionCommand? {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty() || !trimmed.startsWith('/')) return null
-    val match = Regex("^(/\\S+)(?:\\s+(.*))?$", setOf(RegexOption.DOT_MATCHES_ALL)).matchEntire(trimmed) ?: return null
-    val name = match.groupValues[1].lowercase()
-    return if (name in supportedSessionCommands) SessionCommand(name, match.groupValues.getOrElse(2) { "" }.trim()) else null
+    val input = text.trimStart()
+    if (!input.startsWith('/')) return null
+    val end = input.indexOfFirst(Char::isWhitespace).takeIf { it >= 0 } ?: input.length
+    val token = input.substring(0, end).lowercase()
+    val name = if (token == "/approvals") "/permissions" else token
+    if (name !in supportedSessionCommands && name !in cliOnlyCommands) return null
+    return SessionCommand(name, input.substring(end).trim())
 }
 
-/** Returns command completions only while the first token is being typed. */
+/** Never overwrite trailing arguments, paths or ordinary prose with a completion. */
 fun sessionCommandSuggestions(text: String): List<String> {
     val input = text.trimStart()
-    if (!input.startsWith('/') || input.contains(Regex("\\s"))) return emptyList()
-    return supportedSessionCommands.filter { it.startsWith(input.lowercase()) }
+    if (!input.startsWith('/') || input.any(Char::isWhitespace)) return emptyList()
+    return supportedSessionCommands.filter { it.startsWith(input, ignoreCase = true) }
 }
+
 data class ThreadGoal(val objective: String, val status: String, val tokenBudget: Long?, val tokensUsed: Long)
 fun parseThreadGoal(value: JsonElement?): ThreadGoal? {
     val obj = value as? JsonObject ?: return null
