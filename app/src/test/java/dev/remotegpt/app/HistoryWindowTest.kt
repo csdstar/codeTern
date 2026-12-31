@@ -43,6 +43,7 @@ class HistoryWindowTest {
         lateinit var incoming: (String) -> Unit
         val sent = mutableListOf<JsonObject>()
         var page: JsonObject? = null
+        var head: JsonObject? = null
         var drop = false
         override suspend fun connect(onMessage: (String) -> Unit, onClosed: (Throwable?) -> Unit) {
             incoming = onMessage
@@ -54,7 +55,7 @@ class HistoryWindowTest {
             else {
                 sent += msg
                 if (drop) return
-                requireNotNull(page)
+                head?.takeIf { msg.obj("params").string("itemsView") == "notLoaded" } ?: requireNotNull(page)
             }
             incoming(jsonObject("id" to msg["id"], "result" to response).toString())
         }
@@ -124,6 +125,71 @@ class HistoryWindowTest {
             assertEquals(cached.items, page.body.items)
             assertFalse(page.verified)
             assertEquals("4", mock.sent.last().obj("params").string("limit"))
+        }
+    }
+
+    @Test fun interruptedOlderReadUsesOnlyTheRevalidatedCursorAfterReconnect() = runTest {
+        fun page(id: String, cursor: String?) = buildJsonObject {
+            cursor?.let { put("nextCursor", it) }
+            putJsonArray("data") { addJsonObject {
+                put("id", id); put("status", "completed")
+                putJsonArray("items") { addJsonObject {
+                    put("id", "reply"); put("type", "agentMessage"); put("text", id)
+                } }
+            } }
+        }
+        val old = Timeline.history("t", page("rolled-back", "old"), summary = true)
+        val first = Replies()
+        RpcClient(first).use { rpc ->
+            rpc.connect()
+            first.drop = true
+            val window = HistoryWindow(CodexApi(rpc))
+            window.applied("t", 1)
+            val read = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { window.read(old, true, true, false, false) }
+            }
+            assertEquals("old", first.sent.single().obj("params").string("cursor"))
+            rpc.invalidate()
+            assertTrue(read.await().exceptionOrNull() is ClientStateException)
+        }
+        val second = Replies()
+        RpcClient(second).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            assertFalse(window.sameGeneration("t", 1))
+            second.page = page("latest", "fresh")
+            val head = window.read(old, false, true, true, false, reset = true)
+            val current = head.refresh(old, old, reset = true)
+            window.applied("t", 1)
+            second.page = page("earlier", null)
+            val older = window.read(current, true, true, false, false)
+            val restored = Timeline.older(current, older.body)
+            assertEquals(listOf("earlier", "latest"), restored.items.map { it.text })
+            assertNull(restored.nextCursor)
+            assertEquals(listOf(null, "fresh"), second.sent.map { it.obj("params").string("cursor") })
+            assertTrue(second.sent.all { it.string("method") == "thread/turns/list" })
+        }
+    }
+
+    @Test fun ownerConfirmsAnEmptyRollbackBeforeReplacingKnownHistory() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            val old = Timeline.history("t", fixture(true))
+            val empty = jsonObject("data" to JsonArray(emptyList()))
+            mock.page = empty
+            mock.head = fixture(false)
+            val rejected = runCatching { window.read(old, false, false, true, false) }
+            assertTrue(rejected.exceptionOrNull() is IllegalStateException)
+            mock.head = empty
+            val confirmed = window.read(old, false, false, true, false)
+            assertEquals(Conversation("t"), confirmed.refresh(old, old, reset = false))
+            val blank = window.read(Conversation("t"), false, false, false, false)
+            assertEquals(Conversation("t"), blank.body)
+            assertEquals(listOf("summary", "notLoaded", "summary", "notLoaded", "summary"),
+                mock.sent.map { it.obj("params").string("itemsView") })
+            assertTrue(mock.sent.all { it.string("method") == "thread/turns/list" })
         }
     }
 

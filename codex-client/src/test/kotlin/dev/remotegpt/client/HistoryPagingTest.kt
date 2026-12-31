@@ -140,6 +140,46 @@ class HistoryPagingTest {
         assertTrue(changed.historyTurns.single().summary)
     }
 
+    @Test fun aSavedFinalReplyFollowsLoadedToolsAndKeepsTheCurrentDetailCursor() {
+        val prompt = item("user", "question", "userMessage")
+        val first = entry("t", item("cmd1", "first", "commandExecution"))
+        val second = entry("t", item("cmd2", "second", "commandExecution"))
+        val reply = item("answer", "final")
+        val completed = history(turn("t", items = listOf(prompt, reply)))
+        for (status in listOf("interrupted", "inProgress")) {
+            val initial = history(turn("t", status, items = listOf(prompt)))
+            val part = Timeline.mergeTurnItems(initial, initial, "t", details(entry("t", prompt), first, cursor = "next"))
+            val poll = Timeline.refresh(part, part, completed)
+            assertEquals(listOf("user", "cmd1", "answer"), poll.items.map { it.id })
+            assertEquals("next", poll.historyTurns.single().nextCursor)
+            assertEquals(2, poll.historyTurns.single().detailCount)
+            assertNull(poll.activeTurn)
+            assertEquals(poll, Timeline.refresh(poll, poll, completed))
+            val loaded = Timeline.mergeTurnItems(poll, poll, "t", details(second, entry("t", reply)))
+            assertEquals(listOf("user", "cmd1", "cmd2", "answer"), loaded.items.map { it.id })
+            assertFalse(loaded.historyTurns.single().summary)
+            assertEquals(completed, Timeline.refresh(part, part, completed, reset = true))
+
+            val expanded = Timeline.mergeTurnItems(initial, initial, "t", details(entry("t", prompt), first))
+            val recheck = Timeline.refresh(expanded, expanded, completed)
+            assertEquals(poll.items, recheck.items)
+            assertTrue(recheck.historyTurns.single().summary)
+            assertTrue(recheck.historyTurns.single().recheckingDetails)
+            assertEquals(recheck, Timeline.refresh(recheck, recheck, completed))
+            val reread = details(entry("t", prompt), first, second, entry("t", reply))
+            assertEquals(loaded, Timeline.mergeTurnItems(recheck, recheck, "t", reread))
+        }
+    }
+
+    @Test fun aReplacedPromptCannotReuseAnObserverContinuation() {
+        val prompt = item("user", "question", "userMessage")
+        val initial = history(turn("t", "interrupted", items = listOf(prompt)))
+        val part = Timeline.mergeTurnItems(initial, initial, "t", details(entry("t", prompt),
+            entry("t", item("cmd", "partial", "commandExecution")), cursor = "next"))
+        val edited = history(turn("t", items = listOf(item("user", "edited", "userMessage"), item("new", "reply"))))
+        assertEquals(edited, Timeline.refresh(part, part, edited))
+    }
+
     @Test fun lazyOutputPreservesUnicodeAnsiAndLineEndingsAndInlineFailures() {
         val text = "命令结果🙂\tvalue\u001b[32m✓\u001b[0m\r\n".repeat(2600) + "tail\n"
         assertEquals(93_605, text.toByteArray().size)
@@ -248,6 +288,8 @@ class HistoryPagingTest {
         val fresh = history(empty, turn("latest"), cursor = "new")
         assertEquals(all, Timeline.refresh(all, all, fresh))
         assertFailsWith<IllegalStateException> { Timeline.older(latest, history(empty, cursor = "p")) }
+        assertFailsWith<IllegalStateException> { Timeline.older(latest, history(turn("first"), cursor = "p")) }
+        assertFailsWith<IllegalStateException> { Timeline.older(latest, history(cursor = "q")) }
         assertFailsWith<IllegalStateException> { Timeline.older(latest, history(turn("latest"), empty)) }
         assertFailsWith<IllegalArgumentException> { Timeline.older(latest, prefix.copy(threadId = "another")) }
     }

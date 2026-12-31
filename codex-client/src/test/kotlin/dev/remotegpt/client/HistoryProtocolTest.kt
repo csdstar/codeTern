@@ -241,6 +241,34 @@ class HistoryProtocolTest {
         }
     }
 
+    @Test fun latestHeaderDistinguishesAnExhaustedWindowFromMalformedData() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            suspend fun latest(response: JsonObject): Result<JsonObject?> {
+                val read = async { runCatching { api.latestTurnStatus("t") } }
+                testScheduler.runCurrent()
+                val request = transport.sent.last()
+                assertEquals("thread/turns/list", request.string("method"))
+                assertEquals("notLoaded", request.obj("params").string("itemsView"))
+                assertEquals("1", request.obj("params").string("limit"))
+                transport.respond(request, response)
+                return read.await()
+            }
+            val row = jsonObject("id" to str("one"), "status" to str("completed"))
+            val empty = JsonArray(emptyList())
+            for (bad in listOf(jsonObject(), jsonObject("data" to JsonNull),
+                jsonObject("data" to JsonArray(listOf(JsonNull))),
+                jsonObject("data" to JsonArray(listOf(row, row))),
+                jsonObject("data" to empty, "nextCursor" to str("more")))) {
+                assertIs<IllegalStateException>(latest(bad).exceptionOrNull())
+            }
+            assertNull(latest(jsonObject("data" to empty, "nextCursor" to JsonNull)).getOrThrow())
+            assertEquals(row, latest(jsonObject("data" to JsonArray(listOf(row)))).getOrThrow())
+        }
+    }
+
     @Test fun observerOnlyDropsTheLastBodyWhenAnIndependentHeaderReadConfirmsZeroTurns() = runTest {
         val transport = FixtureTransport()
         RpcClient(transport).use { rpc ->
@@ -272,6 +300,44 @@ class HistoryProtocolTest {
             respond("summary", empty)
             respond("notLoaded", empty)
             assertEquals(Conversation("t"), rolledBack.await().getOrThrow())
+        }
+    }
+
+    @Test fun observerValidatesEmptyProjectedTurnsIndependentlyOfNeighboringMessages() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            fun page(olderReply: Boolean = false, latestView: String = "summary") = buildJsonObject {
+                putJsonArray("data") {
+                    for (id in listOf("b", "a")) addJsonObject {
+                        put("id", id); put("status", "completed")
+                        put("itemsView", if (id == "b") latestView else "summary")
+                        putJsonArray("items") {
+                            if (id == "a" && olderReply) addJsonObject {
+                                put("id", "reply"); put("type", "agentMessage"); put("text", "older")
+                            }
+                        }
+                    }
+                }
+            }
+            suspend fun refresh(current: Conversation, response: JsonObject): Result<Conversation> {
+                val read = async { runCatching {
+                    val raw = api.savedHistory("t", current, append = false, polling = false, summary = true)
+                    Timeline.refresh(current, current, Timeline.history("t", raw, summary = true))
+                } }
+                testScheduler.runCurrent()
+                transport.respond(transport.sent.last(), response)
+                return read.await()
+            }
+            val tools = Conversation("t",
+                items = listOf("a", "b").map { TimelineItem("cmd", it, "commandExecution", "done", true) },
+                historyTurns = listOf("a", "b").map { HistoryTurn(it, "completed", summary = false) })
+            assertEquals(tools, refresh(tools, page()).getOrThrow())
+            val replies = tools.copy(items = tools.items.map { it.copy(kind = "agentMessage") })
+            assertIs<IllegalStateException>(refresh(replies, page(olderReply = true)).exceptionOrNull())
+            assertIs<IllegalStateException>(refresh(tools, page(true, "full")).exceptionOrNull())
+            assertEquals(List(3) { "thread/turns/list" }, transport.sent.drop(2).map { it.string("method") })
         }
     }
 

@@ -1775,11 +1775,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 val summary = rt.observedThreads[id] ?: summary(host, id) ?: withTimeout(8_000) {
                     threadSummary(rt.api.read(id).obj("thread"))
                 }
-                val turn = withTimeout(8_000) { rt.api.latestTurnStatus(id) } ?: return@withPermit
-                val turnId = turn.string("id")?.takeIf { it.isNotBlank() } ?: return@withPermit
-                val rawStatus = turn.string("status") ?: return@withPermit
-                if (rawStatus !in setOf("inProgress", "completed", "failed", "interrupted")) return@withPermit
-                val status = if (read == ResultRead.STATUS_ONLY) snapshotStatus(rawStatus) else rawStatus
+                val turn = withTimeout(8_000) { rt.api.latestTurnStatus(id) }
                 if (runtimes[host] !== rt || ui(host).results[id] != before ||
                     (rt.statusVersions[id] ?: 0) != version || ui(host).threadListRevision != revision) return@withPermit
                 if (readScope() != read) {
@@ -1787,6 +1783,25 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     rt.polls.hint(id, SystemClock.elapsedRealtime(), immediate = true)
                     return@withPermit
                 }
+                if (turn == null) {
+                    // A peer can roll back the last turn without sending a completion event.
+                    // Repair through the normal history lock, never attach or drain a queue here.
+                    val current = ui(host)
+                    if (read == ResultRead.NORMAL && rt.sessions.isSubscribed(id) && !summary.awaitingFirstMessage &&
+                        (before != null || current.conversations[id]?.hasKnownTurns == true)) {
+                        rt.sessions.dirty(id)
+                        if (current.selectedThread == id && !current.loadingHistory) {
+                            synchronizeHistory(host, id, rt, polling = true)
+                            changedStatus = ui(host).results[id] != before
+                        }
+                    }
+                    confirmed = true
+                    return@withPermit
+                }
+                val turnId = turn.string("id")?.takeIf { it.isNotBlank() } ?: return@withPermit
+                val rawStatus = turn.string("status") ?: return@withPermit
+                if (rawStatus !in setOf("inProgress", "completed", "failed", "interrupted")) return@withPermit
+                val status = if (read == ResultRead.STATUS_ONLY) snapshotStatus(rawStatus) else rawStatus
                 confirmed = true
                 val observed = summary.copy(status = if (status == "inProgress") "active" else "idle", awaitingFirstMessage = false)
                 rt.observedThreads[id] = observed
