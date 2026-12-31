@@ -128,6 +128,49 @@ class HistoryWindowTest {
         }
     }
 
+    @Test fun interruptedOlderReadUsesOnlyTheRevalidatedCursorAfterReconnect() = runTest {
+        fun page(id: String, cursor: String?) = buildJsonObject {
+            cursor?.let { put("nextCursor", it) }
+            putJsonArray("data") { addJsonObject {
+                put("id", id); put("status", "completed")
+                putJsonArray("items") { addJsonObject {
+                    put("id", "reply"); put("type", "agentMessage"); put("text", id)
+                } }
+            } }
+        }
+        val old = Timeline.history("t", page("rolled-back", "old"), summary = true)
+        val first = Replies()
+        RpcClient(first).use { rpc ->
+            rpc.connect()
+            first.drop = true
+            val window = HistoryWindow(CodexApi(rpc))
+            window.applied("t", 1)
+            val read = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { window.read(old, true, true, false, false) }
+            }
+            assertEquals("old", first.sent.single().obj("params").string("cursor"))
+            rpc.invalidate()
+            assertTrue(read.await().exceptionOrNull() is ClientStateException)
+        }
+        val second = Replies()
+        RpcClient(second).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            assertFalse(window.sameGeneration("t", 1))
+            second.page = page("latest", "fresh")
+            val head = window.read(old, false, true, true, false, reset = true)
+            val current = head.refresh(old, old, reset = true)
+            window.applied("t", 1)
+            second.page = page("earlier", null)
+            val older = window.read(current, true, true, false, false)
+            val restored = Timeline.older(current, older.body)
+            assertEquals(listOf("earlier", "latest"), restored.items.map { it.text })
+            assertNull(restored.nextCursor)
+            assertEquals(listOf(null, "fresh"), second.sent.map { it.obj("params").string("cursor") })
+            assertTrue(second.sent.all { it.string("method") == "thread/turns/list" })
+        }
+    }
+
     @Test fun ownerConfirmsAnEmptyRollbackBeforeReplacingKnownHistory() = runTest {
         val mock = Replies()
         RpcClient(mock).use { rpc ->

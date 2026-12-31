@@ -288,6 +288,8 @@ class HistoryPagingTest {
         val fresh = history(empty, turn("latest"), cursor = "new")
         assertEquals(all, Timeline.refresh(all, all, fresh))
         assertFailsWith<IllegalStateException> { Timeline.older(latest, history(empty, cursor = "p")) }
+        assertFailsWith<IllegalStateException> { Timeline.older(latest, history(turn("first"), cursor = "p")) }
+        assertFailsWith<IllegalStateException> { Timeline.older(latest, history(cursor = "q")) }
         assertFailsWith<IllegalStateException> { Timeline.older(latest, history(turn("latest"), empty)) }
         assertFailsWith<IllegalArgumentException> { Timeline.older(latest, prefix.copy(threadId = "another")) }
     }

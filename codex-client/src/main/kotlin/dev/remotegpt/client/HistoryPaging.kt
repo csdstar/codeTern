@@ -72,8 +72,8 @@ internal fun prependHistory(current: Conversation, page: Conversation): Conversa
     check(incoming.drop(prefix.size).map { it.id } == turns.take(incoming.size - prefix.size).map { it.id }) {
         "History changed while loading older turns"
     }
-    check(prefix.isNotEmpty() || page.nextCursor == null || page.nextCursor != current.nextCursor) {
-        "Repeated history cursor"
+    check(page.nextCursor == null || incoming.isNotEmpty() && page.nextCursor != current.nextCursor) {
+        "History cursor did not advance"
     }
     return Timeline.normalized(current.copy(
         items = page.items.filterNot { it.turnId in ids } + current.items,

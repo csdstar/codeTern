@@ -397,8 +397,10 @@ class ProtocolTest {
             current = Timeline.refresh(current, current, Timeline.history("locked", changed.await()))
             assertEquals(listOf("a", "b", "c", "d"), current.items.map { it.turnId })
             val more = async { api.savedHistory("locked", current, append = true, polling = false) }
-            respond(20, page("start"), "older")
-            assertEquals("start", Timeline.older(current, Timeline.history("locked", more.await())).items.first().turnId)
+            respond(20, JsonObject(page("start") - "nextCursor"), "older")
+            val complete = Timeline.older(current, Timeline.history("locked", more.await()))
+            assertEquals("start", complete.items.first().turnId)
+            assertNull(complete.nextCursor)
             for (incomplete in listOf(jsonObject(), page(), jsonObject("data" to JsonArray(listOf(jsonObject("id" to str("d"))))))) {
                 val failed = async { runCatching { api.savedHistory("locked", current, append = false, polling = false) } }
                 respond(20, incomplete)
