@@ -19,18 +19,8 @@ fun ThreadSummary.withSettingsUpdate(params: JsonObject): ThreadSummary {
         nextModel != model -> null
         else -> reasoningEffort
     }
-    val approval = when {
-        "approvalPolicy" !in settings -> approvalPolicy
-        "granular" in settings.obj("approvalPolicy") -> null
-        else -> parseApprovalPolicy(settings)
-    }
-    val rawSandbox = settings["sandboxPolicy"] as? JsonObject
-    val sandbox = when {
-        "sandboxPolicy" !in settings -> sandboxPolicy
-        // A malformed v2 type must not fall back to a secondary legacy mode.
-        rawSandbox != null && "type" in rawSandbox && rawSandbox.string("type") == null -> null
-        else -> parseSandboxPolicy(settings)
-    }
+    val approval = if ("approvalPolicy" in settings) parseApprovalPolicy(settings) else approvalPolicy
+    val sandbox = if ("sandboxPolicy" in settings) parseSandboxPolicy(settings) else sandboxPolicy
     if (nextModel == model && nextEffort == reasoningEffort && approval == approvalPolicy && sandbox == sandboxPolicy)
         return this
     return copy(model = nextModel, reasoningEffort = nextEffort, approvalPolicy = approval, sandboxPolicy = sandbox)

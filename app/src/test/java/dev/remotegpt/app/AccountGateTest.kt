@@ -1,6 +1,8 @@
 package dev.remotegpt.app
 
 import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.ModelOption
+import dev.remotegpt.client.ThreadSummary
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
@@ -22,7 +24,7 @@ class AccountGateTest {
             if (ready && binds.single() == "previous") sent += "thread/resume"
         }
         assertFalse(gate.ready)
-        assertEquals(AccountGate.Change.CHECK_AGAIN, gate.updated(routing = false))
+        assertEquals(AccountGate.Change.REVOKE_AND_CHECK_AGAIN, gate.updated(routing = false))
         first.complete("previous")
         owner.complete("replacement")
         reconnect.join()
@@ -50,6 +52,72 @@ class AccountGateTest {
         val offline = AccountGate()
         assertNull(withTimeoutOrNull(150) { offline.verify({ awaitCancellation() }, { fail("late read") }) })
         assertFalse(offline.ready)
+    }
+
+    @Test fun missingOrMalformedAccountCannotRevokeOfflineHistoryOrGrantAccess() {
+        val host = HostProfile(id = "test")
+        fun read(json: String) = host.accountRead(Json.parseToJsonElement(json).jsonObject)
+        listOf(
+            """{}""", """{"account":null}""", """{"requiresOpenaiAuth":true}""",
+            """{"account":null,"requiresOpenaiAuth":"true"}""",
+            """{"account":null,"requiresOpenaiAuth":"false"}""",
+            """{"account":{"type":"unknown"},"requiresOpenaiAuth":false}""",
+            """{"account":{"type":"chatgpt","email":" "},"requiresOpenaiAuth":true}""",
+            """{"account":{"type":"chatgpt"},"userId":123}""",
+        ).forEach { assertSame(it, AccountRead.Unverified, read(it)) }
+        assertSame(AccountRead.SignedOut, read("""{"account":null,"requiresOpenaiAuth":true}"""))
+        val custom = read("""{"account":null,"requiresOpenaiAuth":false}""") as AccountRead.Verified
+        assertNull(custom.account.type)
+        assertEquals(custom, read("""{"requiresOpenaiAuth":false}"""))
+        val chat = read("""{"account":{"type":"chatgpt"},"userId":"a"}""") as AccountRead.Verified
+        assertNotEquals(custom.scope, chat.scope)
+    }
+
+    @Test fun changesDuringBindInvalidateTheTicketButOnlyLoginChangesRevoke() = runTest {
+        val gate = AccountGate()
+        var attempts = 0
+        val accepted = mutableListOf<Int>()
+        assertTrue(gate.verify(read = { ++attempts }) { attempt ->
+            val ticket = gate.generation
+            if (attempt == 1) assertEquals(AccountGate.Change.CHECK_AGAIN, gate.updated(true))
+            if (attempt == 2) assertEquals(AccountGate.Change.REVOKE_AND_CHECK_AGAIN, gate.updated(false))
+            if (ticket == gate.generation) accepted += attempt
+        })
+        assertEquals(listOf(3), accepted)
+    }
+
+    @Test fun switchingAccountsClearsOldCapabilitiesWithoutRewritingDraftsOrOtherHosts() {
+        val option = ModelOption("old", "Old", listOf("high"), "high", true)
+        val before = HostWorkspace(
+            model = option.id, models = listOf(option.id to option.name), modelOptions = listOf(option),
+            collaborationModes = setOf("plan"), goalSupported = true, goalBusy = setOf("t"),
+            modePickerThread = "t", archivingThreads = setOf("t"),
+            drafts = mapOf("t" to Draft("local", delivery = "uncertain", pendingId = "fence")),
+        )
+        assertEquals(HostWorkspace(drafts = before.drafts), before.resetUsage())
+        val undo = ArchiveUndo("host", ThreadSummary("t", "archived", "/test"))
+        val original = WorkbenchState(archiveUndo = undo)
+        assertSame(original, original.withoutArchiveUndo("other"))
+        assertNull(original.withoutArchiveUndo("host").archiveUndo)
+    }
+
+    @Test fun failedLogoutMustFinishBeforeAnAnonymousIdentityCanBindAgain() = runTest {
+        val calls = mutableListOf<String>()
+        var available = false
+        val cleanup = AccountCleanup { host ->
+            calls += host
+            if (!available) throw java.io.IOException("fixture storage unavailable")
+        }
+        assertTrue(runCatching { cleanup.revoke("lab") }.isFailure)
+        cleanup.finish("other")
+        val gate = AccountGate()
+        suspend fun reconnect() = gate.verify({ "lab" }) { cleanup.finish(it) }
+        assertTrue(runCatching { reconnect() }.isFailure)
+        assertFalse(gate.ready)
+        available = true
+        assertTrue(reconnect())
+        cleanup.finish("lab")
+        assertEquals(listOf("lab", "lab", "lab"), calls)
     }
 
     @Test fun anonymousLoginChangeSeparatesKeysWithoutReadingTheKey() {

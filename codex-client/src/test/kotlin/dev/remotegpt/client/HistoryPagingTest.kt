@@ -83,6 +83,21 @@ class HistoryPagingTest {
         assertEquals("live", Timeline.refresh(cached, poll, owner, reset = true).activeTurn)
     }
 
+    @Test fun rollbackToZeroRemovesOldItemsAndCursorsButKeepsAnInFlightTurn() {
+        val old = history(turn("past"), turn("active", "inProgress"), cursor = "removed")
+        val empty = history()
+        for (reset in listOf(false, true)) {
+            assertEquals(empty, Timeline.refresh(old, old, empty, reset = reset))
+            val started = Timeline.notification(old, "turn/started", event("new", "inProgress"))
+            val live = Timeline.notification(started, "item/agentMessage/delta", delta("new", "live"))
+            val merged = Timeline.refresh(old, live, empty, reset = reset)
+            assertNull(merged.nextCursor)
+            assertEquals("new", merged.activeTurn)
+            assertEquals(listOf("new"), merged.historyTurns.map { it.id })
+            assertEquals(listOf("live"), merged.items.map { it.text })
+        }
+    }
+
     @Test fun turnCompletionDuringResumeDoesNotCertifyTheOldProvisionalBody() {
         val cached = history(turn("a"), turn("b", "inProgress", "full", listOf(item("partial", "obsolete"))))
         val failed = Timeline.notification(cached, "turn/completed", event("b", "failed"))

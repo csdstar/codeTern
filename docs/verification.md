@@ -14,6 +14,7 @@ Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。首次运行需要联网获�
 
 - [独立测试脚本](../scripts/host-ui.gradle)只影响指定的 Gradle 调用。它把选中的离线 Android 测试原样复制到构建目录，使用 AndroidJUnit4 在 Robolectric 上运行。测试覆盖模型和强度、问答、公式和跨块选择、归档手势、补丁、搜索和执行状态等。脚本不执行真实服务器或设备集成用例。
 - 通过 `--tests '*UserQuestionsDeviceTest'` 或 `--tests '*ConversationLayoutDeviceTest'` 限定某个测试类。在不加过滤的情况下，测试报告生成在 `app/build/reports/tests/testDebugUnitTest/index.html`，四张界面示例生成在 `app/build/reports/host-ui/`。
+- `CodexStatusDeviceTest` 和 `HistoryControlsDeviceTest` 检查权限显示、离线提示、分页与延迟输出。`CodeTernMigrationDeviceTest` 和 `HistoryStoreDeviceTest` 复用固定的 v3 数据库结构、Room 迁移与实际正文加密代码。主机专用的 `HistoryTestPlatform` 只在 JVM 内生成临时测试密钥。设备测试始终调用 QA 包的 Android Keystore。主机通过不能证明原签名覆盖安装或硬件密钥访问正常。
 - 电脑上的预览使用实色标题栏。系统放大镜、GPU 模糊以及 Windows 上的 Android 文件分享路径交给设备测试覆盖。实际输入法、系统授权、锁屏通知、语音服务和升级后的本机密钥访问也需要设备验证。
 - 已缓存依赖时，可以用 `--offline -PhostAndroidJars=/path/to/android-jars` 指定预先准备的 Robolectric Android 运行时 JAR 目录。此目录需要匹配当前 Robolectric 版本及测试和编译所用的 Android API。
 
@@ -54,6 +55,20 @@ python3 scripts/qa_apks.py debug
 - `UserQuestionsTest`、`QuestionFormTest`、`AsyncQuestionsTest` 和 `ProtocolTest` 检查逐题回答、显式跳过、普通与保密状态恢复、异步题号、部分跳过、回执轮次错误、草稿恢复竞态、旧历史和重复发送。用 `UserQuestionsDeviceTest` 检查选择、折叠、重建、多题导航、单行与换行布局，以及任务提前结束后未确认文字能否复制。设备复核时还需检查键盘弹出、窄屏和语音入口的可用性。
 - `ConversationSearchTest`、`RenderedSelectionTest` 覆盖查找定位和部分渲染内容的复制。设备复核时搜索折叠命令内的关键词，再跨段选择公式、普通文字和代码，核对复制结果不含隐藏行。
 
+## 云端复现历史读取与断流
+
+在没有 Unix Socket 的环境中，可以用 Codex 0.180.0 原生可执行文件启动临时本机服务。以下示例只监听 `127.0.0.1` 上由系统分配的端口，为每个服务生成一次性令牌，使用临时目录和本机模拟回复。不要传入已有会话或用户数据目录。
+
+```sh
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+python3 -B scripts/history_benchmark.py --loopback --codex /path/to/native/codex \
+  --turns 2 208 --output-kib 32 --latency-ms 150 --kib-per-second 256
+```
+
+去掉 `--loopback` 时仍通过隔离 Unix Socket 和官方代理测试。每轮生成两条命令输出，默认各 32 KiB。首屏比较全文 20 轮与摘要 4 轮两种请求，不能单独归因于摘要压缩。脚本在目标响应帧中途断开本次客户端，重连时重新读取轮头，随后逐页比对轮次顺序、问答、工具输出与游标。最后一条长会话摘要结果应有 `matches_full=true`、`verified_turns=208`。任何校验失败都会以非零状态退出。
+
+`ms` 从单次恢复请求开始计时，`rx + tx` 是该次统计的 WebSocket 收发字节。`including_disconnect_bytes` 加上前次断开的部分传输。握手、初始化、额外的全页校验、SSH、手机渲染和系统缓冲不在统计范围内。
+
 ## SSH 与 App Server 集成
 
 Linux 测试主机需要 Python 3、OpenSSH 客户端和服务端，以及兼容版本的 Codex CLI。处理压缩模型请求时需要 Python `zstandard` 包。
@@ -64,10 +79,13 @@ python3 scripts/probe.py --exercise       # 独立 daemon：审批、接续和�
 python3 scripts/question_probe.py         # 独立 daemon：提问、回答、重连和多端同步
 python3 scripts/ssh_fixture.py            # 经两级 SSH 跳板运行协议流程
 python3 scripts/ssh_fixture.py --jvm      # Kotlin SSH、SFTP、PTY 集成测试
+python3 scripts/ssh_fixture.py --jvm --transport-only  # 无 Codex daemon 时的 SSH 子集
 python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 ```
 
-集成脚本创建临时 SSH 密钥、高端口服务和独立 Codex 数据目录，并用本地 Responses fixture 提供确定性模型响应。测试结束后清理临时服务和目录。只读的 `probe.py` 使用当前 daemon，其余流程由脚本创建测试环境。
+若运行环境无法创建 Unix Socket，可单独使用 `--jvm --transport-only`。该模式在回环地址上启动三个临时 OpenSSH 服务，无需 Codex CLI。仅选择两个 SFTP 用例、项目目录 PTY 用例、错误口令和拒绝主机密钥用例。如果系统 OpenSSH 本身也无法分配伪终端，可显式运行 `python3 scripts/ssh_fixture.py --jvm --transport-only --no-pty` 单独检查剩下的 4 项。两个子集都会检查 XML 报告，缺项、失败或跳过均会报错。子集不会自动降级。其余 5 项依赖守护进程或代理，发布前还需运行完整 `--jvm`。
+
+完整集成脚本创建临时 SSH 密钥、高端口服务和独立 Codex 数据目录，并用本地 Responses fixture 提供确定性模型响应。测试结束后清理临时服务和目录。只读的 `probe.py` 使用当前 daemon，其余流程由脚本创建测试环境。
 
 `ssh_fixture.py` 同时运行审批与问答探针；问答探针仅在私有 fixture 中启用 `default_mode_request_user_input`，不改动用户配置。`UserQuestionsDeviceTest` 验证明确选择后提交、自由输入、页面恢复、秘密答案不保存和历史问答展示。
 

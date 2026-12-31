@@ -59,13 +59,14 @@ class SessionSync {
     }
 
     /** Coalesce identical repairs. An invalidation arriving during a read remains dirty.
-     * Older pages use the same lock but never claim that the latest history is current. */
-    suspend fun history(id: String, more: Boolean = false, read: suspend () -> Boolean) {
+     * Older pages and read-only snapshots share the lock but have no subscription to repair.
+     * In particular, a one-turn poll must not satisfy a queued manual observer refresh. */
+    suspend fun history(id: String, more: Boolean = false, observing: Boolean = false, read: suspend () -> Boolean) {
         val e = entry(id)
         val generation = e.generation
         e.historyLock.withLock {
             if (generation != e.generation) return
-            if (more) { read(); return }
+            if (more || observing) { read(); return }
             while (e.appliedRevision != e.revision) {
                 val revision = e.revision
                 if (!read() || generation != e.generation) return

@@ -134,7 +134,7 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         val recent = liveById[id]
         val completedDuringRead = recent?.terminal == true && recent.status != oldById[id]?.status
         val expanded = continuous && header.summary && recent != null &&
-            (!recent.summary || recent.nextCursor != null || live.lastTurnEvent?.second == id) &&
+            (!recent.summary || recent.recheckingDetails || recent.nextCursor != null || live.lastTurnEvent?.second == id) &&
             recent.status == header.status &&
             (before.itemsRevision == null || page.itemsRevision == null || before.itemsRevision == page.itemsRevision) &&
             snapshot.isSubsequenceOf(current)
@@ -169,7 +169,7 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         if (previousTurn != null && additions.isEmpty() && turn.terminal) continue
         // Only newly arrived bodies can fill a tail absent from the authoritative page.
         // An old partial item cursor and a polled status do not survive a reset or rollback.
-        turns += turn.copy(summary = true, nextCursor = null, detailCount = 0)
+        turns += turn.copy(summary = true, nextCursor = null, detailCount = 0, recheckingDetails = false)
         items += additions
         if (turn.status == "inProgress" && additions.any { !it.complete }) {
             active = turn.id

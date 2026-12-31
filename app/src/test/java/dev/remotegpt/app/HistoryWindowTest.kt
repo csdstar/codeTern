@@ -127,6 +127,96 @@ class HistoryWindowTest {
         }
     }
 
+    @Test fun staleObserverRetryRebuildsTheWindowBeforeResumingSingleTurnPolling() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            fun turns(n: Int) = buildJsonObject {
+                put("nextCursor", "before-$n")
+                putJsonArray("data") {
+                    repeat(n) { i -> addJsonObject {
+                        put("id", "t-$i"); put("status", "completed")
+                        putJsonArray("items") { addJsonObject {
+                            put("id", "a"); put("type", "agentMessage"); put("text", "body $i")
+                        } }
+                    } }
+                }
+            }
+            val cached = Timeline.history("t", turns(4), summary = true)
+            mock.page = jsonObject()
+            val failed = runCatching { window.read(cached, false, true, true, false) }
+            assertTrue(failed.exceptionOrNull() is IllegalStateException)
+            mock.page = turns(4)
+            val retry = window.read(cached, false, true, true, false, reset = true)
+            val restored = retry.refresh(cached, cached, reset = true)
+            assertEquals(cached, restored)
+            mock.page = turns(1)
+            val poll = window.read(restored, false, true, true, false)
+            assertEquals(restored, poll.refresh(restored, restored, reset = false))
+            assertEquals(listOf("1", "4", "4", "1"), mock.sent.map { it.obj("params").string("limit") })
+            assertTrue(mock.sent.all { it.string("method") == "thread/turns/list" &&
+                it.obj("params").string("itemsView") == "summary" })
+        }
+    }
+
+    @Test fun manualObserverRefreshFindsNewToolsBehindAnUnchangedSummaryAndCanRetry() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val window = HistoryWindow(api)
+            fun details(vararg ids: String) = buildJsonObject {
+                putJsonArray("data") {
+                    ids.forEach { id -> addJsonObject {
+                        put("turnId", "last")
+                        putJsonObject("item") {
+                            put("id", id); put("type", "commandExecution"); put("status", "completed")
+                            put("command", "echo $id"); put("aggregatedOutput", id)
+                        }
+                    } }
+                }
+            }
+            val summary = buildJsonObject {
+                putJsonArray("data") { addJsonObject {
+                    put("id", "last"); put("itemsView", "summary"); put("status", "completed")
+                    putJsonArray("items") {}
+                } }
+            }
+            val base = Timeline.history("t", summary, summary = true)
+            val expanded = Timeline.mergeTurnItems(base, base, "last", details("first"))
+            assertNull(expanded.detailRequest("last"))
+            mock.page = summary
+            for ((observer, polling) in listOf(false to false, true to true)) {
+                val normal = window.read(expanded, false, observer, polling, false)
+                assertNull(normal.recheckDetails)
+                assertEquals(expanded, normal.refresh(expanded, expanded, reset = false))
+            }
+            val manual = window.read(expanded, false, true, false, false)
+            assertEquals("last", manual.recheckDetails)
+            val ready = manual.refresh(expanded, expanded, reset = false)
+            assertEquals(expanded.items, ready.items)
+            val request = requireNotNull(ready.detailRequest("last"))
+            mock.page = details()
+            val failed = runCatching { request.merge(ready, ready, api.readDetail(ready, request, automatic = true)) }
+            assertTrue(failed.exceptionOrNull() is IllegalStateException)
+            mock.page = summary
+            val poll = window.read(ready, false, true, true, false)
+            val afterPoll = poll.refresh(ready, ready, reset = false)
+            assertEquals(expanded.items, afterPoll.items)
+            assertEquals(request, afterPoll.detailRequest("last"))
+            assertFalse(poll.refresh(ready, ready, reset = true).historyTurns.single().recheckingDetails)
+            mock.page = details("first", "second")
+            val refreshed = request.merge(afterPoll, afterPoll, api.readDetail(afterPoll, request))
+            assertEquals(listOf("first", "second"), refreshed.items.map { it.id })
+            assertFalse(refreshed.historyTurns.single().recheckingDetails)
+            assertNull(refreshed.detailRequest("last"))
+            assertEquals(List(3) { "thread/turns/list" } + listOf("thread/items/list", "thread/turns/list", "thread/items/list"),
+                mock.sent.map { it.string("method") })
+            assertEquals(listOf("4", "1", "4", "16", "1", "16"), mock.sent.map { it.obj("params").string("limit") })
+        }
+    }
+
     @Test fun readOnlyPollingAndDetailsUseOnlyHistoryMethodsAndNoReplayedWrites() = runTest {
         val mock = Replies()
         RpcClient(mock).use { rpc ->

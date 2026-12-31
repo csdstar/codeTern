@@ -33,14 +33,36 @@ class Settings(private val context: Context) {
     }
     // The protocol does not identify the owner of an API key. Do not read the key.
     // An explicit login change rotates this local namespace, also across restarts.
-    suspend fun anonymousEpoch(host: String): String =
-        context.settingsStore.data.first()[stringPreferencesKey("account_epoch:$host")].orEmpty()
+    suspend fun anonymousEpoch(host: String, fresh: Boolean): String {
+        val key = stringPreferencesKey("account_epoch:$host")
+        // A crash between Room deactivation and DataStore cleanup can leave an
+        // old epoch behind. Only an active Room binding can authorize reuse.
+        if (!fresh) return context.settingsStore.data.first()[key].orEmpty()
+        val epoch = java.util.UUID.randomUUID().toString()
+        context.settingsStore.edit { it[key] = epoch }
+        return epoch
+    }
+
+    private fun permissionCheckKey(host: String) = stringSetPreferencesKey("permission_checks:$host")
+    suspend fun permissionChecks(host: String): Set<String> =
+        context.settingsStore.data.first()[permissionCheckKey(host)].orEmpty()
+
+    /** Write-ahead marker only. No policy, message or request to replay is stored. */
+    suspend fun permissionCheck(host: String, thread: String, pending: Boolean) {
+        context.settingsStore.edit { prefs ->
+            val key = permissionCheckKey(host)
+            val current = prefs[key].orEmpty()
+            val next = if (pending) current + thread else current - thread
+            if (next.isEmpty()) prefs.remove(key) else prefs[key] = next
+        }
+    }
 
     suspend fun resetAccount(host: String) {
         context.settingsStore.edit { prefs ->
             prefs[stringPreferencesKey("account_epoch:$host")] = java.util.UUID.randomUUID().toString()
             prefs.remove(stringPreferencesKey("thread:$host"))
             prefs.remove(forkProjectsKey(host))
+            prefs.remove(permissionCheckKey(host))
         }
     }
 
@@ -127,6 +149,7 @@ class Settings(private val context: Context) {
             prefs.remove(stringPreferencesKey("projects:${host}"))
             prefs.remove(stringPreferencesKey("account_epoch:$host"))
             prefs.remove(forkProjectsKey(host))
+            prefs.remove(permissionCheckKey(host))
             prefs.remove(stringPreferencesKey("hidden_projects:${host}"))
             prefs.remove(stringPreferencesKey("project:${host}"))
             if (prefs[stringPreferencesKey("active_host")] == host) {

@@ -31,7 +31,9 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 | 初始化、账户、额度、模型 | `initialize`、`initialized`、`account/read`、`account/rateLimits/read`、`model/list` |
 | 会话列表与元数据 | `thread/list`、`thread/loaded/list`、`thread/read`、`thread/name/set` |
 | 新建与订阅 | `thread/start`、`thread/resume` |
-| 历史分页 | `thread/turns/list`，正文使用 `itemsView: full` |
+| 历史分页 | `thread/turns/list`，首屏优先使用 `itemsView: summary`，向上翻页每次 8 轮 |
+| 轮内详情及输出 | `thread/items/list`、`thread/items/read`，成功输出可按需加载 |
+| 权限 | `thread/settings/update`、`thread/settings/updated`，结果不确定时手动核对 `thread/resume` 返回的审批和沙箱设置 |
 | 状态核对 | `thread/turns/list(limit=1, sortDirection=desc, itemsView=notLoaded)` |
 | 归档与恢复 | `thread/archive`、`thread/unarchive` |
 | 对话、排队与引导 | `turn/start`、`turn/interrupt`、`turn/steer`、`thread/queue/*` |
@@ -80,11 +82,13 @@ Android 语音入口通过 [RecognizerIntent](https://developer.android.com/refe
 
 ### 已有会话
 
+新连接先核实账户。`account: null` 与布尔值 `requiresOpenaiAuth: true` 同时出现才确认退出。明确的自定义提供方、API key 等缺少稳定账号标识的连接按登录变更轮换本地缓存标识，不读取密钥。仅工作区路由就绪的通知会触发身份细化。
+
 第一次打开会话时，客户端通过 `thread/resume` 建立订阅并读取历史。同一连接内再次打开时复用订阅和已同步正文。重建连接后重新订阅，并与服务端历史合并。
 
 桌面端或 CLI 与手机连接同一个用户的共享 App Server 时，可订阅同一持久化会话，继续处理原任务和审批。若另一进程持有写入权，沿用 `isThreadWriterConflict()` 识别 `thread/` 或 `turn/` 请求返回的 `already has an active writer`。普通的 `thread-store conflict` 仍按原错误处理。
 
-`ThreadProblem.writerConflict` 标记当前会话只读。仅通过 `thread/turns/list` 读取已保存的消息。打开及手动刷新读取最近一页，前台查看时通常每 6 秒更新最近一轮，轮次变化后再读一页。离开会话后，状态检查仅请求 `itemsView: notLoaded`，沿用既有调度与失败退避。持有者尚未保存的输出、审批及问题可能不可见。其他进程读到的 `interrupted` 可能只表示尚未写完，暂按未知处理。
+`ThreadProblem.writerConflict` 标记当前会话只读。打开及手动刷新优先读取最近 4 轮摘要，附近有阅读位置时可扩大到 16 轮。前台通常每 6 秒用 1 轮摘要探测最新状态。过期或更换连接后直接重读一页。服务端返回空页时，仅在没有后续游标、且另一次 `notLoaded` 查询也证实没有轮次后，才清除旧正文。手动刷新会复核最新一轮已展开的详情，先读最多 16 项。旧协议明确不支持详情接口时，仅允许用户主动请求回退到单轮完整记录。离开会话后，状态检查仅请求 `itemsView: notLoaded`，沿用既有调度与失败退避。持有者尚未保存的输出、审批及问题可能不可见。其他进程读到的 `interrupted` 可能只表示尚未写完，暂按未知处理。
 
 普通 `codex` 通常从新会话开始。普通 `codex resume <ID>` 在 CLI 使用的后端加载旧会话，是否与 CodeTern 使用同一个 daemon 取决于 CLI 版本、启动选项和环境。使用 `--no-daemon` 会启动独立后端。CodeTern 通过 SSH 运行 `codex app-server proxy`，可选 `--sock` 指定控制套接字。手机没有接管终端或复用 CLI 的 PTY。一个 App Server 可以服务多个客户端，同一个持久化会话的写入则由服务端实例持有。不同后端即使共享同一用户、工作目录和 CODEX_HOME，也可能竞争同一个 writer。
 

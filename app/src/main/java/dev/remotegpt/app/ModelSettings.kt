@@ -63,7 +63,7 @@ internal fun ThreadSummary?.editorPermissions() = PermissionSettings(
 internal fun HostWorkspace.canEditSession(thread: String, archived: Boolean): Boolean =
     connection == ConnectionStatus.ONLINE && selectedThread == thread && !archived &&
         thread !in threadProblems && thread !in staleHistory && !loadingHistory &&
-        thread !in historySyncingThreads && thread !in updatingPermissions
+        thread !in historySyncingThreads && thread !in updatingPermissions && thread !in archivingThreads
 
 internal fun HostWorkspace.afterSettings(summary: ThreadSummary): HostWorkspace = copy(
     threads = if (threads.any { it.id == summary.id }) threads.map { if (it.id == summary.id) summary else it }
@@ -77,6 +77,6 @@ internal fun HostWorkspace.pendingPolicyUnknown(thread: String, detail: String):
     val stale = withStaleThread(thread)
     val summary = threads.find { it.id == thread } ?: selectedSummary?.takeIf { it.id == thread }
     val next = if (summary != null) stale.afterSettings(summary.copy(approvalPolicy = null, sandboxPolicy = null)) else stale
-    return next.copy(threadProblems = next.threadProblems + (thread to ThreadProblem(detail, syncFailed = true)),
+    return next.copy(threadProblems = next.threadProblems + (thread to ThreadProblem(detail, syncFailed = true, recheckPermissions = true)),
         updatingPermissions = next.updatingPermissions - thread)
 }

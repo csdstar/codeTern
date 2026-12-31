@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Isolated unprivileged OpenSSH fixtures. Never changes ~/.ssh or system sshd."""
+import argparse
 import contextlib
+from fnmatch import fnmatchcase
 import getpass
 import os
 from pathlib import Path
@@ -9,12 +11,37 @@ import socket
 import subprocess
 import tempfile
 import time
+from xml.etree import ElementTree
 from codex_fixture import isolated_codex
 
 
+NON_PTY_CASES = ("SFTP uploads*", "SFTP creates*", "wrong private key passphrase*", "host key rejection*")
+TRANSPORT_CASES = NON_PTY_CASES + ("project PTY starts*",)
+
+
+def jvm_selectors(cases):
+    if cases is None:
+        return ["--tests", "*SshIntegrationTest"]
+    # Only tests which do not call version(), bootstrap or the control socket.
+    return [arg for case in cases for arg in ("--tests", "*SshIntegrationTest." + case)]
+
+
+def verify_transport_report(report, expected):
+    # Gradle can succeed when one selector no longer matches or a fixture was skipped.
+    cases = ElementTree.parse(report).getroot().findall("testcase")
+    names = [case.get("name", "") for case in cases]
+    if (not expected or len(cases) != len(expected)
+            or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error"))
+            or any(sum(fnmatchcase(name, pattern) for name in names) != 1 for pattern in expected)):
+        raise RuntimeError("Expected all SSH transport tests to run and pass")
+
+
 @contextlib.contextmanager
-def servers(model_provider="fixture_offline"):
-    with isolated_codex(model_provider=model_provider) as codex, tempfile.TemporaryDirectory(prefix="remote-gpt-ssh-") as folder:
+def servers(model_provider="fixture_offline", *, transport_only=False):
+    # Never resolve the user's codex from PATH in a transport-only run.
+    service = (contextlib.nullcontext({"codex": "/bin/false", "data": None})
+               if transport_only else isolated_codex(model_provider=model_provider))
+    with service as codex, tempfile.TemporaryDirectory(prefix="remote-gpt-ssh-") as folder:
         root = Path(folder)
         key = root / "identity"
         host = root / "host"
@@ -83,14 +110,33 @@ LogLevel ERROR
 
 if __name__ == "__main__":
     import sys
-    with servers() as fixture:
-        if "--jvm" in sys.argv:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jvm", action="store_true", help="run Kotlin integration tests")
+    parser.add_argument("--transport-only", action="store_true", help="run the SSH-only JVM subset without a Codex daemon")
+    parser.add_argument("--no-pty", action="store_true", help="explicitly omit the PTY test from the transport-only subset")
+    args = parser.parse_args()
+    if args.transport_only and not args.jvm:
+        parser.error("--transport-only requires --jvm")
+    if args.no_pty and not args.transport_only:
+        parser.error("--no-pty requires --jvm --transport-only")
+    selected = None
+    if args.transport_only:
+        selected = NON_PTY_CASES if args.no_pty else TRANSPORT_CASES
+        print(f"Running {len(selected)} SSH transport checks without Codex. "
+              f"PTY coverage: {'excluded' if args.no_pty else 'included'}.", flush=True)
+    with servers(transport_only=args.transport_only) as fixture:
+        if args.jvm:
             env = os.environ.copy()
             env.update(SSH_FIXTURE_KEY=fixture["key"], SSH_FIXTURE_PORTS=",".join(map(str, fixture["ports"])),
                        SSH_FIXTURE_FINGERPRINT=fixture["fingerprint"], SSH_FIXTURE_USER=getpass.getuser(),
                        SSH_FIXTURE_ED25519=fixture["encrypted_ed25519"], SSH_FIXTURE_RSA=fixture["encrypted_rsa"],
                        SSH_FIXTURE_CODEX=fixture["codex"], SSH_FIXTURE_ROOT=fixture["root"])
-            subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test", "--tests", "*SshIntegrationTest", "--rerun-tasks"], env=env, check=True)
+            subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test",
+                            *jvm_selectors(selected), "--rerun" if args.transport_only else "--rerun-tasks"],
+                           env=env, check=True)
+            if args.transport_only:
+                verify_transport_report("codex-client/build/test-results/test/TEST-dev.remotegpt.client.SshIntegrationTest.xml",
+                                        selected)
         else:
             subprocess.run([sys.executable, "scripts/probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"], "--exercise"], check=True)
             subprocess.run([sys.executable, "scripts/question_probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"]], check=True)

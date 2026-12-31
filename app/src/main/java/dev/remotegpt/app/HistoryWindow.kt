@@ -20,7 +20,19 @@ internal fun Conversation.initialPageLimit(readingTurn: String?): Int {
     return if (distance in 5..16) (distance + 2).coerceAtMost(16) else 4
 }
 
-internal data class HistoryPage(val body: Conversation, val verified: Boolean = false)
+internal data class HistoryPage(
+    val body: Conversation, val verified: Boolean = false, val recheckDetails: String? = null,
+) {
+    fun refresh(before: Conversation, live: Conversation, reset: Boolean): Conversation {
+        val merged = Timeline.refresh(before, live, body, verified = verified, reset = reset)
+        val last = merged.historyTurns.lastOrNull() ?: return merged
+        if (last.id != recheckDetails || last.summary) return merged
+        // A stable summary says nothing about newly saved tools. Keep the visible
+        // rows, but reopen the detail action so a failed read stays retryable.
+        return merged.copy(historyTurns = merged.historyTurns.dropLast(1) + last.copy(summary = true, recheckingDetails = true),
+            itemsRevision = null)
+    }
+}
 
 /** Belongs to exactly one connection. No cursor or subscription proof survives replacement. */
 internal class HistoryWindow(private val api: CodexApi) {
@@ -84,7 +96,7 @@ internal class HistoryWindow(private val api: CodexApi) {
 
     suspend fun read(
         cached: Conversation, append: Boolean, observing: Boolean, polling: Boolean, full: Boolean,
-        readingTurn: String? = null,
+        readingTurn: String? = null, reset: Boolean = false,
     ): HistoryPage {
         val id = cached.threadId
         val before = proofs.remove(id)
@@ -97,11 +109,18 @@ internal class HistoryWindow(private val api: CodexApi) {
         val whole = full && append
         val raw = when {
             whole -> api.history(id, cached.nextCursor, limit = 2)
-            observing -> api.savedHistory(id, cached, append, polling, summary = true, latestLimit = latest)
+            observing -> api.savedHistory(id, cached, append, polling, summary = true, latestLimit = latest,
+                allowPeek = !reset)
             else -> api.historySummary(id, if (append) cached.nextCursor else null, limit = if (append) 8 else latest,
                 allowFullFallback = !polling)
         }
-        return HistoryPage(parse(id, raw, summary = !whole))
+        val page = parse(id, raw, summary = !whole)
+        val recheck = if (observing && !polling && !append && !reset) {
+            val previous = cached.historyTurns.lastOrNull()
+            page.historyTurns.lastOrNull()?.takeIf { it.summary && previous != null &&
+                previous.id == it.id && (!previous.summary || previous.recheckingDetails) }?.id
+        } else null
+        return HistoryPage(page, recheckDetails = recheck)
     }
 
     private suspend fun parse(id: String, raw: JsonObject, summary: Boolean) = withContext(Dispatchers.Default) {

@@ -6,6 +6,28 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class SessionSyncTest {
+    @Test fun observerPollCannotConsumeAQueuedManualReadOrClaimWriteAccess() = runTest {
+        val sync = SessionSync()
+        val release = CompletableDeferred<Unit>()
+        val reads = mutableListOf<String>()
+        val poll = launch(start = CoroutineStart.UNDISPATCHED) {
+            sync.history("t", observing = true) { reads += "poll"; release.await(); true }
+        }
+        sync.dirty("t")
+        val manual = launch(start = CoroutineStart.UNDISPATCHED) {
+            sync.history("t", observing = true) { reads += "manual"; true }
+        }
+        assertEquals(listOf("poll"), reads)
+        release.complete(Unit)
+        joinAll(poll, manual)
+        assertEquals(listOf("poll", "manual"), reads)
+        assertFalse(sync.canSend("t", sync.subscriptionVersion("t")))
+        var ownReads = 0
+        sync.subscribe("t") { true }
+        sync.history("t") { ownReads++; true }
+        assertEquals(1, ownReads)
+    }
+
     @Test fun pendingWritesRequireTheSameLiveSubscriptionEvenAfterReattachment() {
         val sync = SessionSync()
         sync.created("a")

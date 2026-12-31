@@ -48,7 +48,8 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         }
     }
 
-    suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap()), mutation: Boolean = false): JsonObject {
+    suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap()), mutation: Boolean = false,
+        requireObjectResult: Boolean = false): JsonObject {
         if (closed.get()) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
         val id = sequence.incrementAndGet()
         val deferred = CompletableDeferred<JsonObject>()
@@ -58,7 +59,22 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         try {
             if (closed.get()) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
             send(buildJsonObject { put("id", id); put("method", method); put("params", params) }.toString())
-            return withTimeout(timeoutMs) { deferred.await() }.also { outcome = "ok" }
+            val reply = withTimeout(timeoutMs) { deferred.await() }
+            // Validate the envelope in the waiting request. Only a well-formed
+            // rejection can release a settings write without a success ACK.
+            val error = reply["error"] as? JsonObject
+            if (error != null) {
+                val code = error["code"] as? JsonPrimitive
+                val message = error["message"] as? JsonPrimitive
+                if (requireObjectResult) check("result" !in reply && code?.isString == false &&
+                    code.intOrNull != null && message?.isString == true) { "Invalid RPC rejection" }
+                throw RpcException(code?.intOrNull ?: -1, message?.contentOrNull ?: "Request failed")
+            }
+            if (requireObjectResult) check("error" !in reply && reply["result"] is JsonObject) {
+                "Expected a JSON object result"
+            }
+            outcome = "ok"
+            return reply.obj("result")
         } catch (e: RpcException) {
             throw RpcException(e.code, e.message.orEmpty(), method)
         } catch (e: TimeoutCancellationException) {
@@ -182,12 +198,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
                     eventBuffer.offer(RpcEvent.Notification(method, params), text.length)
                 }
             } else if (id != null) {
-                pending.remove(id.jsonPrimitive.content)?.let { waiter ->
-                    if (msg["error"] is JsonObject) {
-                        val error = msg.obj("error")
-                        waiter.completeExceptionally(RpcException(error["code"]?.jsonPrimitive?.intOrNull ?: -1, error.string("message") ?: "Request failed"))
-                    } else waiter.complete(msg["result"] as? JsonObject ?: JsonObject(emptyMap()))
-                }
+                pending.remove(id.jsonPrimitive.content)?.complete(msg)
             }
         } catch (e: Exception) { disconnected(e); transport.close() }
     }

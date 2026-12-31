@@ -26,6 +26,7 @@ import dev.remotegpt.app.HostWorkspace
 import dev.remotegpt.app.R
 import dev.remotegpt.app.WorkbenchState
 import dev.remotegpt.app.observing
+import dev.remotegpt.app.requiresPermissionCheck
 import dev.remotegpt.app.tr
 import dev.remotegpt.client.*
 import java.text.NumberFormat
@@ -231,8 +232,9 @@ private fun compactStatus(
             ?: tr(R.string.codex_status_idle).takeIf { status == "idle" })
         StatusLine(R.string.codex_status_model, thread?.model.statusText())
         StatusLine(R.string.codex_status_reasoning, thread?.reasoningEffort.statusText())
-        val policy = thread.takeUnless { id in ws.updatingPermissions }
+        val policy = thread.takeUnless { id in ws.updatingPermissions || ws.requiresPermissionCheck(id) }
         if (id in ws.updatingPermissions) StatusNote(tr(R.string.history_permissions_pending))
+        else if (ws.requiresPermissionCheck(id)) StatusNote(tr(R.string.history_permissions_unconfirmed), warning = true)
         StatusLine(R.string.codex_status_approval, policy?.approvalPolicy.statusText())
         StatusLine(R.string.codex_status_sandbox, policy?.sandboxPolicy.statusText())
         StatusLine(R.string.codex_status_directory, thread?.cwd.statusText())

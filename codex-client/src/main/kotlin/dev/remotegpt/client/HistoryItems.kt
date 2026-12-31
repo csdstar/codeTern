@@ -66,7 +66,7 @@ internal fun mergeHistoryItems(before: Conversation, live: Conversation, turnId:
         val byId = body.associateBy { it.id }
         entries.map { byId.getValue(it.id) } + body.filterNot { it.id in known }
     }
-    val expanded = target.copy(summary = cursor != null, nextCursor = cursor,
+    val expanded = target.copy(summary = cursor != null, nextCursor = cursor, recheckingDetails = false,
         detailCount = if (cursor == null) 0 else count + entries.size)
     val grouped = live.items.groupBy { it.turnId }
     val merged = turns.flatMap { if (it.id == turnId) prefix + rows else grouped[it.id].orEmpty() }

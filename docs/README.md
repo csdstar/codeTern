@@ -22,6 +22,7 @@ CodeTern 0.3.0 是一款独立维护的非官方 Android 客户端，通过 SSH 
 
 ## 技术记录
 
+- [弱网会话交接与云端复测](handoff-session-recovery.md#云端续开发)
 - [崩溃诊断与列表标识](crash-investigation.md)
 - [选择面板设计记录](ui-review-0.1.28.md)
 - [Termux 组件与本地修改](../terminal/UPSTREAM.md)

@@ -76,7 +76,7 @@ class SessionFreshnessTest {
             conversations = mapOf("a" to Conversation("a")), drafts = mapOf("a" to Draft("untouched")),
             contextUsage = mapOf("a" to CodexContextUsage("turn", 24_000, 120_000)))
             .quotaRead(AccountRateLimits(RateLimitWindow(1, 300, 10), RateLimitWindow(2, 10080, 15)), 20)
-        val offline = first.withStaleConnection()
+        val offline = first.withStaleConnection("check permissions")
         assertTrue(offline.rateLimitsStale)
         assertEquals(20L, offline.accountRateLimitsUpdatedAt)
         assertEquals(first.accountRateLimits, offline.accountRateLimits)

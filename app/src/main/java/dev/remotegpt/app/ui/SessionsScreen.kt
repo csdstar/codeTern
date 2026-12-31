@@ -117,7 +117,7 @@ import dev.remotegpt.client.*
     val archived = state.thread?.archived == true
     val editableSession = ws.canEditSession(thread, archived || state.thread == null)
     val updatingPolicy = thread in ws.updatingPermissions
-    val permissions = state.thread.takeUnless { updatingPolicy }.editorPermissions()
+    val permissions = state.thread.takeUnless { updatingPolicy || ws.requiresPermissionCheck(thread) }.editorPermissions()
     val problem = ws.threadProblems[thread]
     val async = remember(state.conversation, draft.asyncQuestions, questions, observing, archived) {
         if (archived || observing) emptyMap() else ws.asyncBatches(thread).associateBy { it.itemId }

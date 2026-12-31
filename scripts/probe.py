@@ -8,6 +8,7 @@ Only this probe's request is approved. No user conversation is printed.
 import argparse
 import sys
 import base64
+import hashlib
 import http.server
 import json
 import os
@@ -22,21 +23,34 @@ import time
 class Client:
     def __init__(self, command, *, cwd=None, env=None, experimental=False):
         self.proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._open_websocket(experimental)
+
+    def _open_websocket(self, experimental, *, capability=None):
         self.events = queue.Queue()
         self.next_id = 100
         self.key = base64.b64encode(os.urandom(16)).decode()
+        auth = f"Authorization: Bearer {capability}\r\n" if capability else ""
         self.proc.stdin.write(("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
                                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-                               f"Sec-WebSocket-Key: {self.key}\r\n\r\n").encode())
+                               f"Sec-WebSocket-Key: {self.key}\r\n{auth}\r\n").encode())
         self.proc.stdin.flush()
         header = b""
         while not header.endswith(b"\r\n\r\n"):
             b = self.proc.stdout.read(1)
+            if capability and (not b or len(header) >= 16384):
+                raise RuntimeError("Incomplete local WebSocket upgrade")
             if not b:
                 raise RuntimeError("proxy closed during HTTP upgrade: " + self.proc.stderr.read().decode()[:300])
             header += b
         if not header.startswith(b"HTTP/1.1 101"):
             raise RuntimeError("proxy did not accept WebSocket handshake")
+        if capability:
+            # RFC 6455 handshake. Never include request headers or server logs in failures.
+            challenge = (self.key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+            expected = base64.b64encode(hashlib.sha1(challenge).digest())
+            if not any(k.lower() == b"sec-websocket-accept" and value.strip() == expected
+                       for k, _, value in (line.partition(b":") for line in header.splitlines())):
+                raise RuntimeError("Invalid local WebSocket upgrade")
         self.lock = threading.Lock()
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()

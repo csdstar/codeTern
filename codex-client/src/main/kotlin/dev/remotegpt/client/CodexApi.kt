@@ -9,8 +9,11 @@ class CodexApi(val rpc: RpcClient) {
         return thread.copy(
             model = result.string("model") ?: thread.model,
             reasoningEffort = result.string("reasoningEffort") ?: thread.reasoningEffort,
-            approvalPolicy = parseApprovalPolicy(result) ?: thread.approvalPolicy,
-            sandboxPolicy = parseSandboxPolicy(result) ?: thread.sandboxPolicy,
+            // Nested metadata can predate a settings change. Only absent fields
+            // may inherit it. Explicit nulls and unsupported policies stay unknown.
+            approvalPolicy = if ("approvalPolicy" in result) parseApprovalPolicy(result) else thread.approvalPolicy,
+            sandboxPolicy = if ("sandboxPolicy" in result || "sandbox" in result) parseSandboxPolicy(result)
+                else thread.sandboxPolicy,
         )
     }
     suspend fun threads(cursor: String? = null, archived: Boolean = false): Page<ThreadSummary> {
@@ -253,7 +256,7 @@ class CodexApi(val rpc: RpcClient) {
                 if (sandbox == "read-only") put("networkAccess", false)
                 if (sandbox == "workspace-write") { putJsonArray("writableRoots") {}; put("networkAccess", false); put("excludeTmpdirEnvVar", false); put("excludeSlashTmp", false) }
             })
-        }, mutation = true)
+        }, mutation = true, requireObjectResult = true)
     }
 
     suspend fun interrupt(thread: String, turn: String) = rpc.request("turn/interrupt", jsonObject("threadId" to str(thread), "turnId" to str(turn)), true)

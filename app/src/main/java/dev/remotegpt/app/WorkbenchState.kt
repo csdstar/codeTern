@@ -31,7 +31,7 @@ fun projectName(path: String) = projectPath(path).substringAfterLast('/').ifBlan
 data class ProjectFiles(val path: String, val entries: List<RemoteFile> = emptyList())
 data class ThreadProblem(
     val detail: String, val unavailable: Boolean = false, val writerConflict: Boolean = false,
-    val diagnostic: String = "", val syncFailed: Boolean = false,
+    val diagnostic: String = "", val syncFailed: Boolean = false, val recheckPermissions: Boolean = false,
 )
 /** Stable row identity, never a list index. A missing row may fall back to its turn. */
 data class ReadingAnchor(val itemKey: String, val offset: Int, val turnId: String? = null)
@@ -109,7 +109,7 @@ fun accountTypeLabel(type: String): String = when (type.lowercase()) {
 fun canRemoveEmptyRecord(ws: HostWorkspace, thread: String): Boolean {
     val draft = ws.drafts[thread] ?: return false
     val conversation = ws.conversations[thread]
-    return ws.threadProblems[thread]?.unavailable == true && !ws.loadingHistory &&
+    return ws.threadProblems[thread]?.unavailable == true && !ws.requiresPermissionCheck(thread) && !ws.loadingHistory &&
         conversation?.items.isNullOrEmpty() && conversation?.activeTurn == null &&
         conversation?.nextCursor == null && conversation?.historyTurns.isNullOrEmpty() && ws.results[thread]?.turnId.isNullOrEmpty() &&
         ws.results[thread]?.completedTurnId == null &&

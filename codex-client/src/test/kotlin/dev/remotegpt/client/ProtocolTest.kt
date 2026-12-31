@@ -22,6 +22,73 @@ internal class FixtureTransport(override var isOpen: Boolean = true) : MessageTr
 }
 
 class ProtocolTest {
+    @Test fun ambiguousResumePoliciesCannotBeReplacedByOlderThreadMetadata() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        suspend fun resume(fields: String): ThreadSummary {
+            val read = async { api.resumeOrReadEmpty("a") }
+            testScheduler.runCurrent()
+            val request = t.sent.last()
+            assertEquals("thread/resume", request.string("method"))
+            t.respond(request, buildJsonObject {
+                putJsonObject("thread") {
+                    put("id", "a")
+                    put("approvalPolicy", "never")
+                    put("sandboxPolicy", "danger-full-access")
+                }
+                wireJson.parseToJsonElement(fields).jsonObject.forEach { (key, value) -> put(key, value) }
+            })
+            return read.await()
+        }
+        val older = resume("{}")
+        assertEquals("never", older.approvalPolicy)
+        assertEquals("danger-full-access", older.sandboxPolicy)
+        for (fields in listOf(
+            """{"approvalPolicy":null,"sandbox":null}""",
+            """{"approvalPolicy":"future","sandboxPolicy":"future","sandbox":"read-only"}""",
+            """{"approvalPolicy":{"granular":{},"type":"never"},"sandbox":{"type":null,"mode":"readOnly"}}""",
+        )) {
+            val unknown = resume(fields)
+            assertNull(unknown.approvalPolicy)
+            assertNull(unknown.sandboxPolicy)
+        }
+        val known = resume("""{"approvalPolicy":"on-request","sandbox":{"type":"readOnly"}}""")
+        assertEquals("on-request", known.approvalPolicy)
+        assertEquals("read-only", known.sandboxPolicy)
+        rpc.close()
+    }
+
+    @Test fun permissionWriteRequiresAnObjectAcknowledgementAndNeverReplays() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t, timeoutMs = 50)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        suspend fun change(response: String?): Throwable? {
+            val count = t.sent.size
+            val write = async { runCatching { api.updatePermissions("a", "on-request", "read-only") } }
+            testScheduler.runCurrent()
+            val request = t.sent.last()
+            assertEquals("thread/settings/update", request.string("method"))
+            if (response != null) t.incoming("""{"id":${request["id"]}$response}""")
+            val error = write.await().exceptionOrNull()
+            assertEquals(count + 1, t.sent.size)
+            return error
+        }
+        for (response in listOf(
+            null, "", ""","result":null""", ""","result":false""", ""","result":[]""",
+            ""","error":{}""", ""","error":{"code":"-32601","message":"unsupported"}""",
+            ""","error":{"code":{},"message":"bad"}""", ""","error":{"code":-32601,"message":null}""",
+            ""","result":{},"error":false""", ""","result":{},"error":{"code":-32601,"message":"unsupported"}""",
+        )) {
+            assertEquals("thread/settings/update", assertIs<UncertainDelivery>(change(response)).method)
+        }
+        assertIs<RpcException>(change(""","error":{"code":-32601,"message":"unsupported"}"""))
+        assertNull(change(""","result":{}"""))
+        rpc.close()
+    }
+
     @Test fun observingDynamicToolsDoesNotEchoArgumentsOrClaimTheReply() = runTest {
         val transport = FixtureTransport()
         val rpc = RpcClient(transport)

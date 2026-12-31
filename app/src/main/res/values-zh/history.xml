@@ -22,5 +22,6 @@
     <string name="history_anchor_gone">在当前历史中未找到上次阅读的轮次。</string>
     <string name="history_bulk_limit">会话较大，已暂停批量加载以节省内存。仍可逐页查看，或单独加载输出。</string>
     <string name="history_permissions_pending">正在等待服务器确认权限…</string>
-    <string name="history_permissions_unconfirmed">权限修改未收到确认，已暂停发送。请重新检查会话权限，避免重复提交。</string>
+    <string name="history_permissions_unconfirmed">权限修改未收到确认，已暂停发送。请点“重新检查”核对权限，本地排队的消息不会自动发送。</string>
+    <string name="history_permissions_incomplete">服务器未返回完整的审批和沙箱设置。发送仍暂停，请在服务器上核对权限后重试。</string>
 </resources>

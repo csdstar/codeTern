@@ -18,13 +18,28 @@ internal fun HostProfile.historyScope(response: JsonObject, anonymousEpoch: Stri
                 ?: raw.field("workspaceName").orEmpty()
             "chatgpt/${user.length}:$user/$account"
         }
-        null -> if ((response["requiresOpenaiAuth"] as? JsonPrimitive)?.booleanOrNull == false &&
+        null -> if (response["requiresOpenaiAuth"] == JsonPrimitive(false) &&
             (response["account"] == null || response["account"] == JsonNull)) "custom" else return null
         else -> type
     }
     val isolated = if (raw.string("type") == "chatgpt" || anonymousEpoch.isBlank()) identity
         else "$identity/${anonymousEpoch.length}:$anonymousEpoch"
     return ConversationScope.forProfile(this, isolated)
+}
+
+/** Only a positive logout may drop the last offline binding. An incomplete
+ * account/read is retryable even when the transport itself is healthy. */
+internal sealed interface AccountRead {
+    data class Verified(val scope: ConversationScope, val account: CodexAccount) : AccountRead
+    data object SignedOut : AccountRead
+    data object Unverified : AccountRead
+}
+
+internal fun HostProfile.accountRead(response: JsonObject): AccountRead {
+    if (response["account"] == JsonNull && response["requiresOpenaiAuth"] == JsonPrimitive(true))
+        return AccountRead.SignedOut
+    val scope = historyScope(response) ?: return AccountRead.Unverified
+    return AccountRead.Verified(scope, parseCodexAccount(response))
 }
 
 /** A routing notification is a refinement, never evidence for a different user or workspace. */
@@ -42,18 +57,21 @@ internal fun HostProfile.routesSameAccount(
  * events have settled. An identity change on an established transport retires that
  * transport permanently, so queued requests cannot cross an account boundary. */
 internal class AccountGate {
-    private var generation = 0L
+    var generation = 0L
+        private set
     var ready = false
         private set
     private var retired = false
 
-    enum class Change { CHECK_AGAIN, ROUTING, REPLACE }
+    enum class Change { CHECK_AGAIN, REVOKE_AND_CHECK_AGAIN, ROUTING, REPLACE }
 
     fun updated(routing: Boolean): Change {
         if (retired) return Change.REPLACE
         if (!ready) {
             generation++
-            return Change.CHECK_AGAIN
+            // API key responses have no stable user ID. A login event while
+            // binding must rotate their namespace before the next read too.
+            return if (routing) Change.CHECK_AGAIN else Change.REVOKE_AND_CHECK_AGAIN
         }
         if (routing) return Change.ROUTING
         retire()
@@ -94,25 +112,37 @@ internal fun HostWorkspace.withContextEvent(thread: String, method: String, para
 
 internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
     val old = contextUsage[thread]
-    return copy(staleHistory = staleHistory + thread, updatingPermissions = updatingPermissions - thread,
+    // Refresh failures can be repaired while a settings write is still in flight.
+    // Only the owner of that write or the loss of its subscription may release it.
+    return copy(staleHistory = staleHistory + thread,
         permissionEditorThread = permissionEditorThread?.takeUnless { it == thread },
         goalEditorThread = goalEditorThread?.takeUnless { it == thread },
         contextUsage = if (old == null) contextUsage else contextUsage + (thread to old.copy(stale = true, compacting = false)))
 }
 
-internal fun HostWorkspace.withStaleConnection() = copy(
-    staleHistory = staleHistory + conversations.keys, permissionEditorThread = null, goalEditorThread = null,
-    updatingPermissions = emptySet(),
-    contextUsage = contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
-    rateLimitsStale = true, loadingAccountRateLimits = false,
-    loadingDetails = emptyMap(), loadingFullHistory = emptySet(),
-)
+internal fun HostWorkspace.withStaleConnection(unconfirmed: String): HostWorkspace {
+    // A detached runtime cannot finish its pending writes. Convert them to manual
+    // checks before a replacement connection can start restoring subscriptions.
+    val offline = restorePermissionChecks(updatingPermissions, unconfirmed)
+    return offline.copy(
+        staleHistory = offline.staleHistory + conversations.keys, permissionEditorThread = null, goalEditorThread = null,
+        contextUsage = offline.contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
+        rateLimitsStale = true, loadingAccountRateLimits = false,
+        loadingDetails = emptyMap(), loadingFullHistory = emptySet(),
+    )
+}
 
 internal fun HostWorkspace.resetUsage() = copy(
     account = "", accountType = null, accountPlanType = null,
+    updatingPermissions = emptySet(), permissionEditorThread = null,
+    model = null, models = emptyList(), modelOptions = emptyList(), collaborationModes = emptySet(),
+    modePickerThread = null, goalSupported = null, goalBusy = emptySet(), archivingThreads = emptySet(),
     accountRateLimits = null, accountRateLimitsUpdatedAt = null, loadingAccountRateLimits = false,
     rateLimitsStale = false, accountRateLimitError = false, contextUsage = emptyMap(),
 )
+
+internal fun WorkbenchState.withoutArchiveUndo(host: String): WorkbenchState =
+    if (archiveUndo?.host == host) copy(archiveUndo = null) else this
 
 internal fun HostWorkspace.resetHistory() = copy(
     conversations = emptyMap(), staleHistory = emptySet(), lastHistorySync = emptyMap(),
@@ -132,6 +162,25 @@ internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorksp
     val next = mergeAccountRateLimits(previous, params) ?: return this
     if (next === previous) return this
     return quotaRead(next, now)
+}
+
+/** Caller serializes operations with cacheWrites. An interrupted logout must
+ * finish before another login (including an indistinguishable API key) can bind. */
+internal class AccountCleanup(private val detach: suspend (String) -> Unit) {
+    private val pending = mutableSetOf<String>()
+
+    suspend fun revoke(host: String) {
+        pending += host
+        finish(host)
+    }
+
+    suspend fun finish(host: String) {
+        if (host !in pending) return
+        detach(host)
+        pending.remove(host)
+    }
+
+    fun forget(host: String) { pending.remove(host) }
 }
 
 /** Tokens are process-local. Deleting a host and creating it again never revives a suspended operation. */
