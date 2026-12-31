@@ -26,6 +26,20 @@ data class ThreadResultRow(val hostId: String, val threadId: String, val json: S
 @Entity(tableName = "history_sources")
 data class HistorySourceRow(@PrimaryKey val hostId: String, val target: String, val owner: String?, val legacyOwner: String?)
 
+// Route digests are URL-safe Base64, so a colon cannot occur in a live target.
+// Keep the revocation marker and disabled offline pointer in the same Room row.
+private const val CLEANUP_PREFIX = "revoking:"
+internal val HistorySourceRow.cleanupPending get() = target.startsWith(CLEANUP_PREFIX)
+
+internal fun HistorySourceRow?.beginCleanup(host: String): HistorySourceRow {
+    require(this == null || hostId == host)
+    if (this != null && cleanupPending) return this
+    return HistorySourceRow(host, CLEANUP_PREFIX + this?.target.orEmpty(), null, this?.legacyOwner)
+}
+
+internal fun HistorySourceRow.deactivated(): HistorySourceRow? =
+    if (legacyOwner == null) null else copy(target = target.removePrefix(CLEANUP_PREFIX), owner = null)
+
 /** The existing chunk/item tables use space as a partition key. Only legacy entries use the original host ID. */
 @Entity(tableName = "history_entries", primaryKeys = ["space", "threadId"])
 data class HistoryEntryRow(
@@ -82,12 +96,16 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
     @Upsert suspend fun putHistorySource(row: HistorySourceRow)
     @Query("DELETE FROM history_sources WHERE hostId = :host")
     suspend fun forgetHistorySource(host: String)
+    @Transaction suspend fun beginAccountCleanup(host: String) {
+        val old = historySource(host)
+        if (old?.cleanupPending != true) putHistorySource(old.beginCleanup(host))
+    }
     /** Revoking an offline pointer must not look like a fresh migration. An unbound
      * migration row disappears, but a known legacy owner keeps its exclusive claim. */
     @Transaction suspend fun deactivateHistory(host: String) {
         val old = historySource(host) ?: return
-        if (old.legacyOwner == null) forgetHistorySource(host)
-        else putHistorySource(old.copy(owner = null))
+        val cleared = old.deactivated()
+        if (cleared == null) forgetHistorySource(host) else putHistorySource(cleared)
     }
     @Query("SELECT * FROM history_entries WHERE space = :space AND threadId = :thread")
     suspend fun historyEntry(space: String, thread: String): HistoryEntryRow?

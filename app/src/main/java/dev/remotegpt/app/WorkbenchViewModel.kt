@@ -123,7 +123,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private val cacheWrites = Mutex()
     private val activeHistory = mutableMapOf<String, ConversationScope>()
     private val revokedHistory = mutableSetOf<String>()
-    private val accountCleanup = AccountCleanup(::detachAccount)
+    private val accountCleanup = AccountCleanup({ dao.historySource(it)?.cleanupPending == true }, ::detachAccount)
     private val draftWrites = Mutex()
     private val historyEpochs = HistoryEpochs()
     private val savedConversations = mutableMapOf<Pair<String, String>, Conversation>()
@@ -185,6 +185,20 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 mutable.update { it.copy(profiles = profiles, activeHost = it.activeHost?.takeIf { id -> profiles.any { p -> p.id == id } }
                     ?: storedActive?.takeIf { id -> profiles.any { p -> p.id == id } } ?: profiles.firstOrNull()?.id) }
                 for (profile in profiles) if (profile.id !in mutable.value.workspaces) {
+                    // A process exit may have interrupted cleanup between Room and DataStore.
+                    // Never publish or auto-resume the old index, even before the first login.
+                    val epoch = historyEpochs[profile.id]
+                    try {
+                        cacheWrites.withLock { accountCleanup.finish(profile.id) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (epoch !== historyEpochs[profile.id]) continue
+                        revokedHistory += profile.id
+                        storageFailed(e)
+                        update(profile.id) { it.copy(connection = ConnectionStatus.ERROR,
+                            error = tr(R.string.ui_cannot_read_or_write_local_data_check)) }
+                        continue
+                    }
                     val summaries = dao.threads(profile.id).mapNotNull { runCatching { wireJson.decodeFromString<ThreadSummary>(it.json) }.getOrNull() }.distinctBy { it.id }
                     val receipts = resultStore.loadHost(profile.id)
                     val checks = app.settings.permissionChecks(profile.id)
@@ -199,6 +213,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         + listOfNotNull(profile.defaultCwd.takeIf { it.startsWith('/') }?.let { ProjectProfile(projectPath(it)) }))
                         .distinctBy { it.path }.filterNot { it.path in hidden }
                     val project = (app.settings.lastProject(profile.id) ?: selected?.cwd?.let(::projectPath))?.takeUnless { it in hidden }
+                    if (epoch !== historyEpochs[profile.id]) continue
                     update(profile.id) { it.copy(results = receipts, threads = summaries.filterNot { t -> t.archived }, selectedThread = last, selectedSummary = selected,
                         projectThreads = projectThreads,
                         projects = projects, hiddenProjects = hidden, selectedProject = project, filePath = project.orEmpty(), restoringEditor = true)
@@ -1390,8 +1405,6 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun pauseAccount(host: String, rt: Runtime) {
-        dirtyResults.removeAll { it.first == host }
-        persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         rt.historyScope = null
         rt.allowOfflineHistory = false
         rt.quotaRefresh.reset()
@@ -1407,6 +1420,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         rt.forkParentLookup?.cancel()
         rt.forkParentLookups.clear()
         resultMonitors.remove(host)?.cancel()
+        forgetAccountIndex(host)
+    }
+
+    private fun forgetAccountIndex(host: String) {
+        dirtyResults.removeAll { it.first == host }
+        persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         revokedHistory += host
         invalidateHistory(host)
         // Leave drafts and delivery fences untouched. A restored draft has no authority to send.
@@ -1424,10 +1443,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Caller holds cacheWrites. Cache entries stay encrypted for a later verified return. */
     private suspend fun detachAccount(host: String) {
-        historyStore.deactivate(host)
+        // The marker also disables offline reads. Retire it only after both stores are clean.
+        dao.beginAccountCleanup(host)
         resultStore.clearHost(host)
         dao.deleteThreads(host)
         app.settings.resetAccount(host)
+        historyStore.deactivate(host)
     }
 
     private fun revokeLogin(host: String, rt: Runtime) {
@@ -3783,17 +3804,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             .partition { it.id in plan.replacements }
                         if (adds.isNotEmpty()) dao.insertHosts(adds)
                         updates.forEach { dao.putHost(it) }
+                        // A socket or executable change can reach a different Codex installation.
+                        // Commit route changes and offline revocation together, even on process death.
+                        changed.forEach { dao.beginAccountCleanup(it.id) }
                     }
                 }
             }.also {
-                for (profile in changed) {
-                    invalidateHistory(profile.id)
-                    update(profile.id) { ws -> ws.resetUsage().copy(selectedThread = null, selectedSummary = null,
-                        projectThreads = emptyMap(), threads = emptyList(), goals = emptyMap(),
-                        threadListRevision = ws.threadListRevision + 1, threadProblems = emptyMap(), results = emptyMap()) }
-                    cacheWrites.withLock { dao.deleteThreads(profile.id) }
-                    app.settings.resetAccount(profile.id)
-                }
+                // Clear every affected workspace before the first potentially failing storage call.
+                changed.forEach { forgetAccountIndex(it.id) }
+                for (profile in changed) cacheWrites.withLock { accountCleanup.finish(profile.id) }
             }
         } finally { replacingHosts = emptySet() }
     }

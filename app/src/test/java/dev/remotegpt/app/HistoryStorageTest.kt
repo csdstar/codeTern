@@ -40,6 +40,28 @@ class HistoryStorageTest {
         assertFalse(base.toString().contains("server.example"))
     }
 
+    @Test fun pendingCleanupAtomicallyBlocksOfflineAccessAndKeepsOnlyBoundLegacyOwnership() {
+        val account = scope()
+        val offline = scope(account = null)
+        val active = HistorySourceRow(profile.id, account.target, account.owner, null)
+        assertEquals(account, offline.active(active))
+        for (prior in listOf(null, active.copy(owner = null), active, active.copy(legacyOwner = account.owner))) {
+            val revoked = prior.beginCleanup(profile.id)
+            assertTrue(revoked.cleanupPending)
+            assertNull(revoked.owner)
+            assertNotEquals(account.target, revoked.target)
+            assertNull(offline.active(revoked))
+            assertEquals(revoked, revoked.beginCleanup(profile.id))
+            val cleared = revoked.deactivated()
+            if (prior?.legacyOwner == null) assertNull(cleared)
+            else {
+                assertEquals(prior.copy(owner = null), cleared)
+                assertFalse(checkNotNull(cleared).cleanupPending)
+                assertNull(offline.active(cleared))
+            }
+        }
+    }
+
     @Test fun independentNoncesAndAuthenticatedBindingPreventCrossRowRestores() {
         val master = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val other = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()

@@ -84,6 +84,7 @@ internal class ConversationStore(
         val owner = scope.owner ?: return@withLock false
         database.withTransaction {
             val old = dao.historySource(scope.hostId)
+            check(old?.cleanupPending != true) { "Account cleanup must finish before activation" }
             // An old plaintext cache knows its original SSH route, but no account. Bind
             // it once, never to a replacement endpoint or a second login.
             val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null

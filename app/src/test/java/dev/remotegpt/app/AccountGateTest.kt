@@ -120,6 +120,37 @@ class AccountGateTest {
         assertEquals(listOf("lab", "lab", "lab"), calls)
     }
 
+    @Test fun interruptedLogoutSurvivesAProcessRestartAndRunsBeforeRestoringAnOfflineIndex() = runTest {
+        val journal = mutableSetOf<String>()
+        val summaries = mutableMapOf("lab" to "old", "other" to "unchanged")
+        val receipts = summaries.toMutableMap()
+        val selected = summaries.toMutableMap()
+        var failAt = 1
+        fun process() = AccountCleanup(persisted = { it in journal }) { host ->
+            journal += host
+            receipts.remove(host)
+            if (failAt == 1) throw java.io.IOException("interrupted after deleting results")
+            summaries.remove(host)
+            if (failAt == 2) throw java.io.IOException("interrupted before preferences")
+            selected.remove(host)
+            journal.remove(host)
+        }
+        assertTrue(runCatching { process().revoke("lab") }.isFailure)
+        assertEquals("old", selected["lab"])
+        failAt = 2
+        assertTrue(runCatching { process().finish("lab") }.isFailure)
+        assertEquals(setOf("lab"), journal)
+        failAt = 0
+        val startup = process()
+        startup.finish("other")
+        startup.finish("lab")
+        assertTrue(journal.isEmpty())
+        for (index in listOf(receipts, summaries, selected)) assertEquals(mapOf("other" to "unchanged"), index)
+        selected["lab"] = "replacement"
+        process().finish("lab")
+        assertEquals("replacement", selected["lab"])
+    }
+
     @Test fun anonymousLoginChangeSeparatesKeysWithoutReadingTheKey() {
         val host = HostProfile(id = "local")
         val api = buildJsonObject { putJsonObject("account") { put("type", "apiKey") } }

@@ -166,7 +166,10 @@ internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorksp
 
 /** Caller serializes operations with cacheWrites. An interrupted logout must
  * finish before another login (including an indistinguishable API key) can bind. */
-internal class AccountCleanup(private val detach: suspend (String) -> Unit) {
+internal class AccountCleanup(
+    private val persisted: suspend (String) -> Boolean = { false },
+    private val detach: suspend (String) -> Unit,
+) {
     private val pending = mutableSetOf<String>()
 
     suspend fun revoke(host: String) {
@@ -175,7 +178,7 @@ internal class AccountCleanup(private val detach: suspend (String) -> Unit) {
     }
 
     suspend fun finish(host: String) {
-        if (host !in pending) return
+        if (host !in pending && !persisted(host)) return
         detach(host)
         pending.remove(host)
     }
