@@ -6,15 +6,23 @@ gradle.beforeProject { project ->
         if (project.findProperty('appVariant') != 'qa') throw new GradleException('Use -PappVariant=qa for host UI tests')
         def examples = [
             'CodeTernIdentity', 'UserQuestions', 'ConversationSearch', 'ConversationLayout',
-            'SwipeArchive', 'HostDetails', 'ConversationActions', 'CodePresentation',
-            'DynamicToolCall', 'ContextCompaction', 'OutputVisualization', 'MarkdownStreaming',
+            'SwipeArchive', 'ForkProjects', 'HostDetails', 'ConversationActions', 'CodePresentation',
+            'DynamicToolCall', 'ExecutionDetails', 'WriterObservation', 'ContextCompaction',
+            'OutputVisualization', 'MarkdownStreaming',
             'MathRendering', 'RenderedSelection', 'WorkbenchInteraction', 'SessionColors',
             'StatusIndicator', 'ImageAccessibility', 'TerminalPresentation',
         ].collect { it + 'DeviceTest' }
+        // A renamed test must not silently disappear from this opt-in suite.
+        def examplePaths = examples.collect { "dev/remotegpt/app/${it}.kt" }
+        examplePaths.each { path ->
+            if (!project.file("src/androidTest/java/$path").isFile()) {
+                throw new GradleException("Missing host UI test source: $path")
+            }
+        }
         // Stage only offline examples, without changing assertions or compiling SSH fixtures.
         def sources = project.tasks.register('stageHostUiTests', Sync) {
             from(project.file('src/androidTest/java')) {
-                include examples.collect { "dev/remotegpt/app/${it}.kt" }
+                include examplePaths
             }
             into(project.layout.buildDirectory.dir('generated/host-ui'))
         }

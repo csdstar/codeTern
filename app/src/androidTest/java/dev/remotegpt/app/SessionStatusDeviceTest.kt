@@ -21,7 +21,7 @@ class SessionStatusDeviceTest {
         val args = InstrumentationRegistry.getArguments()
         Assume.assumeTrue(args.containsKey("statusFixturePort"))
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as RemoteApplication
-        val endpoint = SshEndpoint("10.0.2.2", args.getString("sshPort")!!.toInt(), args.getString("sshUser")!!)
+        val endpoint = SshEndpoint(args.getString("sshHost", "10.0.2.2"), args.getString("sshPort")!!.toInt(), args.getString("sshUser")!!)
         val profile = HostProfile(name = "Status sync fixture", endpoint = endpoint, codexPath = args.getString("codexPath")!!)
         val credential = Credential(privateKey = File(app.filesDir, "device-test-key").readText(), passphrase = "fixture-only-passphrase")
         val prompts = object : SshPrompts {
@@ -194,7 +194,9 @@ class SessionStatusDeviceTest {
                     withContext(Dispatchers.Main) { vm.disconnect(profile.id) }
                     withContext(Dispatchers.Main) { vm.clearCache() }.join()
                     assertNull(vm.state.value.workspace.conversations[thread])
-                    assertTrue(app.database.workbench().conversationChunks(profile.id, thread).isEmpty())
+                    val cleared = app.database.workbench().conversationSnapshot(profile.id, thread)
+                    assertTrue(cleared.header.isEmpty())
+                    assertTrue(cleared.items.isEmpty())
                     val restoredAfterClear = vm.syncTimings.count("connection_restore")
                     withContext(Dispatchers.Main) { vm.connect(profile.id) }
                     compose.waitUntil(60_000) { vm.state.value.workspace.connection == ConnectionStatus.ONLINE &&
