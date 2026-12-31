@@ -1,0 +1,3 @@
+<resources>
+    <string name="history_new_connection">To keep existing sessions and drafts separate, add the new SSH target as a new connection.</string>
+</resources>

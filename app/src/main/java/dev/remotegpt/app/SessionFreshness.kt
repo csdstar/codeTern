@@ -1,0 +1,71 @@
+package dev.remotegpt.app
+
+import dev.remotegpt.app.data.ConversationScope
+import dev.remotegpt.client.*
+import kotlinx.serialization.json.*
+
+// An account/read result is short lived. Only a route-bound digest can leave this function.
+// Non-ChatGPT backends have no stable principal in the public API. The authenticated
+// SSH user + route + provider mode is the narrowest observable identity there.
+internal fun HostProfile.historyScope(response: JsonObject): ConversationScope? {
+    val raw = response.obj("account")
+    val identity = when (val type = parseCodexAccount(response).type) {
+        "chatgpt" -> {
+            fun field(name: String) = (raw[name] as? JsonPrimitive)?.takeIf { it.isString }
+                ?.content?.trim()?.takeIf { it.isNotEmpty() }
+            val user = field("userId") ?: field("email")?.lowercase() ?: return null
+            val account = field("accountId").orEmpty()
+            "chatgpt/${user.length}:$user/$account"
+        }
+        null -> if ((response["requiresOpenaiAuth"] as? JsonPrimitive)?.booleanOrNull == false &&
+            (response["account"] == null || response["account"] == JsonNull)) "custom" else return null
+        else -> type
+    }
+    return ConversationScope.forProfile(this, identity)
+}
+
+internal fun HostWorkspace.withContextEvent(thread: String, method: String, params: JsonObject, now: Long): HostWorkspace {
+    if (observing(thread)) return this
+    val old = contextUsage[thread]
+    val next = reduceCodexContext(old, method, params, now)
+    return if (next === old) this else copy(contextUsage = if (next == null) contextUsage - thread
+        else contextUsage + (thread to next))
+}
+
+internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
+    val old = contextUsage[thread]
+    return copy(staleHistory = staleHistory + thread,
+        contextUsage = if (old == null) contextUsage else contextUsage + (thread to old.copy(stale = true, compacting = false)))
+}
+
+internal fun HostWorkspace.withStaleConnection() = copy(
+    staleHistory = staleHistory + conversations.keys,
+    contextUsage = contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
+    rateLimitsStale = true, loadingAccountRateLimits = false,
+    loadingDetails = emptyMap(), loadingFullHistory = emptySet(),
+)
+
+internal fun HostWorkspace.resetUsage() = copy(
+    account = "", accountType = null, accountPlanType = null,
+    accountRateLimits = null, accountRateLimitsUpdatedAt = null, loadingAccountRateLimits = false,
+    rateLimitsStale = false, accountRateLimitError = false, contextUsage = emptyMap(),
+)
+
+internal fun HostWorkspace.resetHistory() = copy(
+    conversations = emptyMap(), staleHistory = emptySet(), lastHistorySync = emptyMap(),
+    readingAnchors = emptyMap(), loadingDetails = emptyMap(), loadingFullHistory = emptySet(),
+)
+
+/** Keep the last good report on timeouts. An event seen while a read was in flight wins. */
+internal fun HostWorkspace.quotaRead(limits: AccountRateLimits?, now: Long) = if (limits == null)
+    copy(loadingAccountRateLimits = false, rateLimitsStale = true, accountRateLimitError = true)
+else copy(accountRateLimits = limits, accountRateLimitsUpdatedAt = now,
+    rateLimitsStale = false, loadingAccountRateLimits = false, accountRateLimitError = false)
+
+internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorkspace {
+    // A sparse delta cannot certify a previous connection's other quota windows.
+    val previous = accountRateLimits.takeUnless { rateLimitsStale }
+    val next = mergeAccountRateLimits(previous, params) ?: return this
+    if (next === previous) return this
+    return quotaRead(next, now)
+}

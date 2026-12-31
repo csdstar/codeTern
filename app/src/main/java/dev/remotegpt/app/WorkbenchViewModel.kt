@@ -49,6 +49,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val readingResults = mutableSetOf<String>()
         var ancillary: Job? = null
         var rateLimitsRead: Job? = null
+        var accountRead: Job? = null
+        var accountGeneration = 0L
+        var quotaVersion = 0L
+        var quotaCheckedAt: Long? = null
+        var historyScope: ConversationScope? = null
+        var allowOfflineHistory = true
         var loadedThreads: Set<String> = emptySet()
         val statusVersions = mutableMapOf<String, Long>()
         var goalVersion = 0L
@@ -108,7 +114,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private var clearingImages = false
     private val memoryBudgets = mutableMapOf<String, ConversationMemoryBudget>()
     private val trims = mutableMapOf<String, Job>()
+    private val historyStore = ConversationStore(app.database)
     private val cacheWrites = Mutex()
+    private val activeHistory = mutableMapOf<String, ConversationScope>()
     private val draftWrites = Mutex()
     private var conversationCacheGeneration = 0L
     private val savedConversations = mutableMapOf<Pair<String, String>, Conversation>()
@@ -542,6 +550,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         disconnect(profile.id)
         conversationCacheGeneration++
         conversationCheckpoints.cancelMatching { it.first == profile.id }
+        activeHistory.remove(profile.id)
         trims.remove(profile.id)?.cancel()
         memoryBudgets.remove(profile.id)
         renderPending.remove(profile.id)
@@ -761,9 +770,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         resultMonitors.remove(host)?.cancel()
         rt.rateLimitsRead?.cancel()
         rt.rpc.invalidate()
-        update(host) { it.copy(attentionSyncingThreads = attentionThreads(it), stoppingTurns = emptyMap(), historySyncingThreads = emptySet(),
+        update(host) { it.withStaleConnection().copy(attentionSyncingThreads = attentionThreads(it), stoppingTurns = emptyMap(), historySyncingThreads = emptySet(),
             approvals = emptyList(), pendingQuestions = emptyList(), loadingHistory = false, loadingThreads = false,
-            account = "", accountPlanType = null, accountRateLimits = null, loadingAccountRateLimits = false) }
+            loadingAccountRateLimits = false) }
         // Keep the SSH transport for SFTP/terminal while only the Codex proxy
         // is being rebuilt. Full disconnect closes it below.
         viewModelScope.launch(Dispatchers.IO) { rt.rpc.close() }
@@ -909,6 +918,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         record("lifecycle", "foreground")
         (runtimes.keys + connections.keys).toSet().forEach { checkConnection(it) }
         reconnectOffline(immediate = true)
+        state.value.activeHost?.let { host -> runtimes[host]?.let { refreshQuotaIfDue(host, it) } }
     }
     fun onBackground() {
         foreground = false
@@ -980,6 +990,24 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 is RpcEvent.Notification -> {
                     val thread = event.params.string("threadId")
+                    when (event.method) {
+                        "account/updated" -> readAccount(host, rt, changed = true)
+                        "account/rateLimits/updated" -> {
+                            val ws = ui(host)
+                            val next = ws.quotaEvent(event.params, System.currentTimeMillis())
+                            if (next !== ws) {
+                                rt.quotaVersion++
+                                rt.quotaCheckedAt = SystemClock.elapsedRealtime()
+                                update(host) { next }
+                            }
+                        }
+                        "turn/started", "turn/completed", "thread/tokenUsage/updated", "thread/compacted",
+                        "item/started", "item/completed" -> if (thread != null) {
+                            val ws = ui(host)
+                            val next = ws.withContextEvent(thread, event.method, event.params, System.currentTimeMillis())
+                            if (next !== ws) update(host) { next }
+                        }
+                    }
                     if (thread != null && event.method in setOf("thread/goal/updated", "thread/goal/cleared")) {
                         rt.goalVersion++
                         val goal = parseThreadGoal(event.params["goal"])
@@ -1256,8 +1284,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshAccountRateLimits(host: String) {
         val rt = runtimes[host] ?: return
         if (ui(host).connection != ConnectionStatus.ONLINE || rt.rateLimitsRead?.isActive == true) return
-        update(host) { it.copy(accountRateLimits = null, loadingAccountRateLimits = true) }
-        rt.rateLimitsRead = viewModelScope.launch {
+        rt.quotaCheckedAt = SystemClock.elapsedRealtime()
+        val version = ++rt.quotaVersion
+        update(host) { it.copy(loadingAccountRateLimits = true) }
+        rt.rateLimitsRead = rt.scope.launch {
             val limits = try {
                 rt.api.accountRateLimits()
             } catch (e: TimeoutCancellationException) {
@@ -1269,10 +1299,87 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 record("rate_limits_sync_failed", e.javaClass.simpleName)
                 null
             }
-            if (runtimes[host] === rt) {
-                update(host) { it.copy(accountRateLimits = limits, loadingAccountRateLimits = false) }
-            }
+            if (runtimes[host] === rt && version == rt.quotaVersion)
+                update(host) { it.quotaRead(limits, System.currentTimeMillis()) }
         }
+    }
+
+    private fun refreshQuotaIfDue(host: String, rt: Runtime) {
+        if (!foreground || state.value.activeHost != host || ui(host).accountType != "chatgpt") return
+        val since = rt.quotaCheckedAt
+        if (since == null || SystemClock.elapsedRealtime() - since >= 15 * 60_000L) refreshAccountRateLimits(host)
+    }
+
+    private fun readAccount(host: String, rt: Runtime, changed: Boolean = false) {
+        val profile = state.value.profiles.firstOrNull { it.id == host } ?: return
+        val epoch = ++rt.accountGeneration
+        rt.accountRead?.cancel()
+        if (changed) {
+            rt.historyScope = null
+            rt.allowOfflineHistory = false
+            rt.quotaVersion++
+            rt.rateLimitsRead?.cancel()
+            rt.quotaCheckedAt = null
+            invalidateHistory(host)
+            update(host) { it.resetUsage() }
+        }
+        rt.accountRead = rt.scope.launch {
+            fun current() = runtimes[host] === rt && epoch == rt.accountGeneration
+            try {
+                val response = rt.api.account()
+                if (!current()) return@launch
+                val account = parseCodexAccount(response)
+                val scope = profile.historyScope(response)
+                val label = account.type?.let(::accountTypeLabel)
+                    ?: if (scope != null) tr(R.string.ui_custom_model_provider)
+                    else tr(R.string.ui_run_codex_login_on_the_server_first)
+                val replaced = cacheWrites.withLock {
+                    if (!current()) return@launch
+                    val switched = scope != null && historyStore.activate(scope)
+                    if (!current()) return@launch
+                    val different = switched || activeHistory[host]?.let { it != scope } == true
+                    if (different) invalidateHistory(host)
+                    rt.historyScope = scope
+                    rt.allowOfflineHistory = false
+                    if (scope != null) activeHistory[host] = scope else activeHistory.remove(host)
+                    update(host) {
+                        (if (different) it.resetUsage() else it).copy(account = label, accountType = account.type,
+                            accountPlanType = account.planType)
+                    }
+                    different
+                }
+                if (replaced || changed) {
+                    rt.quotaVersion++
+                    rt.rateLimitsRead?.cancel()
+                    rt.quotaCheckedAt = null
+                    // Re-read only the server snapshot. Never re-submit a draft or resume a writer here.
+                    ui(host).selectedThread?.let { id ->
+                        rt.sessions.dirty(id)
+                        if (ui(host).observing(id) || rt.sessions.isSubscribed(id)) rt.scope.launch {
+                            try { synchronizeHistory(host, id, rt, observing = ui(host).observing(id)) }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { if (current()) threadProblem(host, id, e) }
+                        }
+                    }
+                } else if (scope != null) {
+                    // The first page can beat the account read, especially on metered links.
+                    for (id in ui(host).conversations.keys - ui(host).staleHistory) persistConversation(host, id)
+                }
+                refreshQuotaIfDue(host, rt)
+            } catch (e: TimeoutCancellationException) { record("account_sync_failed", "timeout") }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { record("account_sync_failed", e.javaClass.simpleName) }
+        }
+    }
+
+    private fun invalidateHistory(host: String) {
+        conversationCacheGeneration++
+        conversationCheckpoints.cancelMatching { it.first == host }
+        savedConversations.keys.removeAll { it.first == host }
+        activeHistory.remove(host)
+        renderPending.remove(host)
+        runtimes[host]?.sessions?.clearHistory()
+        update(host) { it.resetHistory() }
     }
 
     private fun startAncillarySync(host: String, rt: Runtime, reportDaemonVersion: Boolean) {
@@ -1293,16 +1400,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     if (runtimes[host] === rt) record("daemon_version",
                         "running=${daemon.string("status") == "running"} version=${CodexCompatibility.versionText(version)} supported=${CodexCompatibility.isSupported(version)}")
                 } }
-                launch { optional("account_sync_failed") {
-                    val response = rt.api.account()
-                    val account = response.obj("account")
-                    val label = account.string("email") ?: account.string("type")?.let(::accountTypeLabel)
-                        ?: if (response["requiresOpenaiAuth"]?.jsonPrimitive?.booleanOrNull == false) tr(R.string.ui_custom_model_provider)
-                        else tr(R.string.ui_run_codex_login_on_the_server_first)
-                    val planType = (account["planType"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        ?.trim()?.takeUnless { it.isEmpty() || it == "unknown" }
-                    if (runtimes[host] === rt) update(host) { it.copy(account = label, accountPlanType = planType) }
-                } }
+                readAccount(host, rt)
                 launch { optional("modes_sync_failed") {
                     val modes = rt.api.collaborationModes()
                     if (runtimes[host] === rt) update(host) { it.copy(collaborationModes = modes) }
@@ -1740,7 +1838,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             rt.polls.hint(thread, SystemClock.elapsedRealtime(), immediate = true)
         }
         update(host) { ws ->
-            val next = ws.copy(threadProblems = ws.threadProblems + (thread to ThreadProblem(detail, unavailable, writerConflict, diagnostic)))
+            val next = ws.withStaleThread(thread).copy(threadProblems = ws.threadProblems + (thread to ThreadProblem(detail, unavailable, writerConflict, diagnostic)))
             if (!writerConflict) next else next.copy(
                 stoppingTurns = ws.stoppingTurns - thread,
                 goalEditorThread = ws.goalEditorThread?.takeUnless { it == thread },
@@ -1859,13 +1957,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         // Read persisted data conservatively. A failed read/parse is not evidence
         // that a record is empty; never delete message or draft rows here.
         val empty = runCatching {
-            val rows = dao.conversationSnapshot(host, thread)
-            val cached = if (rows.header.isEmpty()) null else withContext(Dispatchers.Default) {
-                requireNotNull(decodeStoredConversation(rows))
-            }
-            val saved = listOfNotNull(cached, dao.conversation(host, thread)?.let { wireJson.decodeFromString<Conversation>(it.json) })
+            val scope = requireNotNull(profileScope(host))
+            val emptyHistory = historyStore.isEmpty(scope, thread)
             val draft = dao.draft(host, thread)?.let { wireJson.decodeFromString<Draft>(it.json) } ?: Draft()
-            saved.all { it.items.isEmpty() && it.activeTurn == null && it.nextCursor == null } &&
+            emptyHistory && draft.lastSubmission == null && draft.edit == null && draft.asyncQuestions == null &&
                 draft.text.isEmpty() && draft.attachments.isEmpty() && draft.delivery == "draft" && draft.pendingId == null && draft.queued.isEmpty()
         }.getOrElse { error ->
             if (error is CancellationException) throw error
@@ -1895,37 +1990,55 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         message(tr(R.string.ui_empty_local_record_removed))
     }
 
-    /** Serialize cache hydration with writes and eviction. A failed read must not
-     * be treated as an empty baseline that is then allowed to overwrite disk. */
+    private fun profileScope(host: String): ConversationScope? =
+        state.value.profiles.firstOrNull { it.id == host }?.let { ConversationScope.forProfile(it, null) }
+
+    private fun readableScope(host: String): ConversationScope? {
+        val rt = runtimes[host]
+        if (rt != null && !rt.allowOfflineHistory) return rt.historyScope
+        return profileScope(host)
+    }
+
+    /** Authoritative history stays available even if Room or the local Keystore is temporarily unavailable. */
     private suspend fun loadConversationCache(host: String, thread: String) = cacheWrites.withLock {
         if (ui(host).conversations[thread]?.baselineLoaded == true) return@withLock
         val generation = conversationCacheGeneration
-        val rows = dao.conversationSnapshot(host, thread)
-        val restored = if (rows.header.isNotEmpty()) {
-            withContext(Dispatchers.Default) { decodeStoredConversation(rows) }
-        } else {
-            // Legacy single-row caches use the same conservative pagination migration.
-            val legacy = try { dao.conversation(host, thread) }
-            catch (e: Exception) {
-                if (!isOversizedCache(e)) throw e
-                record("cache_read_failed", "cursor_window")
-                dao.deleteConversation(host, thread)
-                message(tr(R.string.ui_local_session_cache_was_too_large_and))
-                null
-            }
-            legacy?.let { withContext(Dispatchers.Default) { decodeConversationCache(listOf(it.json)) } }
+        val scope = readableScope(host)
+        val saved = try { scope?.let { historyStore.load(it, thread) } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            record("cache_read_failed", e.javaClass.simpleName)
+            null
         }
-        if (generation != conversationCacheGeneration || host !in state.value.workspaces) return@withLock
-        // A successful read establishes what is recoverable locally. Missing or
-        // malformed serialized data requires a fresh server page and a new cursor.
-        // IO/SQLite failures propagate above; those never establish a baseline.
-        if (rows.header.isNotEmpty() && restored == null) record("cache_read_failed", "invalid_serialization")
-        if (rows.isIncremental() && restored?.threadId == thread) savedConversations[host to thread] = restored
-        val baseline = restored?.takeIf { it.threadId == thread }?.let(Timeline::normalized)
-            ?: Conversation(thread, historyTruncated = true)
+        if (generation != conversationCacheGeneration || host !in state.value.workspaces || readableScope(host) != scope)
+            return@withLock
+        saved?.activeScope?.let { activeHistory[host] = it }
+        if (saved != null && !saved.legacy) savedConversations[host to thread] = saved.conversation
+        val baseline = saved?.conversation?.let(Timeline::normalized) ?: Conversation(thread, historyTruncated = true)
+        val position = saved?.position?.let { ReadingAnchor(it.itemKey, it.offset, it.turnId) }
         update(host) { ws ->
             if (ws.conversations[thread]?.baselineLoaded == true) ws
-            else ws.copy(conversations = ws.conversations + (thread to baseline))
+            else ws.copy(conversations = ws.conversations + (thread to baseline),
+                staleHistory = if (saved != null) ws.staleHistory + thread else ws.staleHistory,
+                lastHistorySync = if (saved == null || saved.legacy) ws.lastHistorySync else ws.lastHistorySync + (thread to saved.savedAt),
+                readingAnchors = if (position == null) ws.readingAnchors else ws.readingAnchors + (thread to position))
+        }
+    }
+
+    /** Called on scroll idle. The debounced disk operation owns the original account binding. */
+    internal fun rememberReading(host: String, thread: String, anchor: ReadingAnchor?) {
+        val ws = ui(host)
+        if (ws.conversations[thread]?.baselineLoaded != true || ws.readingAnchors[thread] == anchor) return
+        if (anchor != null && (anchor.itemKey.length !in 1..4096 || anchor.offset < 0 || (anchor.turnId?.length ?: 0) > 1024)) return
+        update(host) { it.copy(readingAnchors = if (anchor == null) it.readingAnchors - thread
+            else it.readingAnchors + (thread to anchor)) }
+        val scope = activeHistory[host] ?: return
+        val generation = conversationCacheGeneration
+        persistLater("position:$host:$thread", 260) {
+            cacheWrites.withLock {
+                if (generation == conversationCacheGeneration && activeHistory[host] == scope)
+                    historyStore.savePosition(scope, thread, anchor?.let { ReadingPosition(it.itemKey, it.offset, it.turnId) })
+            }
         }
     }
 
@@ -2986,16 +3099,16 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val generation = conversationCacheGeneration
         val started = SystemClock.elapsedRealtime()
         val previous = savedConversations[host to thread]
-        val patch = withContext(Dispatchers.Default) { planConversationCache(previous, conversation) }
-        timing("cache_prepare", started)
-        if (generation != conversationCacheGeneration || host !in state.value.workspaces) return
+        val scope = activeHistory[host] ?: return
+        if (thread in ui(host).staleHistory || runtimes[host]?.let { it.historyScope != scope } == true) return
+        if (conversation.historyTruncated && conversation.items.isEmpty() && conversation.historyTurns.isEmpty()) return
+        val patch = historyStore.save(scope, thread, previous, conversation) ?: return
+        timing("cache_write", started)
+        if (generation != conversationCacheGeneration || host !in state.value.workspaces || activeHistory[host] != scope) return
         if (patch.empty) { syncTimings.increment("cache_unchanged"); return }
-        val rows = patch.changed.flatMap { (key, chunks) -> chunks.mapIndexed { index, json ->
-            ConversationItemRow(host, thread, key, index, json)
-        } }
-        val writing = SystemClock.elapsedRealtime()
-        dao.patchConversation(host, thread, patch.header, patch.reset, patch.removed, rows)
-        timing("cache_write", writing)
+        if (previous == null) ui(host).readingAnchors[thread]?.let {
+            historyStore.savePosition(scope, thread, ReadingPosition(it.itemKey, it.offset, it.turnId))
+        }
         syncTimings.increment("cache_items_written", patch.changed.size.toLong())
         syncTimings.increment("cache_characters_written", patch.characters)
         if (generation == conversationCacheGeneration && host in state.value.workspaces)
@@ -3057,7 +3170,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             memoryBudgets.clear()
             savedConversations.clear()
             runtimes.values.forEach { it.sessions.clearHistory() }
-            mutable.update { all -> all.copy(workspaces = all.workspaces.mapValues { (_, ws) -> ws.copy(conversations = emptyMap(),
+            mutable.update { all -> all.copy(workspaces = all.workspaces.mapValues { (_, ws) -> ws.resetHistory().copy(
                 threads = emptyList(), projectThreads = emptyMap(), nextThreads = null) }) }
             runtimes.values.forEach {
                 it.persistedThreads.clear()
@@ -3065,7 +3178,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 it.forkParentLookups.clear()
             }
             app.settings.clearForkProjects()
-            dao.clearConversations(); dao.clearConversationChunks(); dao.clearConversationItems(); dao.clearThreads()
+            historyStore.clear()
+            dao.clearThreads()
         }
         message(tr(R.string.ui_local_session_cache_cleared_drafts_are_preserved))
         withContext(Dispatchers.Main.immediate) { onComplete() }
@@ -3144,6 +3258,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         currentCoroutineContext().ensureActive()
         replacingHosts = plan.replacements
         try {
+            val changed = plan.hosts.filter { host ->
+                val old = current.firstOrNull { it.id == host.id } ?: return@filter false
+                if (!old.sameFileTarget(host)) {
+                    val ws = ui(host.id)
+                    check(ws.selectedThread == null && ws.drafts.isEmpty() && ws.conversations.isEmpty() &&
+                        ws.threads.isEmpty() && !dao.hasWorkspaceData(host.id)) { tr(R.string.history_new_connection) }
+                }
+                ConversationScope.forProfile(old, null) != ConversationScope.forProfile(host, null)
+            }
             // Finish or undo staged Keystore writes even if the Activity is closed during commit.
             return withContext(NonCancellable + Dispatchers.IO) {
                 plan.commit(app.secrets::save, app.secrets::remove) {
@@ -3154,6 +3277,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         if (adds.isNotEmpty()) dao.insertHosts(adds)
                         updates.forEach { dao.putHost(it) }
                     }
+                }
+            }.also {
+                for (profile in changed) {
+                    invalidateHistory(profile.id)
+                    update(profile.id) { ws -> ws.resetUsage() }
                 }
             }
         } finally { replacingHosts = emptySet() }
