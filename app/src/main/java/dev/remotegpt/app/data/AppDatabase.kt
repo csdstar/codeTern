@@ -85,6 +85,12 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
     @Query("SELECT * FROM history_entries WHERE space = :space AND threadId = :thread")
     suspend fun historyEntry(space: String, thread: String): HistoryEntryRow?
     @Upsert suspend fun putHistoryEntry(row: HistoryEntryRow)
+    @Query("SELECT space FROM history_entries WHERE hostId = :host AND threadId = :thread")
+    suspend fun historySpaces(host: String, thread: String): List<String>
+    @Query("""SELECT EXISTS(SELECT 1 FROM conversations WHERE hostId = :space AND threadId = :thread)
+        OR EXISTS(SELECT 1 FROM conversation_chunks WHERE hostId = :space AND threadId = :thread)
+        OR EXISTS(SELECT 1 FROM conversation_items WHERE hostId = :space AND threadId = :thread)""")
+    suspend fun hasConversationRows(space: String, thread: String): Boolean
     @Query("DELETE FROM history_entries WHERE space = :space AND threadId = :thread")
     suspend fun deleteHistoryEntry(space: String, thread: String)
     @Query("UPDATE history_entries SET accessedAt = :time WHERE space = :space AND threadId = :thread")

@@ -22,6 +22,12 @@ internal fun cacheTag(text: String): String = Base64.getUrlEncoder().withoutPadd
 
 /** An offline lookup has no owner and can only read the last active owner of this exact target. */
 internal data class ConversationScope private constructor(val hostId: String, val target: String, val owner: String?) {
+    fun active(source: HistorySourceRow): ConversationScope? {
+        if (source.hostId != hostId || source.target != target || source.owner == null ||
+            owner != null && owner != source.owner) return null
+        return ConversationScope(hostId, target, source.owner)
+    }
+
     companion object {
         fun forProfile(profile: HostProfile, account: String?): ConversationScope {
             val route = (profile.jumps + profile.endpoint).joinToString("") { hop ->
