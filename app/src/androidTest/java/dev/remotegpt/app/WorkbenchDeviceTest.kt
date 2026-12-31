@@ -131,7 +131,9 @@ class WorkbenchDeviceTest {
                 .assertIsEnabled().performClick()
             compose.onNodeWithText(tr(R.string.ui_delete_server_connection_160)).assertIsDisplayed()
             compose.onNodeWithText(tr(R.string.ui_delete)).assertIsDisplayed().performClick()
-            compose.waitUntil { vm.state.value.profiles.none { it.id == secondary.id } }
+            // Room and DataStore each dispatch asynchronously before the list replaces the editor.
+            compose.waitUntil(5_000) { vm.state.value.profiles.none { it.id == secondary.id } }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(tr(R.string.ui_add_server)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(tr(R.string.ui_add_server)).assertIsDisplayed()
             compose.onNodeWithText(primary.name).assertIsDisplayed()
             compose.onNodeWithContentDescription(tr(R.string.ui_back)).performClick()
