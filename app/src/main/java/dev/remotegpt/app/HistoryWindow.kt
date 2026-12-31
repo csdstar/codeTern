@@ -3,6 +3,10 @@ package dev.remotegpt.app
 import dev.remotegpt.client.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
@@ -12,19 +16,32 @@ internal data class HistoryPage(val body: Conversation, val verified: Boolean = 
 internal class HistoryWindow(private val api: CodexApi) {
     private val synced = mutableMapOf<String, Long>()
     private val proofs = mutableMapOf<String, Conversation>()
+    private val prior = mutableMapOf<String, Conversation>()
+
+    fun startAttachment(thread: String, cached: Conversation) {
+        invalidate(thread)
+        prior[thread] = cached
+    }
+
+    fun baseline(thread: String, fallback: Conversation): Conversation = prior[thread] ?: fallback
 
     fun invalidate(thread: String) {
+        prior.remove(thread)
         synced.remove(thread)
         proofs.remove(thread)
     }
 
     fun clear() {
+        prior.clear()
         synced.clear()
         proofs.clear()
     }
 
     fun sameGeneration(id: String, subscription: Long) = synced[id] == subscription
-    fun applied(id: String, subscription: Long) { synced[id] = subscription }
+    fun applied(id: String, subscription: Long) {
+        prior.remove(id)
+        synced[id] = subscription
+    }
 
     // Check every cached turn used by the viewport, up to the bounded disk window.
     // Small replies cost less to re-read than two extra round trips and two header pages.
@@ -46,7 +63,10 @@ internal class HistoryWindow(private val api: CodexApi) {
     }
 
     private suspend fun headers(thread: String, limit: Int) = try {
-        parse(thread, api.historyHeaders(thread, limit = limit), summary = true)
+        withTimeoutOrNull(2_000) { parse(thread, api.historyHeaders(thread, limit = limit), summary = true) }
+    } catch (e: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        null
     } catch (e: CancellationException) { throw e }
     catch (_: Exception) { null } // Optional preflight. Only an authoritative page can replace history.
 
@@ -90,10 +110,12 @@ internal fun Conversation.detailRequest(turn: String, item: String? = null, defe
     return DetailRequest.Output(turn, item)
 }
 
-internal suspend fun CodexApi.readDetail(before: Conversation, request: DetailRequest): JsonObject =
+internal suspend fun CodexApi.readDetail(
+    before: Conversation, request: DetailRequest, automatic: Boolean = false,
+): JsonObject =
     when (request) {
         is DetailRequest.Items -> turnItems(before.threadId, request.turn, request.cursor, limit = 16,
-            deferOutput = request.defer, known = before)
+            deferOutput = request.defer, known = before.takeUnless { automatic })
         is DetailRequest.Output -> readOutput(before.threadId, request.turn, request.item)
     }
 

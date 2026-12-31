@@ -11,10 +11,11 @@ internal fun HostProfile.historyScope(response: JsonObject): ConversationScope? 
     val raw = response.obj("account")
     val identity = when (val type = parseCodexAccount(response).type) {
         "chatgpt" -> {
-            fun field(name: String) = (raw[name] as? JsonPrimitive)?.takeIf { it.isString }
+            fun JsonObject.field(name: String) = (get(name) as? JsonPrimitive)?.takeIf { it.isString }
                 ?.content?.trim()?.takeIf { it.isNotEmpty() }
-            val user = field("userId") ?: field("email")?.lowercase() ?: return null
-            val account = field("accountId").orEmpty()
+            val user = response.field("userId") ?: raw.field("email")?.lowercase() ?: return null
+            val account = response.obj("workspaceRouting").field("chatgptAccountId")
+                ?: raw.field("workspaceName").orEmpty()
             "chatgpt/${user.length}:$user/$account"
         }
         null -> if ((response["requiresOpenaiAuth"] as? JsonPrimitive)?.booleanOrNull == false &&
@@ -60,6 +61,7 @@ internal fun HostWorkspace.resetHistory() = copy(
 internal fun HostWorkspace.quotaRead(limits: AccountRateLimits?, now: Long) = if (limits == null)
     copy(loadingAccountRateLimits = false, rateLimitsStale = true, accountRateLimitError = true)
 else copy(accountRateLimits = limits, accountRateLimitsUpdatedAt = now,
+    accountPlanType = knownCodexPlan(limits.planType.orEmpty()) ?: accountPlanType,
     rateLimitsStale = false, loadingAccountRateLimits = false, accountRateLimitError = false)
 
 internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorkspace {
@@ -68,4 +70,12 @@ internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorksp
     val next = mergeAccountRateLimits(previous, params) ?: return this
     if (next === previous) return this
     return quotaRead(next, now)
+}
+
+/** Tokens are process-local. Deleting a host and creating it again never revives a suspended operation. */
+internal class HistoryEpochs {
+    private val active = mutableMapOf<String, Any>()
+    operator fun get(host: String): Any = active.getOrPut(host) { Any() }
+    fun invalidate(host: String) { active.remove(host) }
+    fun clear() { active.clear() }
 }

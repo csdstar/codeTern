@@ -20,6 +20,7 @@ internal class LocalQueue(private val sessions: SessionSync) {
     }
 
     fun remove(id: String) { pending.remove(id) }
+    fun revokeAccess() { pending.clear() }
 
     fun pause(thread: String, turn: String? = null) {
         pending.entries.removeAll { it.value.thread == thread && (turn == null || it.value.turn == turn) }

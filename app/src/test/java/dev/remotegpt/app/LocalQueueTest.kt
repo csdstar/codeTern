@@ -21,6 +21,20 @@ class LocalQueueTest {
         for (item in draft.queued) add(item.id, trigger("a", "one"))
     }
 
+    @Test fun changingAccountWhilePersistingADraftRevokesAllLocalDispatchAuthority() {
+        val waiting = requireNotNull(queue.waitingAfter(state, "a"))
+        sync.verifiedEmpty("empty", sync.subscriptionVersion("empty"))
+        assertTrue(sync.canSend("empty", 0, firstMessage = true))
+        sync.revokeAccess()
+        queue.revokeAccess()
+        assertFalse(sync.canSend("empty", 0, firstMessage = true))
+        assertFalse(sync.canSend("a", waiting.subscription))
+        sync.created("a")
+        assertFalse(queue.ready(state, waiting))
+        assertNull(queue.claim(state.copy(selectedThread = "b"), "a", "one"))
+        assertEquals(listOf(first, second), state.drafts.getValue("a").queued)
+    }
+
     @Test fun selectedCompletionWaitsForHistoryAndAdvancesOnlyOncePerAcceptedTurn() = runTest {
         sync.dirty("a")
         val reading = state.copy(historySyncingThreads = setOf("a"))

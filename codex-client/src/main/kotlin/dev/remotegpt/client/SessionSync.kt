@@ -44,6 +44,8 @@ class SessionSync {
     fun created(id: String) { entry(id).apply { changeSubscription(true); appliedRevision = revision } }
     fun dirty(id: String) { entry(id).revision++ }
     fun clearHistory() { entries.values.forEach { it.revision++ } }
+    /** Revoke both active and verified-empty subscriptions; never recycle a generation. */
+    fun revokeAccess() { entries.values.forEach { it.changeSubscription(false) } }
     fun closed(id: String) { entry(id).changeSubscription(false) }
 
     /** Concurrent opens share the subscription. Failure/empty fallback is never cached as a subscription. */

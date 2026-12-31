@@ -29,6 +29,32 @@ class SessionFreshnessTest {
         }))
     }
 
+    @Test fun accountChangesAreLocalAndSeparateChatGptWorkspaces() {
+        fun workspace(name: String) = buildJsonObject {
+            putJsonObject("account") {
+                put("type", "chatgpt"); put("email", "dev@example.invalid"); put("workspaceName", name)
+            }
+        }
+        assertNotEquals(host.historyScope(workspace("one")), host.historyScope(workspace("two")))
+        fun routed(user: String, team: String) = buildJsonObject {
+            putJsonObject("account") { put("type", "chatgpt"); put("email", JsonNull) }
+            put("userId", user)
+            putJsonObject("workspaceRouting") { put("chatgptAccountId", team) }
+        }
+        val scope = host.historyScope(routed("user-a", "space-a"))
+        assertNotNull(scope)
+        assertNotEquals(scope, host.historyScope(routed("user-b", "space-a")))
+        assertNotEquals(scope, host.historyScope(routed("user-a", "space-b")))
+        val epochs = HistoryEpochs()
+        val old = epochs["alice"]
+        val other = epochs["bob"]
+        epochs.invalidate("alice")
+        assertSame(other, epochs["bob"])
+        assertNotSame(old, epochs["alice"])
+        epochs.clear()
+        assertNotSame(other, epochs["bob"])
+    }
+
     @Test fun disconnectKeepsLastGoodValuesButCannotRefreshAnUnreportedWindow() {
         val first = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = "a",
             conversations = mapOf("a" to Conversation("a")), drafts = mapOf("a" to Draft("untouched")),

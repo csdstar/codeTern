@@ -21,6 +21,7 @@ internal fun cacheTag(text: String): String = Base64.getUrlEncoder().withoutPadd
     .encodeToString(MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()))
 
 /** An offline lookup has no owner and can only read the last active owner of this exact target. */
+@ConsistentCopyVisibility
 internal data class ConversationScope private constructor(val hostId: String, val target: String, val owner: String?) {
     fun active(source: HistorySourceRow): ConversationScope? {
         if (source.hostId != hostId || source.target != target || source.owner == null ||

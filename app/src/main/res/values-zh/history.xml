@@ -15,4 +15,5 @@
     <string name="history_confirm">将加载更早的消息和已保存的工具输出，可能消耗大量流量。你可以随时取消。</string>
     <string name="history_local">本地缓存 · 等待同步</string>
     <string name="history_truncated">本地仅保留部分历史 · 联网后可补齐</string>
+    <string name="history_account_changed">Codex 账户已变更，正在重新连接以核对当前身份。</string>
 </resources>

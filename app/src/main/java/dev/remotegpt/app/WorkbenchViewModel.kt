@@ -54,7 +54,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         var rateLimitsRead: Job? = null
         var accountRead: Job? = null
         var accountGeneration = 0L
-        var quotaVersion = 0L
+        val quotaRefresh = AccountQuotaRefresh()
+        var switchingAccount = false
         var quotaCheckedAt: Long? = null
         var historyScope: ConversationScope? = null
         var allowOfflineHistory = true
@@ -120,8 +121,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private val historyStore = ConversationStore(app.database)
     private val cacheWrites = Mutex()
     private val activeHistory = mutableMapOf<String, ConversationScope>()
+    private val revokedHistory = mutableSetOf<String>()
     private val draftWrites = Mutex()
-    private var conversationCacheGeneration = 0L
+    private val historyEpochs = HistoryEpochs()
     private val savedConversations = mutableMapOf<Pair<String, String>, Conversation>()
     private val conversationCheckpoints = ConversationCheckpoints<Pair<String, String>>(
         viewModelScope, SystemClock::elapsedRealtime,
@@ -265,7 +267,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                                 conversationCheckpoints.cancel(host to thread)
                                 savedConversations.remove(host to thread)
                                 runtimes[host]?.sessions?.dirty(thread)
-                                runtimes[host]?.historyWindow?.invalidate(thread)
+                                // Retain only the live generation, never the evicted body.
                                 update(host) { it.copy(conversations = it.conversations - thread) }
                             }
                         }
@@ -315,17 +317,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         // The source thread can be on a different page or archived. Read its
         // metadata without resuming it or adding it to the current session list.
         if (!foreground || ui(host).projectThreads.values.none { it.forkedFromId != null }) return
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         rt.forkParentLookup = rt.scope.launch {
             val ws = ui(host)
             val found = rt.forkParentLookups.resolve(ws.threads, ws.projectThreads, SystemClock.elapsedRealtime()) { id ->
-                if (runtimes[host] !== rt || !foreground || generation != conversationCacheGeneration) return@resolve null
+                if (runtimes[host] !== rt || !foreground || generation != historyEpochs[host]) return@resolve null
                 try {
                     withTimeoutOrNull(3_000) { threadSummary(rt.api.read(id).obj("thread")) }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { null }
             }
-            if (runtimes[host] !== rt || generation != conversationCacheGeneration || found.isEmpty()) return@launch
+            if (runtimes[host] !== rt || generation != historyEpochs[host] || found.isEmpty()) return@launch
             val previous = ui(host).projectThreads
             update(host) { it.copy(projectThreads = found + previous) }
             persistForkProjects(host, previous)
@@ -509,6 +511,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
             val targetChanged = previous != null && !previous.sameFileTarget(profile)
+            if (targetChanged) requireUnusedTarget(profile.id)
             fun checkTarget() {
                 if (targetChanged) check(state.value.workspaces[profile.id]?.canChangeFileTarget == true) {
                     tr(R.string.ui_handle_file_before_target_change)
@@ -525,8 +528,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             if (targetChanged) flushEditor(profile.id)
             checkTarget()
             if (connectionChanged) disconnect(profile.id)
-            if (targetChanged) update(profile.id) { it.resetFileTarget() }
             val clean = applyProfilePlan(current, plan)
+            if (targetChanged) update(profile.id) { it.resetFileTarget() }
             if (previous == null && state.value.profiles.none { it.id != profile.id }) selectHost(profile.id)
             message(tr(when {
                 !clean -> R.string.backup_cleanup_failed
@@ -554,9 +557,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     private suspend fun removeProfile(profile: HostProfile) {
         disconnect(profile.id)
-        conversationCacheGeneration++
+        historyEpochs.invalidate(profile.id)
         conversationCheckpoints.cancelMatching { it.first == profile.id }
         activeHistory.remove(profile.id)
+        revokedHistory.remove(profile.id)
         trims.remove(profile.id)?.cancel()
         memoryBudgets.remove(profile.id)
         renderPending.remove(profile.id)
@@ -775,6 +779,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         renderPending.remove(host)
         resultMonitors.remove(host)?.cancel()
         rt.rateLimitsRead?.cancel()
+        rt.quotaRefresh.reset()
         rt.rpc.invalidate()
         update(host) { it.withStaleConnection().copy(attentionSyncingThreads = attentionThreads(it), stoppingTurns = emptyMap(), historySyncingThreads = emptySet(),
             approvals = emptyList(), pendingQuestions = emptyList(), loadingHistory = false, loadingThreads = false,
@@ -976,6 +981,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 is RpcEvent.Disconnected -> { failure = event.reason; break }
                 is RpcEvent.Request -> {
                     val request = event.request
+                    if (rt.switchingAccount) continue
                     if (request.supportedApproval) update(host) { ws ->
                         val previous = ws.approvals.firstOrNull { it.request.key == request.key }
                         ws.copy(approvals = ws.approvals.filterNot { it.request.key == request.key } +
@@ -996,15 +1002,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 is RpcEvent.Notification -> {
                     val thread = event.params.string("threadId")
+                    if (rt.switchingAccount && event.method != "account/updated") continue
                     when (event.method) {
-                        "account/updated" -> readAccount(host, rt, changed = true)
-                        "account/rateLimits/updated" -> {
+                        // Routing discovery explicitly concerns the same authenticated owner.
+                        "account/updated" -> if (event.params.string("reason") != "workspaceRoutingReady")
+                            readAccount(host, rt, changed = true)
+                        "account/rateLimits/updated" -> if (!rt.switchingAccount) {
                             val ws = ui(host)
+                            rt.quotaRefresh.observe(event.params)
                             val next = ws.quotaEvent(event.params, System.currentTimeMillis())
-                            if (next !== ws) {
-                                rt.quotaVersion++
-                                rt.quotaCheckedAt = SystemClock.elapsedRealtime()
-                                update(host) { next }
+                            if (next !== ws) update(host) {
+                                next.copy(loadingAccountRateLimits = rt.quotaRefresh.reading)
                             }
                         }
                         "turn/started", "turn/completed", "thread/tokenUsage/updated", "thread/compacted",
@@ -1053,6 +1061,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         if (event.method in setOf("thread/closed", "thread/archived", "thread/unarchived") ||
                             (event.method == "thread/status/changed" && event.params.obj("status").string("type") == "notLoaded")) {
                             rt.sessions.closed(thread)
+                            rt.localQueue.pause(thread)
+                            rt.historyWindow.invalidate(thread)
+                            rt.detailReads[thread]?.cancel()
+                            update(host) { it.withStaleThread(thread) }
                         }
                         if (event.method == "turn/started" || event.method == "turn/completed") {
                             val turn = event.params.obj("turn")
@@ -1064,12 +1076,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         // Hydrate the durable body before applying a delta. The ordered
                         // event consumer holds subsequent events while this read completes.
+                        val epoch = historyEpochs[host]
                         val after = applyConversationNotification(thread, event.method, event.params,
                             current = { ui(host).conversations[thread] },
                             restore = { loadConversationCache(host, thread) },
-                            isCurrent = { runtimes[host] === rt && rt.rpc.isConnected },
+                            isCurrent = { runtimes[host] === rt && rt.rpc.isConnected && epoch === historyEpochs[host] },
                         )
                         if (runtimes[host] !== rt || !rt.rpc.isConnected) break
+                        if (epoch !== historyEpochs[host]) continue
                         var conversationChanged = false
                         update(host) { ws ->
                             val before = ws.conversations[thread]
@@ -1223,7 +1237,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private fun perform(host: String? = state.value.activeHost, block: suspend (String, Runtime) -> Unit) = viewModelScope.launch {
         if (host == null) return@launch
         val rt = runtimes[host] ?: run { message(tr(R.string.ui_you_can_continue_after_reconnecting_your_draft)); return@launch }
-        if (ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) return@launch
+        if (ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected || rt.switchingAccount) return@launch
         try { block(host, rt) } catch (e: Exception) {
             if (runtimes[host] === rt && generateSequence<Throwable>(e) { it.cause }.take(8).any { it is TimeoutCancellationException }) {
                 record("request_failed", "timeout"); checkConnection(host)
@@ -1289,9 +1303,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshAccountRateLimits(host: String) {
         val rt = runtimes[host] ?: return
-        if (ui(host).connection != ConnectionStatus.ONLINE || rt.rateLimitsRead?.isActive == true) return
+        if (rt.switchingAccount || ui(host).connection != ConnectionStatus.ONLINE || rt.rateLimitsRead?.isActive == true) return
         rt.quotaCheckedAt = SystemClock.elapsedRealtime()
-        val version = ++rt.quotaVersion
+        val ticket = rt.quotaRefresh.begin()
         update(host) { it.copy(loadingAccountRateLimits = true) }
         rt.rateLimitsRead = rt.scope.launch {
             val limits = try {
@@ -1305,8 +1319,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 record("rate_limits_sync_failed", e.javaClass.simpleName)
                 null
             }
-            if (runtimes[host] === rt && version == rt.quotaVersion)
-                update(host) { it.quotaRead(limits, System.currentTimeMillis()) }
+            if (runtimes[host] === rt) rt.quotaRefresh.finish(ticket, limits)?.let { result ->
+                update(host) { it.quotaRead(result.limits, System.currentTimeMillis()) }
+            }
         }
     }
 
@@ -1316,57 +1331,98 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (since == null || SystemClock.elapsedRealtime() - since >= 15 * 60_000L) refreshAccountRateLimits(host)
     }
 
+    private fun pauseAccount(host: String, rt: Runtime) {
+        rt.switchingAccount = true
+        rt.historyScope = null
+        rt.allowOfflineHistory = false
+        rt.quotaRefresh.reset()
+        rt.rateLimitsRead?.cancel()
+        rt.quotaCheckedAt = null
+        rt.localQueue.revokeAccess()
+        rt.sessions.revokeAccess()
+        rt.observedThreads.clear()
+        rt.persistedThreads.clear()
+        rt.loadedThreads = emptySet()
+        rt.overviewVersion++
+        rt.goalVersion++
+        rt.forkParentLookup?.cancel()
+        rt.forkParentLookups.clear()
+        resultMonitors.remove(host)?.cancel()
+        revokedHistory += host
+        invalidateHistory(host)
+        // Leave drafts and delivery fences untouched. A restored draft has no authority to send.
+        update(host) { it.resetUsage().copy(
+            selectedThread = null, selectedSummary = null, threads = emptyList(), projectThreads = emptyMap(),
+            threadListRevision = it.threadListRevision + 1, nextThreads = null,
+            results = emptyMap(), goals = emptyMap(), permissions = emptyMap(),
+            approvals = emptyList(), pendingQuestions = emptyList(), attentionSyncingThreads = emptySet(),
+            historySyncingThreads = emptySet(), loadingHistory = false, threadProblems = emptyMap(),
+            stoppingTurns = emptyMap(), permissionEditorThread = null, goalEditorThread = null, modePickerThread = null,
+        ) }
+    }
+
+    /** Runs outside the connection job so a simultaneous disconnect cannot restore a revoked pointer. */
+    private fun revokeOfflineAccount(host: String) = launchStorage(start = CoroutineStart.UNDISPATCHED) {
+        cacheWrites.withLock {
+            historyStore.deactivate(host)
+            dao.deleteThreads(host)
+            app.settings.forkProjects(host, emptyList())
+            app.settings.lastThread(host, null)
+        }
+    }
+
     private fun readAccount(host: String, rt: Runtime, changed: Boolean = false) {
         val profile = state.value.profiles.firstOrNull { it.id == host } ?: return
         val epoch = ++rt.accountGeneration
         rt.accountRead?.cancel()
-        if (changed) {
-            rt.historyScope = null
-            rt.allowOfflineHistory = false
-            rt.quotaVersion++
-            rt.rateLimitsRead?.cancel()
-            rt.quotaCheckedAt = null
-            invalidateHistory(host)
-            update(host) { it.resetUsage() }
-        }
+        val revoking = if (changed) {
+            pauseAccount(host, rt)
+            revokeOfflineAccount(host)
+        } else null
         rt.accountRead = rt.scope.launch {
             fun current() = runtimes[host] === rt && epoch == rt.accountGeneration
             try {
                 val response = rt.api.account()
+                revoking?.join()
                 if (!current()) return@launch
                 val account = parseCodexAccount(response)
                 val scope = profile.historyScope(response)
                 val label = account.type?.let(::accountTypeLabel)
                     ?: if (scope != null) tr(R.string.ui_custom_model_provider)
                     else tr(R.string.ui_run_codex_login_on_the_server_first)
-                val replaced = cacheWrites.withLock {
+                cacheWrites.withLock {
                     if (!current()) return@launch
-                    val switched = scope != null && historyStore.activate(scope)
+                    val stored = dao.historySource(host)
+                    val different = !changed && (activeHistory[host]?.let { it != scope } == true ||
+                        stored?.owner != null && stored.owner != scope?.owner ||
+                        scope == null && stored != null)
+                    if (different) {
+                        pauseAccount(host, rt)
+                        withContext(NonCancellable) {
+                            historyStore.deactivate(host)
+                            dao.deleteThreads(host)
+                            app.settings.forkProjects(host, emptyList())
+                            app.settings.lastThread(host, null)
+                        }
+                        if (!current()) return@launch
+                    }
+                    if (scope == null) {
+                        revokedHistory += host
+                        historyStore.deactivate(host)
+                    } else historyStore.activate(scope)
                     if (!current()) return@launch
-                    val different = switched || activeHistory[host]?.let { it != scope } == true
-                    if (different) invalidateHistory(host)
                     rt.historyScope = scope
                     rt.allowOfflineHistory = false
-                    if (scope != null) activeHistory[host] = scope else activeHistory.remove(host)
-                    update(host) {
-                        (if (different) it.resetUsage() else it).copy(account = label, accountType = account.type,
-                            accountPlanType = account.planType)
-                    }
-                    different
+                    if (scope != null) {
+                        activeHistory[host] = scope
+                        revokedHistory.remove(host)
+                    } else activeHistory.remove(host)
+                    update(host) { it.copy(account = label, accountType = account.type, accountPlanType = account.planType) }
                 }
-                if (replaced || changed) {
-                    rt.quotaVersion++
-                    rt.rateLimitsRead?.cancel()
-                    rt.quotaCheckedAt = null
-                    // Re-read only the server snapshot. Never re-submit a draft or resume a writer here.
-                    ui(host).selectedThread?.let { id ->
-                        rt.sessions.dirty(id)
-                        if (ui(host).observing(id) || rt.sessions.isSubscribed(id)) rt.scope.launch {
-                            try { synchronizeHistory(host, id, rt, observing = ui(host).observing(id)) }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { if (current()) threadProblem(host, id, e) }
-                        }
-                    }
+                if (rt.switchingAccount) {
+                    rt.switchingAccount = false
+                    // Discover metadata only. Attaching a writer requires the user to reopen a thread.
+                    monitorResults(host, rt)
                 } else if (scope != null) {
                     // The first page can beat the account read, especially on metered links.
                     for (id in ui(host).conversations.keys - ui(host).staleHistory) persistConversation(host, id)
@@ -1375,11 +1431,20 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: TimeoutCancellationException) { record("account_sync_failed", "timeout") }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { record("account_sync_failed", e.javaClass.simpleName) }
+            finally {
+                if (current() && rt.switchingAccount) {
+                    // After an explicit account change an unverified connection cannot dispatch writes.
+                    update(host) { it.copy(connection = ConnectionStatus.ERROR,
+                        error = tr(R.string.history_account_changed)) }
+                    retireRuntime(host, rt)
+                    scheduleReconnect(host)
+                }
+            }
         }
     }
 
     private fun invalidateHistory(host: String) {
-        conversationCacheGeneration++
+        historyEpochs.invalidate(host)
         conversationCheckpoints.cancelMatching { it.first == host }
         savedConversations.keys.removeAll { it.first == host }
         activeHistory.remove(host)
@@ -1443,7 +1508,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun monitorResults(host: String, rt: Runtime) {
-        if (!connectionActive || runtimes[host] !== rt || ui(host).connection != ConnectionStatus.ONLINE) return
+        if (!connectionActive || rt.switchingAccount || runtimes[host] !== rt || ui(host).connection != ConnectionStatus.ONLINE) return
         // Startup / successful foreground health check requests one reconciliation.
         urgentThreads(host).forEach { rt.polls.hint(it, SystemClock.elapsedRealtime(), immediate = true) }
         rt.overviewAt = 0; rt.loadedAt = 0
@@ -1621,7 +1686,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 // Full message history is fetched only for the selected session,
                 // including when polling repairs a missed completion notification.
                 if (ui(host).selectedThread == id && !ui(host).loadingHistory && !rt.sessions.isCurrent(id))
-                    resumeThread(host, id, rt)
+                    resumeThread(host, id, rt, polling = true)
                 if (status == "completed" && changed) drainQueued(host, rt, id, turnId)
                 if (status == "failed" || status == "interrupted") rt.localQueue.pause(id)
             } catch (e: TimeoutCancellationException) { record("result_sync_failed", "timeout") }
@@ -1651,6 +1716,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun flushResult(host: String, thread: String) {
         dirtyResults.flushLatest(host to thread, { ui(host).results[thread] }) { receipt ->
             if (receipt != null) resultStore.save(host, thread, receipt)
+            else if (host in state.value.workspaces) resultStore.delete(host, thread)
         }
     }
 
@@ -1677,7 +1743,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             return@launch
         }
         val rt = runtimes[host]
-        if (rt == null || ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) {
+        if (rt == null || rt.switchingAccount || ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) {
             message(tr(R.string.ui_the_server_is_not_connected_reconnect_before))
             return@launch
         }
@@ -1687,8 +1753,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val originTab = state.value.tab
         update(host) { it.copy(creatingThreadCwd = root) }
         try {
+            val identity = historyEpochs[host]
             val summary = rt.api.create(root).copy(awaitingFirstMessage = true)
-            if (runtimes[host] !== rt) {
+            if (runtimes[host] !== rt || historyEpochs[host] !== identity) {
                 message(tr(R.string.ui_session_created_open_it_from_the_project))
                 return@launch
             }
@@ -1868,7 +1935,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         record("thread_restore_failed", "kind=$kind method=${rpc?.method ?: "unknown"} code=${rpc?.code ?: 0}")
     }
 
-    private suspend fun resumeThread(host: String, thread: String, rt: Runtime, retryWriterConflict: Boolean = false) {
+    private suspend fun resumeThread(host: String, thread: String, rt: Runtime, retryWriterConflict: Boolean = false,
+        polling: Boolean = false) {
+        if (runtimes[host] !== rt || rt.switchingAccount) return
+        val identity = historyEpochs[host]
+        fun currentIdentity() = runtimes[host] === rt && historyEpochs[host] === identity && !rt.switchingAccount
         try {
             if (ui(host).conversations[thread] == null) rt.sessions.dirty(thread)
             val current = summary(host, thread)
@@ -1884,7 +1955,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 ) {
                     if (runtimes[host] !== rt) return@subscribeThread false
                     val version = rt.sessions.subscriptionVersion(thread)
-                    val proof = rt.historyWindow.beforeResume(ui(host).conversations[thread])
+                    loadConversationCache(host, thread)
+                    if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
+                    val cached = ui(host).conversations[thread] ?: Conversation(thread, historyTruncated = true)
+                    rt.historyWindow.startAttachment(thread, cached)
+                    val proof = rt.historyWindow.beforeResume(cached)
                     if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
                     val resumed = rt.api.resumeOrReadEmpty(thread)
                     if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
@@ -1894,7 +1969,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     rememberSummary(host, resumed)
                     !resumed.awaitingFirstMessage
                 }
-                if (runtimes[host] !== rt) return
+                if (!currentIdentity()) return
                 if (ui(host).observing(thread)) {
                     if (!retryWriterConflict || !rt.sessions.isSubscribed(thread)) {
                         if (!rt.sessions.isSubscribed(thread) && ui(host).selectedThread == thread && state.value.chatVisible(host, foreground)) {
@@ -1905,8 +1980,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     // Only a successful explicit subscription, never a history read, restores access.
                     update(host) { it.copy(threadProblems = it.threadProblems - thread) }
                 }
-                if (summary(host, thread)?.awaitingFirstMessage == true) {
-                    update(host) { it.copy(threadProblems = it.threadProblems - thread) }
+                val firstInput = summary(host, thread)?.awaitingFirstMessage == true
+                if (!rt.sessions.canSend(thread, rt.sessions.subscriptionVersion(thread), firstInput)) return
+                if (firstInput) {
+                    rt.historyWindow.invalidate(thread)
+                    update(host) { it.copy(threadProblems = it.threadProblems - thread, staleHistory = it.staleHistory - thread) }
                     attentionRestored(host, thread, rt)
                     return
                 }
@@ -1917,19 +1995,26 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 rt.sessions.dirty(thread) // Archived threads have no live subscription.
             }
-            synchronizeHistory(host, thread, rt)
-            if (runtimes[host] !== rt || ui(host).observing(thread)) return
-            syncRemoteQueue(host, rt, thread)
-            rt.scope.launch { refreshGoal(host, thread, rt) }
+            val version = rt.sessions.subscriptionVersion(thread)
+            fun attached() = currentIdentity() && !ui(host).observing(thread) &&
+                rt.sessions.subscriptionVersion(thread) == version &&
+                (current?.archived == true || rt.sessions.isSubscribed(thread))
+            synchronizeHistory(host, thread, rt, polling = polling)
+            if (!attached()) return
+            if (current?.archived != true) {
+                syncRemoteQueue(host, rt, thread)
+                if (!attached()) return
+                rt.scope.launch { refreshGoal(host, thread, rt) }
+            }
             attentionRestored(host, thread, rt)
-            if (runtimes[host] === rt && !ui(host).observing(thread)) update(host) { it.copy(threadProblems = it.threadProblems - thread) }
+            if (attached()) update(host) { it.copy(threadProblems = it.threadProblems - thread) }
         } catch (e: ThreadUnavailable) {
             attentionRestored(host, thread, rt)
-            if (runtimes[host] === rt) threadProblem(host, thread, e)
+            if (currentIdentity()) threadProblem(host, thread, e)
         } catch (e: RpcException) {
             // A rejected thread lookup does not invalidate the healthy server
             // connection. Keep the failure scoped to this conversation.
-            if (runtimes[host] === rt) threadProblem(host, thread, e)
+            if (currentIdentity()) threadProblem(host, thread, e)
         }
     }
 
@@ -2012,6 +2097,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         state.value.profiles.firstOrNull { it.id == host }?.let { ConversationScope.forProfile(it, null) }
 
     private fun readableScope(host: String): ConversationScope? {
+        if (host in revokedHistory) return null
         val rt = runtimes[host]
         if (rt != null && !rt.allowOfflineHistory) return rt.historyScope
         return profileScope(host)
@@ -2020,24 +2106,31 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     /** Authoritative history stays available even if Room or the local Keystore is temporarily unavailable. */
     private suspend fun loadConversationCache(host: String, thread: String) = cacheWrites.withLock {
         if (ui(host).conversations[thread]?.baselineLoaded == true) return@withLock
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         val scope = readableScope(host)
+        var readFailed = false
         val saved = try { scope?.let { historyStore.load(it, thread) } }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            readFailed = true
             record("cache_read_failed", e.javaClass.simpleName)
             null
         }
-        if (generation != conversationCacheGeneration || host !in state.value.workspaces || readableScope(host) != scope)
+        if (generation != historyEpochs[host] || host !in state.value.workspaces || readableScope(host) != scope)
             return@withLock
         saved?.activeScope?.let { activeHistory[host] = it }
         if (saved != null && !saved.legacy) savedConversations[host to thread] = saved.conversation
+        // A background subscription may rehydrate a previously evicted, known baseline.
+        val continuous = !readFailed && saved?.activeScope != null && runtimes[host]?.let { rt ->
+            rt.historyScope == saved.activeScope && rt.sessions.isSubscribed(thread) &&
+                rt.historyWindow.sameGeneration(thread, rt.sessions.subscriptionVersion(thread))
+        } == true
         val baseline = saved?.conversation?.let(Timeline::normalized) ?: Conversation(thread, historyTruncated = true)
         val position = saved?.position?.let { ReadingAnchor(it.itemKey, it.offset, it.turnId) }
         update(host) { ws ->
             if (ws.conversations[thread]?.baselineLoaded == true) ws
             else ws.copy(conversations = ws.conversations + (thread to baseline),
-                staleHistory = if (saved != null) ws.staleHistory + thread else ws.staleHistory,
+                staleHistory = if (readFailed || !continuous && saved != null) ws.staleHistory + thread else ws.staleHistory,
                 lastHistorySync = if (saved == null || saved.legacy) ws.lastHistorySync else ws.lastHistorySync + (thread to saved.savedAt),
                 readingAnchors = if (position == null) ws.readingAnchors else ws.readingAnchors + (thread to position))
         }
@@ -2051,10 +2144,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         update(host) { it.copy(readingAnchors = if (anchor == null) it.readingAnchors - thread
             else it.readingAnchors + (thread to anchor)) }
         val scope = activeHistory[host] ?: return
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         persistLater("position:$host:$thread", 260) {
             cacheWrites.withLock {
-                if (generation == conversationCacheGeneration && activeHistory[host] == scope)
+                if (generation == historyEpochs[host] && activeHistory[host] == scope)
                     historyStore.savePosition(scope, thread, anchor?.let { ReadingPosition(it.itemKey, it.offset, it.turnId) })
             }
         }
@@ -2099,10 +2192,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         if (!observing && summary(host, thread)?.awaitingFirstMessage == true) return
         val subscription = rt.sessions.subscriptionVersion(thread)
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         fun currentAccess() = runtimes[host] === rt && rt.sessions.subscriptionVersion(thread) == subscription &&
-            ui(host).observing(thread) == observing && (!observing || !rt.sessions.isSubscribed(thread)) &&
-            conversationCacheGeneration == generation
+            !rt.switchingAccount && ui(host).observing(thread) == observing &&
+            (if (observing) !rt.sessions.isSubscribed(thread)
+             else rt.sessions.isSubscribed(thread) || summary(host, thread)?.archived == true) &&
+            historyEpochs[host] == generation
         if (!currentAccess()) return
         val showProgress = !polling && !more
         if (showProgress) {
@@ -2117,7 +2212,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 loadConversationCache(host, thread)
                 if (!currentAccess()) return@history false
                 val current = ui(host).conversations[thread] ?: Conversation(thread, baselineLoaded = false)
-                val reset = !rt.historyWindow.sameGeneration(thread, subscription)
+                val reset = !rt.historyWindow.sameGeneration(thread, subscription) ||
+                    thread in ui(host).staleHistory
                 val append = more && !reset && current.baselineLoaded && !current.historyTruncated
                 // Older reads must never turn an unverified cursor into a new latest-page baseline.
                 if (more && (!append || current.nextCursor == null)) return@history false
@@ -2126,8 +2222,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 rt.rpc.awaitEventsApplied()
                 if (!currentAccess()) return@history false
                 val page = response.body
+                val baseline = if (reset) rt.historyWindow.baseline(thread, current) else current
                 fun reconcile(live: Conversation) = if (append) Timeline.older(live, page)
-                    else Timeline.refresh(current, live, page, verified = response.verified, reset = reset)
+                    else Timeline.refresh(baseline, live, page, verified = response.verified, reset = reset)
                 val atBarrier = ui(host).conversations[thread] ?: current
                 val prepared = withContext(Dispatchers.Default) { reconcile(atBarrier) }
                 if (!currentAccess()) return@history false
@@ -2137,11 +2234,18 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     // Later deltas, completions and approvals may already have arrived during parsing.
                     val live = ws.conversations[thread] ?: current
                     val merged = if (live === atBarrier) prepared else reconcile(live)
-                    val results = if (!append && latest != null && ws.results[thread] == beforeReceipt)
-                        ws.results + (thread to observeResult(beforeReceipt, latest.id,
+                    val accept = !append && ws.results[thread] == beforeReceipt
+                    val empty = accept && latest == null && merged.historyTurns.isEmpty() &&
+                        merged.items.isEmpty() && merged.activeTurn == null
+                    val results = when {
+                        empty -> ws.results - thread
+                        accept && latest != null -> ws.results + (thread to observeResult(beforeReceipt, latest.id,
                             if (observing) snapshotStatus(latest.status) else latest.status,
-                            ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0)) else ws.results
+                            ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0))
+                        else -> ws.results
+                    }
                     ws.copy(conversations = ws.conversations + (thread to merged), results = results,
+                        contextUsage = if (empty) ws.contextUsage - thread else ws.contextUsage,
                         lastHistorySync = if (append) ws.lastHistorySync else ws.lastHistorySync + (thread to now),
                         staleHistory = if (append) ws.staleHistory else ws.staleHistory - thread)
                 }
@@ -2178,7 +2282,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun readDetailPage(host: String, thread: String, rt: Runtime, request: DetailRequest,
-        valid: () -> Boolean): Boolean {
+        automatic: Boolean, valid: () -> Boolean): Boolean {
         var applied = false
         rt.sessions.history(thread, more = true) {
             if (!valid()) return@history false
@@ -2188,7 +2292,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 is DetailRequest.Output -> current.detailRequest(request.turn, request.item)
             }
             if (check != request) return@history false
-            val response = rt.api.readDetail(current, request)
+            val response = rt.api.readDetail(current, request, automatic)
             rt.rpc.awaitEventsApplied()
             if (!valid()) return@history false
             val live = ui(host).conversations[thread] ?: return@history false
@@ -2211,13 +2315,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val rt = runtimes[host] ?: return
         val subscription = rt.sessions.subscriptionVersion(thread)
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         val observer = ui(host).observing(thread)
         fun valid(): Boolean {
             val ws = ui(host)
             return runtimes[host] === rt && ws.connection == ConnectionStatus.ONLINE && rt.rpc.isConnected &&
                 state.value.activeHost == host && ws.selectedThread == thread && thread !in ws.staleHistory &&
-                generation == conversationCacheGeneration && observer == ws.observing(thread) &&
+                generation == historyEpochs[host] && observer == ws.observing(thread) &&
                 subscription == rt.sessions.subscriptionVersion(thread) && rt.historyWindow.sameGeneration(thread, subscription)
         }
         if (!valid() || rt.detailReads[thread]?.isActive == true) return
@@ -2232,7 +2336,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         loadingFullHistory = if (full) ws.loadingFullHistory + thread else ws.loadingFullHistory) }
                     if (next != null) {
                         check(seen.add(next)) { "Repeated detail cursor" }
-                        if (!readDetailPage(host, thread, rt, next, ::valid)) break
+                        if (!readDetailPage(host, thread, rt, next, automatic, ::valid)) break
                     } else {
                         val cursor = current.nextCursor ?: break
                         check(cursors.add(cursor)) { "Repeated history cursor" }
@@ -2288,7 +2392,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     // Check the live workspace at dispatch, including after draft persistence, queue or file I/O.
     private suspend fun <T> writeThread(host: String, thread: String, rt: Runtime,
         subscription: Long? = null, firstMessage: Boolean = false, write: suspend () -> T): T {
-        check(runtimes[host] === rt && rt.rpc.isConnected) { tr(R.string.ui_restore_this_session_before_sending_your_draft) }
+        check(runtimes[host] === rt && rt.rpc.isConnected && !rt.switchingAccount) {
+            tr(R.string.ui_restore_this_session_before_sending_your_draft)
+        }
         check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
         if (subscription != null) check(rt.sessions.canSend(thread, subscription,
             firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
@@ -2520,6 +2626,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         return@perform
                     }
                     if ("plan" !in ui(host).collaborationModes) { message(tr(R.string.ui_mode_unavailable)); return@perform }
+                    if (sessionCommand(command.argument) != null) {
+                        message(tr(R.string.history_command_local))
+                        return@perform
+                    }
                     updateDraft(host, thread) { it.copy(mode = "plan", text = command.argument) }
                 }
                 // Panels are opened by the composer. A stale callback must not send the command.
@@ -3246,7 +3356,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun dismissClipboard() { mutable.update { it.copy(clipboardRequest = null) } }
 
     private fun persistConversation(host: String, thread: String, immediate: Boolean = false) {
-        if (ui(host).conversations[thread]?.baselineLoaded == true)
+        if (ui(host).conversations[thread]?.baselineLoaded == true && thread !in ui(host).staleHistory)
             conversationCheckpoints.changed(host to thread, immediate)
     }
 
@@ -3257,7 +3367,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Caller owns cacheWrites. Commit the baseline only after the atomic Room patch succeeds. */
     private suspend fun saveConversation(host: String, thread: String, conversation: Conversation) {
-        val generation = conversationCacheGeneration
+        val generation = historyEpochs[host]
         val started = SystemClock.elapsedRealtime()
         val previous = savedConversations[host to thread]
         val scope = activeHistory[host] ?: return
@@ -3265,14 +3375,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (conversation.historyTruncated && conversation.items.isEmpty() && conversation.historyTurns.isEmpty()) return
         val patch = historyStore.save(scope, thread, previous, conversation) ?: return
         timing("cache_write", started)
-        if (generation != conversationCacheGeneration || host !in state.value.workspaces || activeHistory[host] != scope) return
+        if (generation != historyEpochs[host] || host !in state.value.workspaces || activeHistory[host] != scope) return
         if (patch.empty) { syncTimings.increment("cache_unchanged"); return }
         if (previous == null) ui(host).readingAnchors[thread]?.let {
             historyStore.savePosition(scope, thread, ReadingPosition(it.itemKey, it.offset, it.turnId))
         }
         syncTimings.increment("cache_items_written", patch.changed.size.toLong())
         syncTimings.increment("cache_characters_written", patch.characters)
-        if (generation == conversationCacheGeneration && host in state.value.workspaces)
+        if (generation == historyEpochs[host] && host in state.value.workspaces)
             savedConversations[host to thread] = patch.snapshot
     }
     private fun persistLater(key: String, milliseconds: Long, block: suspend () -> Unit) {
@@ -3325,7 +3435,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         cacheWrites.withLock {
             // Invalidate at the actual clear boundary, after any suspended image
             // cleanup and previous body IO, so neither can reinstall an old base.
-            conversationCacheGeneration++
+            historyEpochs.clear()
             conversationCheckpoints.clear()
             trims.values.forEach { it.cancel() }; trims.clear()
             memoryBudgets.clear()
@@ -3419,17 +3529,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         return clean
     }
 
+    private suspend fun requireUnusedTarget(host: String) {
+        val ws = ui(host)
+        check(ws.selectedThread == null && ws.drafts.isEmpty() && ws.conversations.isEmpty() &&
+            ws.threads.isEmpty() && !dao.hasWorkspaceData(host)) { tr(R.string.history_new_connection) }
+    }
+
     private suspend fun applyProfilePlan(current: List<HostProfile>, plan: RestorePlan): Boolean {
         currentCoroutineContext().ensureActive()
         replacingHosts = plan.replacements
         try {
             val changed = plan.hosts.filter { host ->
                 val old = current.firstOrNull { it.id == host.id } ?: return@filter false
-                if (!old.sameFileTarget(host)) {
-                    val ws = ui(host.id)
-                    check(ws.selectedThread == null && ws.drafts.isEmpty() && ws.conversations.isEmpty() &&
-                        ws.threads.isEmpty() && !dao.hasWorkspaceData(host.id)) { tr(R.string.history_new_connection) }
-                }
+                if (!old.sameFileTarget(host)) requireUnusedTarget(host.id)
                 ConversationScope.forProfile(old, null) != ConversationScope.forProfile(host, null)
             }
             // Finish or undo staged Keystore writes even if the Activity is closed during commit.
@@ -3446,7 +3558,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             }.also {
                 for (profile in changed) {
                     invalidateHistory(profile.id)
-                    update(profile.id) { ws -> ws.resetUsage() }
+                    update(profile.id) { ws -> ws.resetUsage().copy(selectedThread = null, selectedSummary = null,
+                        projectThreads = emptyMap(), threads = emptyList(), goals = emptyMap(), permissions = emptyMap(),
+                        threadListRevision = ws.threadListRevision + 1, threadProblems = emptyMap(), results = emptyMap()) }
+                    dao.deleteThreads(profile.id)
+                    app.settings.forkProjects(profile.id, emptyList())
+                    app.settings.lastThread(profile.id, null)
                 }
             }
         } finally { replacingHosts = emptySet() }
