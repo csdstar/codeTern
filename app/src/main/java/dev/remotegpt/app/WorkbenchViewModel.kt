@@ -123,6 +123,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private val cacheWrites = Mutex()
     private val activeHistory = mutableMapOf<String, ConversationScope>()
     private val revokedHistory = mutableSetOf<String>()
+    private val accountCleanup = AccountCleanup(::detachAccount)
     private val draftWrites = Mutex()
     private val historyEpochs = HistoryEpochs()
     private val savedConversations = mutableMapOf<Pair<String, String>, Conversation>()
@@ -186,6 +187,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 for (profile in profiles) if (profile.id !in mutable.value.workspaces) {
                     val summaries = dao.threads(profile.id).mapNotNull { runCatching { wireJson.decodeFromString<ThreadSummary>(it.json) }.getOrNull() }.distinctBy { it.id }
                     val receipts = resultStore.loadHost(profile.id)
+                    val checks = app.settings.permissionChecks(profile.id)
                     val hidden = app.settings.hiddenProjects(profile.id)
                     val projectThreads = app.settings.forkProjects(profile.id).associateBy { it.id }.withThreadSummaries(summaries)
                     val grouping = ThreadProjects(projectThreads, emptyList())
@@ -199,7 +201,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     val project = (app.settings.lastProject(profile.id) ?: selected?.cwd?.let(::projectPath))?.takeUnless { it in hidden }
                     update(profile.id) { it.copy(results = receipts, threads = summaries.filterNot { t -> t.archived }, selectedThread = last, selectedSummary = selected,
                         projectThreads = projectThreads,
-                        projects = projects, hiddenProjects = hidden, selectedProject = project, filePath = project.orEmpty(), restoringEditor = true) }
+                        projects = projects, hiddenProjects = hidden, selectedProject = project, filePath = project.orEmpty(), restoringEditor = true)
+                        .restorePermissionChecks(checks, tr(R.string.history_permissions_unconfirmed)) }
                     val draft = editorDrafts.read(profile.id)
                     if (profile.id !in state.value.workspaces) continue
                     update(profile.id) {
@@ -589,6 +592,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         cacheWrites.withLock {
             savedConversations.keys.removeAll { it.first == profile.id }
             dao.deleteWorkspace(profile.id)
+            accountCleanup.forget(profile.id)
         }
         app.settings.removeHost(profile.id, unusedHostKeys)
         withContext(Dispatchers.IO) { unusedSecrets.forEach(app.secrets::remove) }
@@ -1430,7 +1434,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         pauseAccount(host, rt)
         // Queue revocation before a new account can bind. Never stop the daemon or
         // interrupt another client's turn. The old event receiver cannot be reused.
-        launchStorage(start = CoroutineStart.UNDISPATCHED) { cacheWrites.withLock { detachAccount(host) } }
+        launchStorage(start = CoroutineStart.UNDISPATCHED) { cacheWrites.withLock { accountCleanup.revoke(host) } }
     }
 
     private fun replaceAccount(host: String, rt: Runtime) {
@@ -1458,25 +1462,31 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!valid()) return@withLock
                 if (read !is AccountRead.Verified) {
                     pauseAccount(host, rt)
-                    withContext(NonCancellable) { detachAccount(host) }
+                    withContext(NonCancellable) { accountCleanup.revoke(host) }
                     if (!valid()) return@withLock
                     throw UnverifiedAccount(signedOut = true)
                 }
+                accountCleanup.finish(host)
+                if (!valid()) return@withLock
                 val account = read.account
                 val anonymous = account.type != "chatgpt"
-                suspend fun binding() = if (!anonymous) read.scope else
-                    requireNotNull(profile.historyScope(response, app.settings.anonymousEpoch(host)))
+                suspend fun binding(fresh: Boolean) = if (!anonymous) read.scope else
+                    requireNotNull(profile.historyScope(response, app.settings.anonymousEpoch(host, fresh)))
                 val stored = dao.historySource(host)
-                var confirmed = binding()
+                var confirmed = binding(fresh = stored?.owner == null)
                 if (!valid()) return@withLock
                 val different = activeHistory[host]?.let { it != confirmed } == true ||
                     stored != null && (stored.target != confirmed.target || stored.owner != null && stored.owner != confirmed.owner)
                 if (different) {
                     pauseAccount(host, rt)
-                    withContext(NonCancellable) { detachAccount(host) }
-                    if (anonymous) confirmed = binding()
+                    withContext(NonCancellable) { accountCleanup.revoke(host) }
+                    if (anonymous) confirmed = binding(fresh = false) // resetAccount just rotated the epoch
                     if (!valid()) return@withLock
                 }
+                // The network callback can create a workspace before the initial
+                // Room collector. Check durable write markers before going online.
+                val checks = app.settings.permissionChecks(host)
+                if (!valid()) return@withLock
                 historyStore.activate(confirmed)
                 if (!valid()) return@withLock
                 rt.historyScope = confirmed
@@ -1484,7 +1494,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 activeHistory[host] = confirmed
                 revokedHistory.remove(host)
                 val label = account.type?.let(::accountTypeLabel) ?: tr(R.string.ui_custom_model_provider)
-                update(host) { it.copy(account = label, accountType = account.type, accountPlanType = account.planType) }
+                update(host) { it.copy(account = label, accountType = account.type, accountPlanType = account.planType)
+                    .restorePermissionChecks(checks, tr(R.string.history_permissions_unconfirmed)) }
             }
         })
         if (!verified || !current()) throw UnverifiedAccount()
@@ -2071,9 +2082,22 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     // History and queue reconciliation may suspend or fail independently.
                     // Keep their dispatch block, but accept later live policy updates.
-                    if (ui(host).requiresPermissionCheck(thread)) update(host) { ws ->
-                        val problem = ws.threadProblems.getValue(thread)
-                        ws.copy(threadProblems = ws.threadProblems + (thread to problem.copy(recheckPermissions = false)))
+                    if (ui(host).requiresPermissionCheck(thread)) {
+                        cacheWrites.withLock {
+                            if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
+                            val stable = rt.permissionChanges.finishReview(thread) { pending ->
+                                app.settings.permissionCheck(host, thread, pending)
+                            }
+                            if (!stable) {
+                                message(tr(R.string.history_permissions_unconfirmed))
+                                return@subscribeThread false
+                            }
+                        }
+                        if (!currentIdentity() || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
+                        update(host) { ws ->
+                            val problem = ws.threadProblems.getValue(thread)
+                            ws.copy(threadProblems = ws.threadProblems + (thread to problem.copy(recheckPermissions = false)))
+                        }
                     }
                     rt.historyWindow.resumed(thread, proof, resumed.resumeItemsRevision)
                     if (resumed.awaitingFirstMessage) rt.sessions.verifiedEmpty(thread, version)
@@ -2171,41 +2195,50 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun removeEmptyRecord(thread: String) = launchStorage {
         val host = state.value.activeHost ?: return@launchStorage
-        if (!canRemoveEmptyRecord(ui(host), thread)) return@launchStorage
-        val original = summary(host, thread)
-        // Read persisted data conservatively. A failed read/parse is not evidence
-        // that a record is empty; never delete message or draft rows here.
-        val empty = runCatching {
-            val scope = requireNotNull(profileScope(host))
-            val emptyHistory = historyStore.isEmpty(scope, thread)
-            val draft = dao.draft(host, thread)?.let { wireJson.decodeFromString<Draft>(it.json) } ?: Draft()
-            emptyHistory && draft.lastSubmission == null && draft.edit == null && draft.asyncQuestions == null &&
-                draft.text.isEmpty() && draft.attachments.isEmpty() && draft.delivery == "draft" && draft.pendingId == null && draft.queued.isEmpty()
-        }.getOrElse { error ->
-            if (error is CancellationException) throw error
-            message(tr(R.string.ui_cannot_verify_that_the_local_record_is))
-            return@launchStorage
+        val epoch = historyEpochs[host]
+        cacheWrites.withLock {
+            if (epoch !== historyEpochs[host] || !canRemoveEmptyRecord(ui(host), thread)) return@launchStorage
+            val original = summary(host, thread)
+            // Read persisted data conservatively. A failed read/parse is not evidence
+            // that a record is empty. Do not touch populated drafts or history.
+            val empty = runCatching {
+                val scope = requireNotNull(profileScope(host))
+                val emptyHistory = historyStore.isEmpty(scope, thread)
+                val draft = dao.draft(host, thread)?.let { wireJson.decodeFromString<Draft>(it.json) } ?: Draft()
+                emptyHistory && draft.lastSubmission == null && draft.edit == null && draft.asyncQuestions == null &&
+                    draft.text.isEmpty() && draft.attachments.isEmpty() && draft.delivery == "draft" && draft.pendingId == null && draft.queued.isEmpty()
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                message(tr(R.string.ui_cannot_verify_that_the_local_record_is))
+                return@launchStorage
+            }
+            if (epoch !== historyEpochs[host]) return@launchStorage
+            if (!empty || !canRemoveEmptyRecord(ui(host), thread)) {
+                message(tr(R.string.ui_this_session_still_has_local_content_its))
+                return@launchStorage
+            }
+            dao.deleteThread(host, thread)
+            suspend fun stillEmpty(): Boolean {
+                if (epoch !== historyEpochs[host]) return false
+                if (canRemoveEmptyRecord(ui(host), thread)) return true
+                original?.let { dao.putThreads(listOf(ThreadRow(host, thread, wireJson.encodeToString(it)))) }
+                return false
+            }
+            if (!stillEmpty()) return@launchStorage
+            resultStore.delete(host, thread)
+            if (!stillEmpty()) return@launchStorage
+            dao.deleteDraft(host, thread)
+            if (!stillEmpty()) return@launchStorage
+            dirtyResults.remove(host to thread)
+            dirtyDrafts.remove(host to thread)
+            val selected = ui(host).selectedThread == thread
+            update(host) { ws -> ws.copy(threads = ws.threads.filterNot { it.id == thread },
+                selectedThread = if (selected) null else ws.selectedThread,
+                selectedSummary = if (selected) null else ws.selectedSummary,
+                results = ws.results - thread, drafts = ws.drafts - thread,
+                threadProblems = ws.threadProblems - thread, threadListRevision = ws.threadListRevision + 1) }
+            app.settings.clearLastThreadIf(host, thread)
         }
-        if (!empty || !canRemoveEmptyRecord(ui(host), thread)) {
-            message(tr(R.string.ui_this_session_still_has_local_content_its))
-            return@launchStorage
-        }
-        dao.deleteThread(host, thread)
-        if (!canRemoveEmptyRecord(ui(host), thread)) {
-            original?.let { dao.putThreads(listOf(ThreadRow(host, thread, wireJson.encodeToString(it)))) }
-            return@launchStorage
-        }
-        resultStore.delete(host, thread)
-        dao.deleteDraft(host, thread)
-        dirtyResults.remove(host to thread)
-        dirtyDrafts.remove(host to thread)
-        val selected = ui(host).selectedThread == thread
-        update(host) { ws -> ws.copy(threads = ws.threads.filterNot { it.id == thread },
-            selectedThread = if (selected) null else ws.selectedThread,
-            selectedSummary = if (selected) null else ws.selectedSummary,
-            results = ws.results - thread, drafts = ws.drafts - thread,
-            threadProblems = ws.threadProblems - thread, threadListRevision = ws.threadListRevision + 1) }
-        app.settings.clearLastThreadIf(host, thread)
         message(tr(R.string.ui_empty_local_record_removed))
     }
 
@@ -2706,6 +2739,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val useRequestedPolicy = writeThread(host, thread, rt, subscription) {
             rt.permissionChanges.submit(thread, current = { runtimes[host] === rt },
                 update = { change -> update(host, change) }, unconfirmed = tr(R.string.history_permissions_unconfirmed),
+                readyToWrite = {
+                    val ws = ui(host)
+                    rt.rpc.isConnected && !rt.switchingAccount && ws.connection == ConnectionStatus.ONLINE &&
+                        thread !in ws.staleHistory && thread !in ws.threadProblems && thread in ws.updatingPermissions
+                },
+                checkpoint = { pending ->
+                    cacheWrites.withLock {
+                        if (runtimes[host] === rt && rt.sessions.subscriptionVersion(thread) == subscription)
+                            app.settings.permissionCheck(host, thread, pending)
+                    }
+                },
                 invalidateHistory = {
                     rt.historyWindow.invalidate(thread)
                     rt.detailReads[thread]?.cancel()
@@ -3748,8 +3792,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         projectThreads = emptyMap(), threads = emptyList(), goals = emptyMap(),
                         threadListRevision = ws.threadListRevision + 1, threadProblems = emptyMap(), results = emptyMap()) }
                     cacheWrites.withLock { dao.deleteThreads(profile.id) }
-                    app.settings.forkProjects(profile.id, emptyList())
-                    app.settings.lastThread(profile.id, null)
+                    app.settings.resetAccount(profile.id)
                 }
             }
         } finally { replacingHosts = emptySet() }

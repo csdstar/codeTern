@@ -78,6 +78,28 @@ class CodexStatusDeviceTest {
         }
     }
 
+    @Test fun pendingAndUnconfirmedPermissionsHideOldValuesEvenIfAListRefreshRestoresThem() {
+        val thread = requireNotNull(online.selectedThread)
+        var workspace by mutableStateOf(online.copy(updatingPermissions = setOf(thread)))
+        compose.setContent {
+            WorkbenchTheme("light") { CodexStatusSheet(state(workspace), {}, {}) }
+        }
+        fun verifyHidden(note: Int) {
+            visible(tr(note))
+            compose.onNodeWithText("on-request", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithText("workspace-write", useUnmergedTree = true).assertDoesNotExist()
+        }
+        verifyHidden(R.string.history_permissions_pending)
+        compose.runOnIdle {
+            workspace = workspace.pendingPolicyUnknown(thread, "unconfirmed")
+                .afterSettings(requireNotNull(online.selectedSummary))
+        }
+        verifyHidden(R.string.history_permissions_unconfirmed)
+        compose.runOnIdle { workspace = online }
+        visible("on-request")
+        visible("workspace-write")
+    }
+
     @Test fun lightLargeTextHandlesDisconnectionExpiryAuthAndSessionSwitch() {
         var workspace by mutableStateOf(online.copy(connection = ConnectionStatus.WAITING_NETWORK,
             accountRateLimits = AccountRateLimits(RateLimitWindow(18, 300, 1L), null)))

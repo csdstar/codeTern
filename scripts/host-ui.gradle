@@ -5,6 +5,7 @@ gradle.beforeProject { project ->
     project.pluginManager.withPlugin('com.android.application') {
         if (project.findProperty('appVariant') != 'qa') throw new GradleException('Use -PappVariant=qa for host UI tests')
         def examples = [
+            'CodeTernMigration', 'HistoryStore', 'HistoryControls', 'CodexStatus',
             'CodeTernIdentity', 'UserQuestions', 'ConversationSearch', 'ConversationLayout',
             'SwipeArchive', 'ForkProjects', 'HostDetails', 'ConversationActions', 'CodePresentation',
             'DynamicToolCall', 'ExecutionDetails', 'WriterObservation', 'ContextCompaction',
@@ -33,6 +34,8 @@ gradle.beforeProject { project ->
             .configureEach { dependsOn(sources) }
         sourceSet.java.srcDir('src/hostTest/java')
         sourceSet.resources.srcDir('src/hostTest/resources')
+        // Room migration tests open the same frozen schema as the instrumentation APK.
+        sourceSet.resources.srcDir('schemas')
         project.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.18.1')
         project.dependencies.add('testImplementation', 'androidx.test.ext:junit:1.3.0')
         project.dependencies.add('testImplementation', 'androidx.test:runner:1.7.0')

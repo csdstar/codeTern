@@ -76,7 +76,12 @@ class ProtocolTest {
             assertEquals(count + 1, t.sent.size)
             return error
         }
-        for (response in listOf(null, "", ""","result":null""", ""","result":false""", ""","result":[]""")) {
+        for (response in listOf(
+            null, "", ""","result":null""", ""","result":false""", ""","result":[]""",
+            ""","error":{}""", ""","error":{"code":"-32601","message":"unsupported"}""",
+            ""","error":{"code":{},"message":"bad"}""", ""","error":{"code":-32601,"message":null}""",
+            ""","result":{},"error":false""", ""","result":{},"error":{"code":-32601,"message":"unsupported"}""",
+        )) {
             assertEquals("thread/settings/update", assertIs<UncertainDelivery>(change(response)).method)
         }
         assertIs<RpcException>(change(""","error":{"code":-32601,"message":"unsupported"}"""))

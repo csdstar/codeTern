@@ -101,6 +101,25 @@ class AccountGateTest {
         assertNull(original.withoutArchiveUndo("host").archiveUndo)
     }
 
+    @Test fun failedLogoutMustFinishBeforeAnAnonymousIdentityCanBindAgain() = runTest {
+        val calls = mutableListOf<String>()
+        var available = false
+        val cleanup = AccountCleanup { host ->
+            calls += host
+            if (!available) throw java.io.IOException("fixture storage unavailable")
+        }
+        assertTrue(runCatching { cleanup.revoke("lab") }.isFailure)
+        cleanup.finish("other")
+        val gate = AccountGate()
+        suspend fun reconnect() = gate.verify({ "lab" }) { cleanup.finish(it) }
+        assertTrue(runCatching { reconnect() }.isFailure)
+        assertFalse(gate.ready)
+        available = true
+        assertTrue(reconnect())
+        cleanup.finish("lab")
+        assertEquals(listOf("lab", "lab", "lab"), calls)
+    }
+
     @Test fun anonymousLoginChangeSeparatesKeysWithoutReadingTheKey() {
         val host = HostProfile(id = "local")
         val api = buildJsonObject { putJsonObject("account") { put("type", "apiKey") } }

@@ -51,7 +51,7 @@ class HistoryStoreDeviceTest {
                 val db = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
                 try {
                     val dao = db.workbench()
-                    val store = ConversationStore(db)
+                    val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
                     if (pass == 0) {
                         assertNull(store.save(account, "thread", null, original))
                         store.activate(account)
@@ -98,7 +98,7 @@ class HistoryStoreDeviceTest {
 
     @Test fun activeIdentityGuardsOfflineReadsWritesAndAnchorsAcrossLoginAndRouteChanges() = isolated { db ->
         val dao = db.workbench()
-        val store = ConversationStore(db)
+        val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
         val other = ConversationScope.forProfile(profile, "account-b")
         val changedProfile = profile.copy(jumps = listOf(SshEndpoint("jump.example", username = "dev")))
         val changed = ConversationScope.forProfile(changedProfile, "account-a")
@@ -161,7 +161,7 @@ class HistoryStoreDeviceTest {
                 val db = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
                 try {
                     val dao = db.workbench()
-                    val store = ConversationStore(db)
+                    val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
                     if (pass == 0) {
                         dao.putDraft(draft)
                         for (identity in listOf(account, otherHost)) {
@@ -197,7 +197,7 @@ class HistoryStoreDeviceTest {
     @Test fun evictionRebuildsLostBaselinesAndReadingDoesNotExtendAge() = isolated { db ->
         var clock = 100L
         val dao = db.workbench()
-        val store = ConversationStore(db, HistoryLimits(maxAgeMs = 100, maxEntries = 2, maxBytes = 32_000), { clock })
+        val store = ConversationStore(db, HistoryLimits(maxAgeMs = 100, maxEntries = 2, maxBytes = 32_000), { clock }, keyProvider = HistoryTestPlatform::masterKey)
         store.activate(account)
         suspend fun write(thread: String, previous: Conversation? = null) =
             checkNotNull(store.save(account, thread, previous, body.copy(threadId = thread)))
@@ -240,7 +240,7 @@ class HistoryStoreDeviceTest {
 
     @Test fun failedCommitAndCorruptCiphertextCannotCreateAnEmptyOrWritableBaseline() = isolated { db ->
         var clock = 1_000L
-        val store = ConversationStore(db, now = { clock })
+        val store = ConversationStore(db, now = { clock }, keyProvider = HistoryTestPlatform::masterKey)
         val dao = db.workbench()
         val space = checkNotNull(account.owner)
         store.activate(account)
@@ -327,7 +327,7 @@ class HistoryStoreDeviceTest {
     }
 
     @Test fun aFullWindowReplacementBindsOnlyDistinctKeysAndRetainsNoOldRows() = isolated { db ->
-        val store = ConversationStore(db)
+        val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
         store.activate(account)
         fun window(prefix: String) = Conversation("thread", (1..MAX_CACHE_ITEMS).map {
             TimelineItem("$prefix-$it", "turn", "agentMessage", "message-$it", true)
@@ -343,7 +343,7 @@ class HistoryStoreDeviceTest {
     }
 
     @Test fun longManifestAndItemsCrossMultipleAuthenticatedChunks() = isolated { db ->
-        val store = ConversationStore(db)
+        val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
         store.activate(account)
         val long = body.copy(historyTurns = listOf(HistoryTurn("turn", "failed", true,
             error = "服务端错误 😶".repeat(9_000))), items = listOf(answer.copy(text = "长消息 😀".repeat(12_000))))

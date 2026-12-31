@@ -109,7 +109,7 @@ fun accountTypeLabel(type: String): String = when (type.lowercase()) {
 fun canRemoveEmptyRecord(ws: HostWorkspace, thread: String): Boolean {
     val draft = ws.drafts[thread] ?: return false
     val conversation = ws.conversations[thread]
-    return ws.threadProblems[thread]?.unavailable == true && !ws.loadingHistory &&
+    return ws.threadProblems[thread]?.unavailable == true && !ws.requiresPermissionCheck(thread) && !ws.loadingHistory &&
         conversation?.items.isNullOrEmpty() && conversation?.activeTurn == null &&
         conversation?.nextCursor == null && conversation?.historyTurns.isNullOrEmpty() && ws.results[thread]?.turnId.isNullOrEmpty() &&
         ws.results[thread]?.completedTurnId == null &&

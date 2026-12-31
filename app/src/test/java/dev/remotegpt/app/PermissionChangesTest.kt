@@ -24,9 +24,12 @@ class PermissionChangesTest {
     private val queue = LocalQueue(sync).apply { add("q", trigger("a", "one")) }
     private val changes = PermissionChanges(sync, queue)
     private var invalidations = 0
+    private val markers = mutableListOf<Boolean>()
+    private var checkpoint: suspend (Boolean) -> Unit = { markers += it }
     private suspend fun submit(write: suspend () -> Unit) = changes.submit("a",
         current = { true }, update = { ws = it(ws) }, unconfirmed = "check again",
-        invalidateHistory = { invalidations++ }, write = write)
+        invalidateHistory = { invalidations++ }, checkpoint = checkpoint,
+        readyToWrite = { "a" !in ws.staleHistory && "a" !in ws.threadProblems }, write = write)
 
     private val report = buildJsonObject {
         put("approvalPolicy", "never")
@@ -130,6 +133,69 @@ class PermissionChangesTest {
             assertFalse(reconnected.canResumePermissions(thread, manual = false))
         }
         assertEquals(reconnected, reconnected.withStaleConnection("second interruption"))
+    }
+
+    @Test fun checkpointPrecedesDispatchAndOnlyDefiniteOutcomesClearIt() = runTest {
+        assertTrue(submit { assertEquals(listOf(true), markers) })
+        assertEquals(listOf(true, false), markers)
+        markers.clear()
+        assertTrue(runCatching { submit { throw RpcException(-32601, "unsupported") } }.isFailure)
+        assertEquals(listOf(true, false), markers)
+        markers.clear()
+        assertFalse(submit { throw UncertainDelivery("thread/settings/update", Exception()) })
+        assertEquals(listOf(true), markers)
+        val restored = initial.restorePermissionChecks(setOf("a"), "retry")
+        assertFalse(restored.canResumePermissions("a", manual = false, resumed = summary))
+        assertFalse(restored.canEditSession("a", false))
+        assertEquals(draft, restored.drafts["a"])
+    }
+
+    @Test fun failedOrStaleCheckpointCannotSendPermissions() = runTest {
+        var calls = 0
+        checkpoint = { throw java.io.IOException("cannot save") }
+        assertTrue(runCatching { submit { calls++ } }.exceptionOrNull() is java.io.IOException)
+        assertEquals(initial, ws)
+        checkpoint = { sync.closed("a"); ws = initial }
+        assertFalse(submit { calls++ })
+        assertEquals(0, calls)
+    }
+
+    @Test fun preWriteNotificationCannotOverrideAnAckAndPreWriteFailureBlocksDispatch() = runTest {
+        checkpoint = { if (it) changes.observe("a", report) }
+        assertTrue(submit {})
+        checkpoint = { if (it) ws = ws.withStaleThread("a") }
+        assertFalse(submit { fail("Stale subscription cannot write after waiting for storage") })
+        assertTrue(ws.requiresPermissionCheck("a"))
+    }
+
+    @Test fun restoringChecksAgainCannotEraseExistingWriterConflicts() {
+        val occupied = initial.copy(threadProblems = mapOf("a" to ThreadProblem("busy", writerConflict = true)))
+        val restored = occupied.restorePermissionChecks(setOf("a"), "verify")
+        assertTrue(restored.observing("a"))
+        assertTrue(restored.requiresPermissionCheck("a"))
+        assertSame(restored, restored.restorePermissionChecks(setOf("a"), "later"))
+    }
+
+    @Test fun overlappingPolicyReportRestoresTheManualCheckBeforeUnlocking() = runTest {
+        assertFalse(changes.finishReview("a") {
+            markers += it
+            changes.observe("a", buildJsonObject { put("approvalPolicy", "never") })
+        })
+        assertEquals(listOf(false, true), markers)
+        assertTrue(changes.finishReview("a") {
+            changes.observe("b", report)
+            changes.observe("a", buildJsonObject { put("model", "new") })
+        })
+        val empty = HostWorkspace(drafts = mapOf("a" to Draft()), threadProblems = mapOf(
+            "a" to ThreadProblem("unavailable", unavailable = true, recheckPermissions = true)))
+        assertFalse(canRemoveEmptyRecord(empty, "a"))
+    }
+
+    @Test fun failedClearRequiresAReadEvenAfterAnAcknowledgement() = runTest {
+        checkpoint = { if (!it) throw java.io.IOException("cannot clear") }
+        assertTrue(runCatching { submit {} }.exceptionOrNull() is java.io.IOException)
+        assertTrue(ws.requiresPermissionCheck("a"))
+        assertFalse(sync.isSubscribed("a"))
     }
 
     @Test fun cancellationAfterDispatchStillRevokesQueueAuthority() = runTest {

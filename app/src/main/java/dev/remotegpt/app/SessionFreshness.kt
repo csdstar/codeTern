@@ -123,7 +123,7 @@ internal fun HostWorkspace.withStaleThread(thread: String): HostWorkspace {
 internal fun HostWorkspace.withStaleConnection(unconfirmed: String): HostWorkspace {
     // A detached runtime cannot finish its pending writes. Convert them to manual
     // checks before a replacement connection can start restoring subscriptions.
-    val offline = updatingPermissions.fold(this) { ws, thread -> ws.pendingPolicyUnknown(thread, unconfirmed) }
+    val offline = restorePermissionChecks(updatingPermissions, unconfirmed)
     return offline.copy(
         staleHistory = offline.staleHistory + conversations.keys, permissionEditorThread = null, goalEditorThread = null,
         contextUsage = offline.contextUsage.mapValues { it.value.copy(stale = true, compacting = false) },
@@ -162,6 +162,25 @@ internal fun HostWorkspace.quotaEvent(params: JsonObject, now: Long): HostWorksp
     val next = mergeAccountRateLimits(previous, params) ?: return this
     if (next === previous) return this
     return quotaRead(next, now)
+}
+
+/** Caller serializes operations with cacheWrites. An interrupted logout must
+ * finish before another login (including an indistinguishable API key) can bind. */
+internal class AccountCleanup(private val detach: suspend (String) -> Unit) {
+    private val pending = mutableSetOf<String>()
+
+    suspend fun revoke(host: String) {
+        pending += host
+        finish(host)
+    }
+
+    suspend fun finish(host: String) {
+        if (host !in pending) return
+        detach(host)
+        pending.remove(host)
+    }
+
+    fun forget(host: String) { pending.remove(host) }
 }
 
 /** Tokens are process-local. Deleting a host and creating it again never revives a suspended operation. */

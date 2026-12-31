@@ -41,7 +41,7 @@ class CodeTernMigrationDeviceTest {
     private fun seedVersionThree(name: String) {
         val file = context.getDatabasePath(name)
         file.parentFile!!.mkdirs()
-        val schema = JSONObject(instrumentation.context.assets.open("dev.remotegpt.app.data.AppDatabase/3.json")
+        val schema = JSONObject(HistoryTestPlatform.schema("dev.remotegpt.app.data.AppDatabase/3.json")
             .bufferedReader().use { it.readText() }).getJSONObject("database")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             val entities = schema.getJSONArray("entities")
@@ -157,7 +157,7 @@ class CodeTernMigrationDeviceTest {
                 .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
             try {
                 val dao = database.workbench()
-                val store = ConversationStore(database)
+                val store = ConversationStore(database, keyProvider = HistoryTestPlatform::masterKey)
                 assertNull(store.load(ConversationScope.forProfile(edited, null), "thread"))
                 val old = checkNotNull(store.load(offline, "thread"))
                 assertNull(old.activeScope)
@@ -209,7 +209,7 @@ class CodeTernMigrationDeviceTest {
                         .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
                     try {
                         val dao = database.workbench()
-                        val store = ConversationStore(database)
+                        val store = ConversationStore(database, keyProvider = HistoryTestPlatform::masterKey)
                         if (pass == 0) {
                             assertTrue(checkNotNull(store.load(offline, "thread")).legacy)
                             if (previouslyBound) store.activate(first)
@@ -273,6 +273,34 @@ class CodeTernMigrationDeviceTest {
             assertTrue(store.loadHost("demo").isEmpty())
         } finally {
             database.close()
+        }
+    }
+
+    @Test fun permissionChecksSurviveReopenAndClearOnlyForTheAffectedLogin() = runBlocking {
+        val host = UUID.randomUUID().toString()
+        val other = UUID.randomUUID().toString()
+        val settings = Settings(context)
+        try {
+            val old = settings.anonymousEpoch(host, fresh = true)
+            settings.permissionCheck(host, "a", true)
+            settings.permissionCheck(host, "b", true)
+            settings.permissionCheck(other, "a", true)
+            val reopened = Settings(context)
+            assertEquals(old, reopened.anonymousEpoch(host, fresh = false))
+            assertEquals(setOf("a", "b"), reopened.permissionChecks(host))
+            reopened.permissionCheck(host, "a", false)
+            assertEquals(setOf("b"), settings.permissionChecks(host))
+            reopened.resetAccount(host)
+            assertTrue(settings.permissionChecks(host).isEmpty())
+            val replaced = settings.anonymousEpoch(host, fresh = false)
+            assertNotEquals(old, replaced)
+            assertNotEquals(replaced, settings.anonymousEpoch(host, fresh = true))
+            assertEquals(setOf("a"), settings.permissionChecks(other))
+            settings.removeHost(other)
+            assertTrue(reopened.permissionChecks(other).isEmpty())
+        } finally {
+            settings.removeHost(host)
+            settings.removeHost(other)
         }
     }
 
