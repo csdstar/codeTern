@@ -25,10 +25,12 @@ private val cliOnlyCommands = setOf(
 )
 
 fun sessionCommand(text: String): SessionCommand? {
-    val input = text.trimStart()
+    // Clipboard sources often include a BOM or invisible direction marks.
+    // Normalize only the command token. The argument can contain emoji joiners.
+    val input = text.trimStart { it.isWhitespace() || it.category == CharCategory.FORMAT }
     if (!input.startsWith('/')) return null
     val end = input.indexOfFirst(Char::isWhitespace).takeIf { it >= 0 } ?: input.length
-    val token = input.substring(0, end).lowercase()
+    val token = input.substring(0, end).filterNot { it.category == CharCategory.FORMAT }.lowercase()
     val name = if (token == "/approvals") "/permissions" else token
     if (name !in supportedSessionCommands && name !in cliOnlyCommands) return null
     return SessionCommand(name, input.substring(end).trim())

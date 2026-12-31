@@ -5,6 +5,14 @@ import kotlin.test.*
 import kotlinx.serialization.json.*
 
 class SessionControlsTest {
+    @Test fun pastedControlMarksCannotTurnBuiltinsIntoOrdinaryPrompts() {
+        assertEquals(SessionCommand("/status", ""), sessionCommand("\uFEFF/status"))
+        assertEquals(SessionCommand("/permissions", ""), sessionCommand(" \u200F/per\u200Bmissions\u200B"))
+        assertEquals(SessionCommand("/goal", "one\u200Dtwo"), sessionCommand("\u200B/GOAL one\u200Dtwo"))
+        assertNull(sessionCommand("\uFEFF/plan/file"))
+        assertNull(sessionCommand("show /status"))
+    }
+
     @Test fun `commands match exact names and retain multiline prompt`() {
         assertEquals(SessionCommand("/plan", "inspect\nthen propose"), sessionCommand("  /plan inspect\nthen propose  "))
         assertEquals(SessionCommand("/goal", ""), sessionCommand("/goal"))
