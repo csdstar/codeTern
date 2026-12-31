@@ -24,8 +24,8 @@ figure { margin:0; padding:24px; display:flex; flex-direction:column; justify-co
 figure:nth-child(2) { background:#193742; color:#e4fffa }
 figure:nth-child(3) { background:#D8E5F7; color:#364C72 }
 .circle { border-radius:100% }
-.themed { --background:#B8CCE7; --tern:#233E60; --wing:#233E60; --cursor:#233E60 }
-.notification { --background:transparent; --tern:#FFF; --wing:#FFF; --cursor:#FFF; border-radius:0 }
+.themed { --background:#B8CCE7; --tern:#233E60; --wing:#233E60; --cursor:#233E60; --prompt:#233E60; --frame:#233E60; --controls:#233E60 }
+.notification { --background:transparent; --tern:#FFF; --wing:#FFF; --cursor:#FFF; --prompt:#FFF; --frame:#FFF; --controls:#FFF; border-radius:0 }
 figcaption { font-size:13px; letter-spacing:.04em }
 footer { margin-top:30px }
 .small, .pair { gap:18px; justify-content:start }
@@ -43,11 +43,12 @@ footer { margin-top:30px }
 <!-- brand-mark:start -->
 <symbol xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" role="img" aria-labelledby="title description" id="icon">
   <title id="title">CodeTern</title>
-  <desc id="description">An arctic tern in flight forms a terminal prompt over a deep teal field.</desc>
+  <desc id="description">An arctic tern over a white terminal chevron and a mint cursor.</desc>
   <path id="background" fill="var(--background, #052935)" d="M0 0H108V108H0Z" />
-  <path id="tern" fill="var(--tern, #F1FFF9)" d="M32.17 67.68C38.52 64.15 50.2 60.08 52.97 55.68C54.11 54.22 54.33 53.24 52.97 52.15C46.62 46.94 36.19 40.26 30 31.9C41.78 36.24 52.32 39.56 57.53 43.74C59.92 45.69 60.9 47.81 61.93 47.86C63.12 47.92 64.7 44.06 68.28 44.06C69.64 44.06 70.72 44.44 71.92 44.88L78.44 43.74C72.08 46.67 70.67 46.07 68.17 51.72C65.95 57.8 64.48 60.08 60.41 63.5C55.9 67.41 50.9 71.1 45.53 74.25C48.57 68.99 52.64 60.68 54.38 59C48.41 64.32 38.52 72.52 34.34 75.72C38.9 70.94 42.38 66.87 44.17 64.48C44.88 63.5 42.92 63.56 32.17 67.68Z" />
-  <path id="wing" fill="var(--wing, #3BE3BD)" d="M68.17 51.72C65.95 57.8 64.48 60.08 60.41 63.5C55.9 67.41 50.9 71.1 45.53 74.25C48.57 68.99 52.64 60.68 54.38 59C60.35 53.4 64.32 56.55 68.17 51.72Z" />
-  <path id="cursor" fill="var(--cursor, #69F6CB)" d="M62.4 67.65H74.4A1.6 1.6 0 0 1 74.4 70.85H62.4A1.6 1.6 0 0 1 62.4 67.65Z" />
+  <path id="tern" fill="var(--tern, #F1FFF9)" d="M47.11 55.78C51.8 53.31 60.45 50.45 62.5 47.37C63.34 46.35 63.5 45.66 62.5 44.9C57.8 41.24 50.08 36.56 45.5 30.7C54.22 33.74 62.02 36.07 65.87 39C67.64 40.37 68.37 41.85 69.13 41.89C70.01 41.93 71.18 39.22 73.83 39.22C74.83 39.22 75.63 39.49 76.52 39.8L81.35 39C76.64 41.05 75.6 40.63 73.75 44.59C72.1 48.86 71.02 50.45 68 52.85C64.67 55.59 60.97 58.18 56.99 60.39C59.24 56.7 62.25 50.87 63.54 49.7C59.12 53.43 51.8 59.17 48.71 61.42C52.09 58.07 54.66 55.21 55.99 53.54C56.51 52.85 55.06 52.89 47.11 55.78Z" />
+  <path id="wing" fill="var(--wing, #3BE3BD)" d="M73.75 44.59C72.1 48.86 71.02 50.45 68 52.85C64.67 55.59 60.97 58.18 56.99 60.39C59.24 56.7 62.25 50.87 63.54 49.7C67.96 45.77 70.9 47.98 73.75 44.59Z" />
+  <path id="prompt" fill="var(--prompt, #F1FFF9)" d="M27.15 47.55H34.18L46.85 60.94L35.38 73.92H28.44L39.88 60.94Z" />
+  <path id="cursor" fill="var(--cursor, #69F6CB)" d="M48.49 68.24H69.12A2.65 2.65 0 0 1 69.12 73.54H48.49A2.65 2.65 0 0 1 48.49 68.24Z" />
 </symbol>
 <!-- brand-mark:end -->
 </svg>

@@ -34,7 +34,7 @@ def vector(paths, *, monochrome=False, notification=False):
     if notification:
         # Map the adaptive safe-zone artwork to ~20dp of a transparent 24dp canvas.
         parent = ET.SubElement(root, "group", android_attributes(
-            pivotX="54", pivotY="54", scaleX="1.82", scaleY="1.82",
+            pivotX="54", pivotY="54", scaleX="1.62", scaleY="1.62",
         ))
     for path in paths:
         attrs = {"pathData": path.attrib["d"]}
@@ -55,9 +55,9 @@ def main():
     source = ET.parse(BRAND / "codetern-icon.svg").getroot()
     paths = {element.attrib["id"]: element for element in source.findall(f"{{{SVG}}}path")}
     background = paths["background"]
-    mark = [paths[name] for name in ("tern", "wing", "cursor")]
+    mark = [path for name, path in paths.items() if name != "background"]
     # The wing is a color overlay, already contained in the silhouette.
-    silhouette = [paths["tern"], paths["cursor"]]
+    silhouette = [path for path in mark if path.get("id") != "wing"]
     write_xml(RES / "mipmap-anydpi/ic_launcher.xml", vector([background, *mark]))
     write_xml(RES / "drawable/ic_launcher_foreground.xml", vector(mark))
     write_xml(RES / "drawable/ic_launcher_monochrome.xml", vector(silhouette, monochrome=True))
@@ -92,13 +92,15 @@ def main():
     html.write_text(markup, encoding="utf-8")
 
     source.remove(background)
-    source.set("viewBox", "26 26 56 56")
-    source.set("width", "56")
-    source.set("height", "56")
-    paths["tern"].set("fill", background.get("fill"))
-    paths["wing"].set("fill", "#00A988")
-    paths["cursor"].set("fill", "#008A73")
-    source.find(f"{{{SVG}}}desc").text = "Tern and terminal cursor on a transparent background."
+    source.set("viewBox", "24 24 60 60")
+    source.set("width", "60")
+    source.set("height", "60")
+    for path in mark:
+        if path.get("fill") == "#F1FFF9":
+            path.set("fill", background.get("fill"))
+        else:
+            path.set("fill", "#00A988" if path.get("id") == "wing" else "#008A73")
+    source.find(f"{{{SVG}}}desc").text = "Tern and terminal prompt on a transparent background."
     write_xml(BRAND / "codetern-mark.svg", source)
     print("Generated CodeTern adaptive, monochrome, notification and document icons.")
 
