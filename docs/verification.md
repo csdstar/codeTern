@@ -13,7 +13,7 @@ CodeTern 使用 JVM 单元测试、Android 设备测试和隔离 SSH / Codex 集
 Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。首次运行需要联网获取 Robolectric 4.18.1、Android 15 测试运行时和字体。Android SDK 及开发依赖准备好后即可重复运行，无需 ADB、模拟器、SSH 连接或模型账户。
 
 - [独立测试脚本](../scripts/host-ui.gradle)只影响指定的 Gradle 调用。它把选中的离线 Android 测试原样复制到构建目录，使用 AndroidJUnit4 在 Robolectric 上运行。测试覆盖模型和强度、问答、公式和跨块选择、归档手势、补丁、搜索和执行状态等。脚本不执行真实服务器或设备集成用例。
-- 通过 `--tests '*UserQuestionsDeviceTest'` 或 `--tests '*ConversationLayoutDeviceTest'` 限定某个测试类。在不加过滤的情况下，测试报告生成在 `app/build/reports/tests/testDebugUnitTest/index.html`，四张界面示例生成在 `app/build/reports/host-ui/`。
+- 通过 `--tests '*UserQuestionsDeviceTest'` 或 `--tests '*ConversationLayoutDeviceTest'` 限定某个测试类。在不加过滤的情况下，测试报告生成在 `app/build/reports/tests/testDebugUnitTest/index.html`，五张界面示例生成在 `app/build/reports/host-ui/`。
 - `CodexStatusDeviceTest` 和 `HistoryControlsDeviceTest` 检查权限显示、离线提示、分页与延迟输出。`CodeTernMigrationDeviceTest` 和 `HistoryStoreDeviceTest` 复用固定的 v3 数据库结构、Room 迁移与实际正文加密代码。主机专用的 `HistoryTestPlatform` 只在 JVM 内生成临时测试密钥。设备测试始终调用 QA 包的 Android Keystore。主机通过不能证明原签名覆盖安装或硬件密钥访问正常。
 - 电脑上的预览使用实色标题栏。系统放大镜、GPU 模糊以及 Windows 上的 Android 文件分享路径交给设备测试覆盖。实际输入法、系统授权、锁屏通知、语音服务和升级后的本机密钥访问也需要设备验证。
 - 已缓存依赖时，可以用 `--offline -PhostAndroidJars=/path/to/android-jars` 指定预先准备的 Robolectric Android 运行时 JAR 目录。此目录需要匹配当前 Robolectric 版本及测试和编译所用的 Android API。
@@ -25,7 +25,7 @@ Windows 下将 `./gradlew` 换成 `.\gradlew.bat`。首次运行需要联网获�
 ```sh
 ./gradlew -PappVariant=qa :codex-client:test :app:testDebugUnitTest :app:lintDebug \
   :app:assembleDebug :app:assembleDebugAndroidTest
-python3 scripts/test_qa_apks.py
+python3 -m unittest discover -s scripts -p "test_*.py"
 python3 scripts/qa_apks.py debug
 ```
 
@@ -46,6 +46,51 @@ python3 scripts/qa_apks.py debug
 ```
 
 需要 SSH fixture 参数的用例在常规测试中跳过，按下文运行对应集成流程。报告位于各模块的 `build/reports/`，设备结果位于 `app/build/outputs/androidTest-results/`。
+
+## 进程中断与升级验证
+
+以下流程只使用空白的测试模拟器。先核对 `ANDROID_SERIAL` 和 `adb -s "$ANDROID_SERIAL" shell getprop ro.kernel.qemu`，后者必须返回 `1`。不要在个人设备上执行。两个流程写入不同的离线示例，建议先做 0.2.0 升级测试。主机只负责调用已安装的测试包，不会清空应用数据。
+
+### 升级旧版数据库
+
+从项目根目录执行。历史分支仅加载当前版本提供的测试源码，旧版应用源码和数据库初始化逻辑保持原样。两次构建必须使用相同的既有开发签名。以下示例使用 Bash，`OLD` 需要指向一个尚不存在的临时工作树。
+
+```sh
+set -eu
+: "${ANDROID_SERIAL:?Choose a disposable emulator}"
+: "${OLD:?Choose a new worktree path}"
+case "$ANDROID_SERIAL" in emulator-[0-9]*) ;; *) exit 1 ;; esac
+test "$(adb -s "$ANDROID_SERIAL" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+git worktree add --detach "$OLD" 3b553de
+fixture=$(python3 -c 'import uuid;print(uuid.uuid4())')
+gradle_script="$PWD/scripts/upgrade-v020.gradle"
+runner=dev.codetern.qa.test/androidx.test.runner.AndroidJUnitRunner
+(
+  cd "$OLD"
+  ./gradlew -I "$gradle_script" -PappVariant=qa :app:assembleDebug :app:assembleDebugAndroidTest
+  python3 scripts/qa_apks.py debug
+  adb -s "$ANDROID_SERIAL" install -t -r app/build/outputs/apk/debug/app-debug.apk
+  adb -s "$ANDROID_SERIAL" install -t -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+)
+adb -s "$ANDROID_SERIAL" shell am instrument -w -r -e fixtureId "$fixture" \
+  -e class dev.remotegpt.app.SeedUpgradeDeviceTest "$runner"
+```
+
+确认旧版报告 `OK (1 test)` 后再继续。测试使用不可连接的示例地址，一段与连接无关的随机测试标记用于检查原 Android Keystore 能否解密。
+
+```sh
+./gradlew -PappVariant=qa :app:assembleDebug :app:assembleDebugAndroidTest
+python3 scripts/qa_apks.py debug
+adb -s "$ANDROID_SERIAL" install -t -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -t -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+python3 scripts/restart_qa.py --verify-upgrade "$fixture"
+```
+
+检查旧主机、跳板、Codex 路径、Socket、主题、会话、正文、草稿、队列、回执和密钥标记。旧版没有新阅读锚点，旧游标不应继续使用。
+
+### 权限回执到达前结束进程
+
+已安装最新的两个 QA Debug APK 后执行 `python3 scripts/restart_qa.py --serial "$ANDROID_SERIAL"`。脚本会核对模拟器标识、测试包和目标包。仅在观察到本次运行的特定信号后，才结束 `dev.codetern.qa` 进程。测试使用实际的 DataStore、Room、Android Keystore、权限控制和 JSON-RPC 客户端。内存传输故意不回复设置写入。第二个进程检查离线状态、草稿、队列、阅读位置和另一个处于清理中的账号，模拟一次手动恢复。第三个进程检查已核对状态能否持久保留。不会连接 SSH 或真实账户。这项检查与下文的端到端测试分别计数。
 
 ## 会话交互回归
 

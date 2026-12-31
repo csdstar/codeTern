@@ -1,0 +1,12 @@
+// Run only on the historical checkout. The old application APK remains unmodified.
+def scriptDir = initscript.sourceFile.parentFile
+gradle.beforeProject { p ->
+    if (p.path == ':app') {
+        p.plugins.withId('com.android.application') {
+            if (p.findProperty('appVariant') != 'qa') throw new GradleException('Only the disposable QA app can be seeded')
+            def fixture = new File(scriptDir, 'upgrade-v020')
+            if (!new File(fixture, 'SeedUpgradeDeviceTest.kt').isFile()) throw new GradleException('Missing upgrade fixture')
+            p.android.sourceSets.androidTest.java.srcDir(fixture)
+        }
+    }
+}
