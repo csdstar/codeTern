@@ -1,0 +1,8 @@
+<resources>
+    <string name="slash_cli_only">CodeTern does not support %1$s in chat. Your draft stays here.</string>
+    <string name="slash_no_arguments">Use %1$s by itself to open the panel. Your draft was not sent.</string>
+    <string name="slash_permissions_offline">Reconnect to this session to change permissions.</string>
+    <string name="slash_status_description">View context and account quotas</string>
+    <string name="slash_permissions_description">Review approval and sandbox settings</string>
+    <string name="slash_model_description">Choose model and reasoning effort</string>
+</resources>
