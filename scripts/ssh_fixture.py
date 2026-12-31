@@ -15,24 +15,24 @@ from xml.etree import ElementTree
 from codex_fixture import isolated_codex
 
 
-TRANSPORT_CASES = ("SFTP uploads*", "SFTP creates*", "project PTY starts*",
-                   "wrong private key passphrase*", "host key rejection*")
+NON_PTY_CASES = ("SFTP uploads*", "SFTP creates*", "wrong private key passphrase*", "host key rejection*")
+TRANSPORT_CASES = NON_PTY_CASES + ("project PTY starts*",)
 
 
-def jvm_selectors(transport_only):
-    if not transport_only:
+def jvm_selectors(cases):
+    if cases is None:
         return ["--tests", "*SshIntegrationTest"]
     # Only tests which do not call version(), bootstrap or the control socket.
-    return [arg for case in TRANSPORT_CASES for arg in ("--tests", "*SshIntegrationTest." + case)]
+    return [arg for case in cases for arg in ("--tests", "*SshIntegrationTest." + case)]
 
 
-def verify_transport_report(report):
+def verify_transport_report(report, expected):
     # Gradle can succeed when one selector no longer matches or a fixture was skipped.
     cases = ElementTree.parse(report).getroot().findall("testcase")
     names = [case.get("name", "") for case in cases]
-    if (len(cases) != len(TRANSPORT_CASES)
+    if (not expected or len(cases) != len(expected)
             or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error"))
-            or any(sum(fnmatchcase(name, pattern) for name in names) != 1 for pattern in TRANSPORT_CASES)):
+            or any(sum(fnmatchcase(name, pattern) for name in names) != 1 for pattern in expected)):
         raise RuntimeError("Expected all SSH transport tests to run and pass")
 
 
@@ -113,9 +113,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jvm", action="store_true", help="run Kotlin integration tests")
     parser.add_argument("--transport-only", action="store_true", help="run the SSH-only JVM subset without a Codex daemon")
+    parser.add_argument("--no-pty", action="store_true", help="explicitly omit the PTY test from the transport-only subset")
     args = parser.parse_args()
     if args.transport_only and not args.jvm:
         parser.error("--transport-only requires --jvm")
+    if args.no_pty and not args.transport_only:
+        parser.error("--no-pty requires --jvm --transport-only")
+    selected = None
+    if args.transport_only:
+        selected = NON_PTY_CASES if args.no_pty else TRANSPORT_CASES
+        print(f"Running {len(selected)} SSH transport checks without Codex. "
+              f"PTY coverage: {'excluded' if args.no_pty else 'included'}.", flush=True)
     with servers(transport_only=args.transport_only) as fixture:
         if args.jvm:
             env = os.environ.copy()
@@ -124,10 +132,11 @@ if __name__ == "__main__":
                        SSH_FIXTURE_ED25519=fixture["encrypted_ed25519"], SSH_FIXTURE_RSA=fixture["encrypted_rsa"],
                        SSH_FIXTURE_CODEX=fixture["codex"], SSH_FIXTURE_ROOT=fixture["root"])
             subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test",
-                            *jvm_selectors(args.transport_only), "--rerun" if args.transport_only else "--rerun-tasks"],
+                            *jvm_selectors(selected), "--rerun" if args.transport_only else "--rerun-tasks"],
                            env=env, check=True)
             if args.transport_only:
-                verify_transport_report("codex-client/build/test-results/test/TEST-dev.remotegpt.client.SshIntegrationTest.xml")
+                verify_transport_report("codex-client/build/test-results/test/TEST-dev.remotegpt.client.SshIntegrationTest.xml",
+                                        selected)
         else:
             subprocess.run([sys.executable, "scripts/probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"], "--exercise"], check=True)
             subprocess.run([sys.executable, "scripts/question_probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"]], check=True)
