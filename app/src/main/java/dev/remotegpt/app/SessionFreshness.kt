@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
 // An account/read result is short lived. Only a route-bound digest can leave this function.
 // Non-ChatGPT backends have no stable principal in the public API. The authenticated
 // SSH user + route + provider mode is the narrowest observable identity there.
-internal fun HostProfile.historyScope(response: JsonObject): ConversationScope? {
+internal fun HostProfile.historyScope(response: JsonObject, anonymousEpoch: String = ""): ConversationScope? {
     val raw = response.obj("account")
     val identity = when (val type = parseCodexAccount(response).type) {
         "chatgpt" -> {
@@ -22,7 +22,66 @@ internal fun HostProfile.historyScope(response: JsonObject): ConversationScope? 
             (response["account"] == null || response["account"] == JsonNull)) "custom" else return null
         else -> type
     }
-    return ConversationScope.forProfile(this, identity)
+    val isolated = if (raw.string("type") == "chatgpt" || anonymousEpoch.isBlank()) identity
+        else "$identity/${anonymousEpoch.length}:$anonymousEpoch"
+    return ConversationScope.forProfile(this, isolated)
+}
+
+/** A routing notification is a refinement, never evidence for a different user or workspace. */
+internal fun HostProfile.routesSameAccount(
+    previous: ConversationScope?, response: JsonObject,
+): Boolean {
+    if (previous == null || parseCodexAccount(response).type != "chatgpt" ||
+        response.obj("workspaceRouting").string("chatgptAccountId").isNullOrBlank()) return false
+    val withoutRouting = response - "workspaceRouting"
+    return historyScope(JsonObject(withoutRouting)) == previous ||
+        historyScope(JsonObject(withoutRouting - "userId")) == previous
+}
+
+/** Main dispatcher only. Keep the transport private until account/read and all earlier
+ * events have settled. An identity change on an established transport retires that
+ * transport permanently, so queued requests cannot cross an account boundary. */
+internal class AccountGate {
+    private var generation = 0L
+    var ready = false
+        private set
+    private var retired = false
+
+    enum class Change { CHECK_AGAIN, ROUTING, REPLACE }
+
+    fun updated(routing: Boolean): Change {
+        if (retired) return Change.REPLACE
+        if (!ready) {
+            generation++
+            return Change.CHECK_AGAIN
+        }
+        if (routing) return Change.ROUTING
+        retire()
+        return Change.REPLACE
+    }
+
+    fun retire() {
+        generation++
+        retired = true
+        ready = false
+    }
+
+    suspend fun <T> verify(read: suspend () -> T, bind: suspend (T) -> Unit): Boolean {
+        check(!ready && !retired)
+        repeat(3) {
+            val ticket = generation
+            val identity = read()
+            if (retired) return false
+            if (ticket != generation) return@repeat
+            bind(identity)
+            if (retired) return false
+            if (ticket == generation) {
+                ready = true
+                return true
+            }
+        }
+        return false
+    }
 }
 
 internal fun HostWorkspace.withContextEvent(thread: String, method: String, params: JsonObject, now: Long): HostWorkspace {

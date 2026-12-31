@@ -31,6 +31,19 @@ class Settings(private val context: Context) {
     suspend fun clearLegacyResults(host: String) {
         context.settingsStore.edit { it.remove(stringPreferencesKey("results:${host}")) }
     }
+    // The protocol does not identify the owner of an API key. Do not read the key.
+    // An explicit login change rotates this local namespace, also across restarts.
+    suspend fun anonymousEpoch(host: String): String =
+        context.settingsStore.data.first()[stringPreferencesKey("account_epoch:$host")].orEmpty()
+
+    suspend fun resetAccount(host: String) {
+        context.settingsStore.edit { prefs ->
+            prefs[stringPreferencesKey("account_epoch:$host")] = java.util.UUID.randomUUID().toString()
+            prefs.remove(stringPreferencesKey("thread:$host"))
+            prefs.remove(forkProjectsKey(host))
+        }
+    }
+
     val theme = context.settingsStore.data.map { it[stringPreferencesKey("theme")] ?: "system" }
     val terminal = context.settingsStore.data.map {
         TerminalPreferences(
@@ -112,6 +125,7 @@ class Settings(private val context: Context) {
             prefs.remove(stringPreferencesKey("results:${host}"))
             prefs.remove(stringPreferencesKey("thread:${host}"))
             prefs.remove(stringPreferencesKey("projects:${host}"))
+            prefs.remove(stringPreferencesKey("account_epoch:$host"))
             prefs.remove(forkProjectsKey(host))
             prefs.remove(stringPreferencesKey("hidden_projects:${host}"))
             prefs.remove(stringPreferencesKey("project:${host}"))

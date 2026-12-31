@@ -15,5 +15,6 @@
     <string name="history_confirm">Include all earlier messages and saved tool output? This may use significant mobile data. You can cancel at any time.</string>
     <string name="history_local">Cached · waiting for sync</string>
     <string name="history_truncated">Some history is available offline · sync to see more</string>
+    <string name="history_account_unverified">Unable to verify the Codex account. Local history is offline. Reconnect before sending.</string>
     <string name="history_account_changed">The Codex account changed. Reconnect to confirm the active account.</string>
 </resources>

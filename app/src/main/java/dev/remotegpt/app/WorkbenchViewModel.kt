@@ -52,10 +52,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val readingResults = mutableSetOf<String>()
         var ancillary: Job? = null
         var rateLimitsRead: Job? = null
-        var accountRead: Job? = null
-        var accountGeneration = 0L
+        val account = AccountGate()
         val quotaRefresh = AccountQuotaRefresh()
-        var switchingAccount = false
+        val switchingAccount get() = !account.ready
         var quotaCheckedAt: Long? = null
         var historyScope: ConversationScope? = null
         var allowOfflineHistory = true
@@ -77,6 +76,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     private val runtimes = mutableMapOf<String, Runtime>()
     /** SSH/SFTP remains usable while the optional Codex proxy is restarting. */
+    private val proxyOnly = mutableSetOf<String>()
     private val fileRuntimes = mutableMapOf<String, FileRuntime>()
     private val connections = mutableMapOf<String, Job>()
     private val resultMonitors = mutableMapOf<String, Job>()
@@ -649,7 +649,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             var stage = "ssh"
             try {
                 record("connect_start", "epoch=${epoch} attempt=${ui(host).reconnectAttempt}")
-                ssh = SshConnection.connect(profile, this@WorkbenchViewModel)
+                // A login change replaces this client's RPC subscription only. Keep the
+                // SSH channel used by independent transfers and terminal sessions.
+                val reuse = if (proxyOnly.remove(host)) fileRuntimes[host]?.ssh?.takeIf { it.profile == profile } else null
+                ssh = reuse ?: SshConnection.connect(profile, this@WorkbenchViewModel)
                 fileRuntimes.remove(host)?.let { previous -> if (previous.ssh !== ssh) withContext(NonCancellable + Dispatchers.IO) { runCatching { previous.ssh.close() } } }
                 fileRuntimes[host] = FileRuntime(ssh, RemoteFiles(ssh))
                 stage = "cli_version"
@@ -683,10 +686,16 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 runtimes[host] = rt
                 record("proxy_ready", "epoch=${epoch} rpc=${client.epoch} cli=${CodexCompatibility.parse(cliVersion)} protocol=$version")
-                // The protocol is ready. Metadata and discovery must not gate the selected conversation.
+                // Cached reading stays available. No old writer, approval or send is
+                // restored before account/read has identified this connection.
+                stage = "account"
+                rt.scope.launch { consume(host, rt) }
+                if (runtimes[host] !== rt) return@launch
+                establishAccount(host, rt, profile)
+                if (runtimes[host] !== rt || !rt.rpc.isConnected) return@launch
                 update(host) { it.copy(connection = ConnectionStatus.ONLINE, serverVersion = version,
                     error = null, reconnectAttempt = 0, loadingHistory = it.selectedThread != null) }
-                rt.scope.launch { consume(host, rt) }
+                refreshQuotaIfDue(host, rt)
                 launchStorage { app.settings.reconnect(host, true) }
                 update(host) { it.copy(collaborationModes = emptySet(), goalSupported = null, goalBusy = emptySet()) }
                 stage = "synchronize"
@@ -710,7 +719,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         val permanent = requiresAttention(e, stage)
                         if (permanent) retryBlocked += host
                         update(host) { it.copy(connection = if (permanent) ConnectionStatus.ERROR else recoveryStatus(),
-                            error = errorText(e), needsBootstrap = e is DaemonNotRunning,
+                            error = when {
+                                stage != "account" -> errorText(e)
+                                e is UnverifiedAccount && e.signedOut -> tr(R.string.ui_run_codex_login_on_the_server_first)
+                                else -> tr(R.string.history_account_unverified)
+                            }, needsBootstrap = e is DaemonNotRunning,
                             approvals = emptyList(), pendingQuestions = emptyList()) }
                         record("connect_failed", "epoch=${epoch} stage=${stage} reason=${connectionDiagnostic(e)} retry=${!permanent}")
                     }
@@ -755,6 +768,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun requiresAttention(error: Throwable, stage: String): Boolean {
         val causes = generateSequence(error) { it.cause }.take(8).toList()
+        if (error is UnverifiedAccount) return error.signedOut
         if (causes.any { it is HostKeyRejected || it is UnsupportedServer || it is DaemonNotRunning ||
                 it is SharedSocketUnavailable || it is SharedSocketInUse || it is SharedSocketAccessDenied ||
                 it is SharedSocketNotReady }) return true
@@ -773,6 +787,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     /** Remove ownership before asynchronous close: late callbacks cannot change a new connection. */
     private fun retireRuntime(host: String, rt: Runtime) {
         if (runtimes[host] !== rt) return
+        if (rt.account.ready) checkpointDisconnect(host, rt)
+        rt.account.retire()
         runtimes.remove(host)
         rt.ancillary?.cancel()
         rt.scope.cancel()
@@ -798,6 +814,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun releaseConnection(host: String) {
+        proxyOnly.remove(host)
         terminalOpenings.keys.filter { it.first == host }.toList().forEach { terminalOpenings.remove(it)?.cancel() }
         terminalManager.releaseHost(host, ui(host).terminals)
         imageLoads.keys.filter { it.startsWith("$host:") }.toList().forEach { imageLoads.remove(it)?.cancel() }
@@ -1004,9 +1021,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     val thread = event.params.string("threadId")
                     if (rt.switchingAccount && event.method != "account/updated") continue
                     when (event.method) {
-                        // Routing discovery explicitly concerns the same authenticated owner.
-                        "account/updated" -> if (event.params.string("reason") != "workspaceRoutingReady")
-                            readAccount(host, rt, changed = true)
+                        "account/updated" -> when (rt.account.updated(event.params.string("reason") == "workspaceRoutingReady")) {
+                            AccountGate.Change.CHECK_AGAIN -> Unit // startup verification will re-read
+                            AccountGate.Change.ROUTING -> refineRouting(host, rt)
+                            AccountGate.Change.REPLACE -> {
+                                replaceAccount(host, rt)
+                                return
+                            }
+                        }
                         "account/rateLimits/updated" -> if (!rt.switchingAccount) {
                             val ws = ui(host)
                             rt.quotaRefresh.observe(event.params)
@@ -1332,7 +1354,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun pauseAccount(host: String, rt: Runtime) {
-        rt.switchingAccount = true
+        dirtyResults.removeAll { it.first == host }
+        persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         rt.historyScope = null
         rt.allowOfflineHistory = false
         rt.quotaRefresh.reset()
@@ -1361,85 +1384,95 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         ) }
     }
 
-    /** Runs outside the connection job so a simultaneous disconnect cannot restore a revoked pointer. */
-    private fun revokeOfflineAccount(host: String) = launchStorage(start = CoroutineStart.UNDISPATCHED) {
-        cacheWrites.withLock {
-            historyStore.deactivate(host)
-            dao.deleteThreads(host)
-            app.settings.forkProjects(host, emptyList())
-            app.settings.lastThread(host, null)
-        }
+    private class UnverifiedAccount(val signedOut: Boolean = false) : IllegalStateException()
+
+    /** Caller holds cacheWrites. Cache entries stay encrypted for a later verified return. */
+    private suspend fun detachAccount(host: String) {
+        historyStore.deactivate(host)
+        resultStore.clearHost(host)
+        dao.deleteThreads(host)
+        app.settings.resetAccount(host)
     }
 
-    private fun readAccount(host: String, rt: Runtime, changed: Boolean = false) {
-        val profile = state.value.profiles.firstOrNull { it.id == host } ?: return
-        val epoch = ++rt.accountGeneration
-        rt.accountRead?.cancel()
-        val revoking = if (changed) {
-            pauseAccount(host, rt)
-            revokeOfflineAccount(host)
-        } else null
-        rt.accountRead = rt.scope.launch {
-            fun current() = runtimes[host] === rt && epoch == rt.accountGeneration
-            try {
-                val response = rt.api.account()
-                revoking?.join()
-                if (!current()) return@launch
-                val account = parseCodexAccount(response)
-                val scope = profile.historyScope(response)
-                val label = account.type?.let(::accountTypeLabel)
-                    ?: if (scope != null) tr(R.string.ui_custom_model_provider)
-                    else tr(R.string.ui_run_codex_login_on_the_server_first)
-                cacheWrites.withLock {
-                    if (!current()) return@launch
-                    val stored = dao.historySource(host)
-                    val different = !changed && (activeHistory[host]?.let { it != scope } == true ||
-                        stored?.owner != null && stored.owner != scope?.owner ||
-                        scope == null && stored != null)
-                    if (different) {
-                        pauseAccount(host, rt)
-                        withContext(NonCancellable) {
-                            historyStore.deactivate(host)
-                            dao.deleteThreads(host)
-                            app.settings.forkProjects(host, emptyList())
-                            app.settings.lastThread(host, null)
-                        }
-                        if (!current()) return@launch
-                    }
-                    if (scope == null) {
-                        revokedHistory += host
-                        historyStore.deactivate(host)
-                    } else historyStore.activate(scope)
-                    if (!current()) return@launch
-                    rt.historyScope = scope
-                    rt.allowOfflineHistory = false
-                    if (scope != null) {
-                        activeHistory[host] = scope
-                        revokedHistory.remove(host)
-                    } else activeHistory.remove(host)
-                    update(host) { it.copy(account = label, accountType = account.type, accountPlanType = account.planType) }
+    private fun replaceAccount(host: String, rt: Runtime) {
+        if (runtimes[host] !== rt) return
+        rt.account.retire()
+        pauseAccount(host, rt)
+        // Queue revocation before a new account can bind. Never stop the daemon or
+        // interrupt another client's turn. The old event receiver cannot be reused.
+        launchStorage(start = CoroutineStart.UNDISPATCHED) { cacheWrites.withLock { detachAccount(host) } }
+        proxyOnly += host
+        retireRuntime(host, rt)
+        update(host) { it.copy(connection = recoveryStatus(), error = tr(R.string.history_account_changed)) }
+        scheduleReconnect(host)
+    }
+
+    private suspend fun establishAccount(host: String, rt: Runtime, profile: HostProfile) {
+        fun current() = runtimes[host] === rt && rt.rpc.isConnected
+        val verified = rt.account.verify(read = {
+            val response = rt.api.account()
+            rt.rpc.awaitEventsApplied()
+            response
+        }, bind = { response ->
+            val account = parseCodexAccount(response)
+            cacheWrites.withLock {
+                if (!current()) return@withLock
+                val stored = dao.historySource(host)
+                val anonymous = account.type != "chatgpt"
+                fun scope(epoch: String) = profile.historyScope(response, epoch)
+                var bound = scope(if (anonymous) app.settings.anonymousEpoch(host) else "")
+                if (!current()) return@withLock
+                val different = activeHistory[host]?.let { it != bound } == true ||
+                    stored != null && (stored.target != bound?.target || stored.owner != null && stored.owner != bound?.owner)
+                if (different || bound == null) {
+                    pauseAccount(host, rt)
+                    withContext(NonCancellable) { detachAccount(host) }
+                    if (!current()) return@withLock
+                    if (bound == null) throw UnverifiedAccount(
+                        signedOut = response["account"] == JsonNull && response["requiresOpenaiAuth"] == JsonPrimitive(true))
+                    if (anonymous) bound = scope(app.settings.anonymousEpoch(host))
                 }
-                if (rt.switchingAccount) {
-                    rt.switchingAccount = false
-                    // Discover metadata only. Attaching a writer requires the user to reopen a thread.
-                    monitorResults(host, rt)
-                } else if (scope != null) {
-                    // The first page can beat the account read, especially on metered links.
-                    for (id in ui(host).conversations.keys - ui(host).staleHistory) persistConversation(host, id)
-                }
-                refreshQuotaIfDue(host, rt)
-            } catch (e: TimeoutCancellationException) { record("account_sync_failed", "timeout") }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { record("account_sync_failed", e.javaClass.simpleName) }
-            finally {
-                if (current() && rt.switchingAccount) {
-                    // After an explicit account change an unverified connection cannot dispatch writes.
-                    update(host) { it.copy(connection = ConnectionStatus.ERROR,
-                        error = tr(R.string.history_account_changed)) }
-                    retireRuntime(host, rt)
-                    scheduleReconnect(host)
-                }
+                val confirmed = bound ?: throw UnverifiedAccount()
+                historyStore.activate(confirmed)
+                if (!current()) return@withLock
+                rt.historyScope = confirmed
+                rt.allowOfflineHistory = false
+                activeHistory[host] = confirmed
+                revokedHistory.remove(host)
+                val label = account.type?.let(::accountTypeLabel) ?: tr(R.string.ui_custom_model_provider)
+                update(host) { it.copy(account = label, accountType = account.type, accountPlanType = account.planType) }
             }
+        })
+        if (!verified || !current()) throw UnverifiedAccount()
+    }
+
+    /** workspaceRoutingReady is explicitly for the same login. A stronger identity
+     * may take over live snapshots only if the original principal still matches. */
+    private fun refineRouting(host: String, rt: Runtime) {
+        if (ui(host).accountType != "chatgpt") return
+        rt.scope.launch {
+            try {
+                val profile = rt.ssh.profile
+                val previous = rt.historyScope ?: return@launch
+                val response = rt.api.account()
+                val routed = profile.historyScope(response)
+                if (runtimes[host] !== rt || rt.historyScope != previous || routed == previous) return@launch
+                if (routed == null || !profile.routesSameAccount(previous, response)) {
+                    replaceAccount(host, rt)
+                    return@launch
+                }
+                cacheWrites.withLock {
+                    if (runtimes[host] !== rt || rt.historyScope != previous) return@launch
+                    historyStore.activate(routed)
+                    if (runtimes[host] !== rt || !rt.account.ready) return@launch
+                    savedConversations.keys.removeAll { it.first == host }
+                    activeHistory[host] = routed
+                    rt.historyScope = routed
+                }
+                for (id in ui(host).conversations.keys - ui(host).staleHistory) persistConversation(host, id)
+            } catch (e: TimeoutCancellationException) { record("routing_read_failed", "timeout") }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { record("routing_read_failed", e.javaClass.simpleName) }
         }
     }
 
@@ -1475,7 +1508,6 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     if (runtimes[host] === rt) record("daemon_version",
                         "running=${daemon.string("status") == "running"} version=${CodexCompatibility.versionText(version)} supported=${CodexCompatibility.isSupported(version)}")
                 } }
-                readAccount(host, rt)
                 launch { optional("modes_sync_failed") {
                     val modes = rt.api.collaborationModes()
                     if (runtimes[host] === rt) update(host) { it.copy(collaborationModes = modes) }
@@ -1714,6 +1746,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun flushResult(host: String, thread: String) {
+        if ((host to thread) !in dirtyResults) return
         dirtyResults.flushLatest(host to thread, { ui(host).results[thread] }) { receipt ->
             if (receipt != null) resultStore.save(host, thread, receipt)
             else if (host in state.value.workspaces) resultStore.delete(host, thread)
@@ -3360,18 +3393,41 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             conversationCheckpoints.changed(host to thread, immediate)
     }
 
+    /** Capture before withStaleConnection(). No newer page can be overwritten:
+     * the handoff takes its place in cacheWrites before another restore can start. */
+    private fun checkpointDisconnect(host: String, rt: Runtime) {
+        val scope = rt.historyScope ?: return
+        if (activeHistory[host] != scope) return
+        val epoch = historyEpochs[host]
+        val ws = ui(host)
+        val snapshots = conversationCheckpoints.takeMatching { it.first == host }.mapNotNull { (_, thread) ->
+            ws.conversations[thread]?.takeIf { it.baselineLoaded && thread !in ws.staleHistory }
+        }
+        if (snapshots.isEmpty()) return
+        launchStorage(start = CoroutineStart.UNDISPATCHED) {
+            cacheWrites.withLock {
+                if (epoch !== historyEpochs[host] || activeHistory[host] != scope) return@withLock
+                for (snapshot in snapshots) {
+                    if (epoch !== historyEpochs[host] || activeHistory[host] != scope) break
+                    saveConversation(host, snapshot.threadId, snapshot, disconnected = true)
+                }
+            }
+        }
+    }
+
     private suspend fun writeConversation(host: String, thread: String) = cacheWrites.withLock {
         val conversation = ui(host).conversations[thread]?.takeIf { it.baselineLoaded } ?: return@withLock
         saveConversation(host, thread, conversation)
     }
 
     /** Caller owns cacheWrites. Commit the baseline only after the atomic Room patch succeeds. */
-    private suspend fun saveConversation(host: String, thread: String, conversation: Conversation) {
+    private suspend fun saveConversation(host: String, thread: String, conversation: Conversation,
+        disconnected: Boolean = false) {
         val generation = historyEpochs[host]
         val started = SystemClock.elapsedRealtime()
         val previous = savedConversations[host to thread]
         val scope = activeHistory[host] ?: return
-        if (thread in ui(host).staleHistory || runtimes[host]?.let { it.historyScope != scope } == true) return
+        if (!disconnected && (thread in ui(host).staleHistory || runtimes[host]?.let { it.historyScope != scope } == true)) return
         if (conversation.historyTruncated && conversation.items.isEmpty() && conversation.historyTurns.isEmpty()) return
         val patch = historyStore.save(scope, thread, previous, conversation) ?: return
         timing("cache_write", started)
