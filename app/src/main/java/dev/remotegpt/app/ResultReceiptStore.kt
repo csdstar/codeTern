@@ -4,35 +4,50 @@ import dev.remotegpt.app.data.Settings
 import dev.remotegpt.app.data.ThreadResultRow
 import dev.remotegpt.app.data.WorkbenchDao
 import dev.remotegpt.client.wireJson
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 
 /** Persists per-thread result receipts in Room with one-time migration from legacy DataStore JSON maps. */
 internal class ResultReceiptStore(
     private val dao: WorkbenchDao,
-    private val settings: Settings,
+    private val readLegacy: suspend (String) -> Map<String, ResultReceipt>,
+    private val clearLegacy: suspend (String) -> Unit,
 ) {
-    suspend fun loadHost(host: String): Map<String, ResultReceipt> {
-        val rows = dao.results(host)
-        if (rows.isNotEmpty()) {
-            return rows.mapNotNull { row ->
-                runCatching { row.threadId to wireJson.decodeFromString<ResultReceipt>(row.json) }.getOrNull()
-            }.toMap()
-        }
-        val legacy = settings.results(host)
-        if (legacy.isNotEmpty()) {
-            dao.putResults(legacy.map { (thread, receipt) ->
-                ThreadResultRow(host, thread, wireJson.encodeToString(receipt))
-            })
-            settings.clearLegacyResults(host)
-        }
-        return legacy
+    constructor(dao: WorkbenchDao, settings: Settings) : this(dao, settings::results, settings::clearLegacyResults)
+
+    private val writes = Mutex()
+
+    suspend fun loadHost(host: String): Map<String, ResultReceipt> = writes.withLock {
+        loadAndMigrate(host, readLegacy(host))
     }
 
-    suspend fun save(host: String, thread: String, receipt: ResultReceipt) {
+    private suspend fun loadAndMigrate(host: String, legacy: Map<String, ResultReceipt>): Map<String, ResultReceipt> {
+        val current = dao.results(host).mapNotNull { row ->
+            runCatching { row.threadId to wireJson.decodeFromString<ResultReceipt>(row.json) }.getOrNull()
+        }.toMap()
+        if (legacy.isEmpty()) return current
+
+        // A restart can interrupt migration between the Room commit and DataStore cleanup.
+        // Keep newer Room observations, and only retire the old map after all rows are durable.
+        val missing = legacy - current.keys
+        if (missing.isNotEmpty()) {
+            dao.putResults(missing.map { (thread, receipt) ->
+                ThreadResultRow(host, thread, wireJson.encodeToString(receipt))
+            })
+        }
+        clearLegacy(host)
+        return current + missing
+    }
+
+    suspend fun save(host: String, thread: String, receipt: ResultReceipt) = writes.withLock {
         dao.putResult(ThreadResultRow(host, thread, wireJson.encodeToString(receipt)))
     }
 
-    suspend fun delete(host: String, thread: String) {
+    suspend fun delete(host: String, thread: String) = writes.withLock {
+        // An interrupted cleanup must never resurrect the last deleted receipt.
+        val legacy = readLegacy(host)
+        if (legacy.isNotEmpty()) loadAndMigrate(host, legacy)
         dao.deleteResult(host, thread)
     }
 }
