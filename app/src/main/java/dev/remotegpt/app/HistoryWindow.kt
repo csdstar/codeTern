@@ -63,7 +63,9 @@ internal class HistoryWindow(private val api: CodexApi) {
     }
 
     private suspend fun headers(thread: String, limit: Int) = try {
-        withTimeoutOrNull(2_000) { parse(thread, api.historyHeaders(thread, limit = limit), summary = true) }
+        // The optional round trip has a deadline. Parsing an already received page is local work.
+        withTimeoutOrNull(2_000) { api.historyHeaders(thread, limit = limit) }
+            ?.let { parse(thread, it, summary = true) }
     } catch (e: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
         null
