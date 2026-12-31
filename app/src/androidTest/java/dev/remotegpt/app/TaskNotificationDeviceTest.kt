@@ -36,6 +36,17 @@ class TaskNotificationDeviceTest {
         assertNull(TaskNotifier(app).attention(notice.copy(question = true)).actions)
     }
 
+    @Test fun sameSessionOnANewLoginDoesNotReuseAnEarlierPendingIntent() {
+        val notice = TaskNotice.Attention("test-host", "same-thread", "Review", "Fixture", "epoch:1",
+            "same-item", false, "synthetic", false, nonce = "first")
+        val notifier = TaskNotifier(app)
+        val before = notifier.attention(notice)
+        val after = notifier.attention(notice.copy(nonce = "second"))
+        assertNotEquals(before.contentIntent, after.contentIntent)
+        assertEquals(before.actions.size, after.actions.size)
+        before.actions.zip(after.actions).forEach { (a, b) -> assertNotEquals(a.actionIntent, b.actionIntent) }
+    }
+
     @Test fun notificationFromSettingsMustShowConversation() = runBlocking {
         val vm = withContext(Dispatchers.Main) { app.workbench() }
         val profile = HostProfile(id = "notification-review-host", name = "Notification review", endpoint = SshEndpoint("localhost", 1, "fixture"))
@@ -47,7 +58,14 @@ class TaskNotificationDeviceTest {
             compose.onNodeWithContentDescription(app.getString(R.string.ui_settings)).performClick()
             compose.onNodeWithText(app.getString(R.string.ui_settings)).assertIsDisplayed()
             compose.runOnIdle {
-                vm.openFromNotification(profile.id, "notification-review-thread")
+                val current = vm.state.value.workspace.notificationNonce
+                assertTrue(current.isNotEmpty())
+                vm.openFromNotification(profile.id, "obsolete", "old-$current")
+            }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertNotEquals("obsolete", vm.state.value.workspace.selectedThread)
+                vm.openFromNotification(profile.id, "notification-review-thread", vm.state.value.workspace.notificationNonce)
             }
             compose.waitUntil(10000) { vm.state.value.workspace.selectedThread == "notification-review-thread" }
             compose.waitForIdle()
