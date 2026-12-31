@@ -6,7 +6,7 @@ import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import kotlin.test.*
 
-private class FixtureTransport(override var isOpen: Boolean = true) : MessageTransport {
+internal class FixtureTransport(override var isOpen: Boolean = true) : MessageTransport {
     val sent = mutableListOf<JsonObject>()
     lateinit var incoming: (String) -> Unit
     lateinit var disconnected: (Throwable?) -> Unit

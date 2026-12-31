@@ -10,8 +10,7 @@ private fun JsonObject.historyEntry(turnId: String, terminal: Boolean, indices: 
         check(it is JsonPrimitive && !it.isString) { "Invalid deferred output flag" }
         it.booleanOrNull ?: error("Invalid deferred output flag")
     } ?: false
-    val complete = terminal || (get("completedAtMs") as? JsonPrimitive)?.longOrNull != null ||
-        raw.string("status") in setOf("completed", "failed", "declined")
+    val complete = terminal || (get("completedAtMs") as? JsonPrimitive)?.longOrNull != null || raw.historyItemComplete()
     val parsed = Timeline.parseItem(raw, turnId, complete)
     if (!complete && parsed.kind == "reasoning") {
         val last = raw.array("summary").lastIndex
@@ -84,9 +83,11 @@ internal fun mergeHistoryOutput(before: Conversation, live: Conversation, turnId
     check(full.id == itemId && full.kind == old.kind && !full.outputDeferred && !full.failed) {
         "Mismatched saved output"
     }
+    val raw = entry.obj("item")
     check(when (full.kind) {
-        "commandExecution" -> full.text.isNotEmpty()
-        "mcpToolCall" -> entry.obj("item")["result"]?.let { it != JsonNull } == true
+        "commandExecution" -> (raw["aggregatedOutput"] as? JsonPrimitive)?.isString == true &&
+            full.text.isNotEmpty() && old.commandExecution?.command == full.commandExecution?.command
+        "mcpToolCall" -> raw.obj("result").array("content").isNotEmpty()
         else -> false
     }) { "Missing saved output" }
     return live.copy(items = live.items.toMutableList().also { it[index] = full }, itemsRevision = null)

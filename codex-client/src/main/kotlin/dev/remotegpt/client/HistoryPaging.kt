@@ -17,6 +17,9 @@ internal fun JsonObject.historyCursor(): String? =
 internal fun JsonObject.historyError(): String? =
     (obj("error").string("message") ?: string("error"))?.takeIf(String::isNotBlank)
 
+internal fun JsonObject.historyItemComplete() = (get("completedAtMs") as? JsonPrimitive)?.longOrNull != null ||
+    string("status") in setOf("completed", "failed", "declined")
+
 internal val HistoryTurn.terminal get() = status == "completed" || status == "failed" || status == "interrupted"
 
 /** Legacy cached conversations only indexed non-empty turns, implicitly, via the flat item list. */
@@ -36,22 +39,24 @@ internal fun canReuseSummaries(cached: Conversation, headers: Conversation): Boo
         cached.activeTurn != null || headers.activeTurn != null || headers.items.isNotEmpty()) return false
     val fresh = headers.historyTurns
     if (fresh.isEmpty() || fresh.size > cached.historyTurns.size) return false
-    val suffix = cached.historyTurns.takeLast(fresh.size)
-    val order = mutableMapOf<String, Int>()
-    for ((i, turn) in suffix.withIndex()) {
-        if (turn.id.isBlank() || turn.id != fresh[i].id || order.put(turn.id, i) != null ||
+    val start = cached.historyTurns.size - fresh.size
+    val order = cached.historyTurns.mapIndexed { i, it -> it.id to i }.toMap()
+    if (order.size != cached.historyTurns.size) return false
+    for ((i, turn) in cached.historyTurns.takeLast(fresh.size).withIndex()) {
+        if (turn.id.isBlank() || turn.id != fresh[i].id || !fresh[i].summary ||
             turn.status != "completed" || fresh[i].status != "completed" ||
             !turn.summary || turn.nextCursor != null || turn.detailCount != 0) return false
     }
     var last = -1
+    val seen = hashSetOf<String>()
     for (item in cached.items) {
-        val index = order[item.turnId] ?: continue
-        if (index < last || !item.complete || item.outputDeferred || item.fileEditsTruncated ||
+        val index = order[item.turnId] ?: return false
+        if (index < last || !seen.add(item.identityKey) || !item.complete || item.outputDeferred || item.fileEditsTruncated ||
             item.fileEdits.any { it.truncated } || item.commandExecution?.outputTruncated == true) return false
         last = index
     }
     // An empty cache is indistinguishable from a metadata-only response. Refetch a summary.
-    return last != -1
+    return last >= start
 }
 
 internal fun prependHistory(current: Conversation, page: Conversation): Conversation {
@@ -94,10 +99,15 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
 
     // Only an ordered overlap in the pre-request baseline can bridge a page boundary.
     // A stream event received during the read proves nothing about earlier, missing turns.
-    val anchor = if (sameConnection && page.nextCursor != null && fresh.isNotEmpty())
-        oldTurns.indexOfFirst { it.id == fresh.first().id } else -1
-    val prefix = if (anchor > 0 && oldTurns.drop(anchor).map { it.id } ==
-        fresh.take(oldTurns.size - anchor).map { it.id }) oldTurns.take(anchor) else emptyList()
+    val anchor = when {
+        !sameConnection -> -1
+        page.nextCursor == null -> 0
+        fresh.isEmpty() -> -1
+        else -> oldTurns.indexOfFirst { it.id == fresh.first().id }
+    }
+    val continuous = anchor >= 0 && oldTurns.drop(anchor).map { it.id } ==
+        fresh.take(oldTurns.size - anchor).map { it.id }
+    val prefix = if (continuous) oldTurns.take(anchor) else emptyList()
 
     val changed = live.stateRevision != before.stateRevision || live.activeTurn != before.activeTurn || live.status != before.status
     val active = if (changed) live.activeTurn else page.activeTurn
@@ -118,18 +128,19 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         val snapshot = snapshots[id].orEmpty()
         val recent = liveById[id]
         val completedDuringRead = recent?.terminal == true && recent.status != oldById[id]?.status
-        val expanded = sameConnection && header.summary && recent != null &&
+        val expanded = continuous && header.summary && recent != null &&
             (!recent.summary || recent.nextCursor != null) && recent.status == header.status &&
             (before.itemsRevision == null || page.itemsRevision == null || before.itemsRevision == page.itemsRevision) &&
             snapshot.isSubsequenceOf(current)
         val selected = when {
-            completedDuringRead && !header.terminal -> checkNotNull(recent)
+            completedDuringRead && (recent?.status != header.status || header.error == null && recent.error != null) ->
+                checkNotNull(recent)
             expanded -> checkNotNull(recent).copy(error = header.error)
             else -> header
         }
-        val preserve = expanded || sameConnection &&
+        val preserve = expanded || continuous &&
             (id == page.activeTurn || id == active || (header.summary && before.activeTurn == id))
-        val merged = reconcileItems(old, current, snapshot, preserve, sameConnection, selected.terminal,
+        val merged = reconcileItems(old, current, snapshot, preserve, continuous, selected.terminal,
             page.streamingSummaryIndices, indices)
         if (selected != header || merged != snapshot) exact = false
         turns += selected
@@ -184,6 +195,11 @@ internal fun reconcileItems(old: List<TimelineItem>, live: List<TimelineItem>, s
             val selected = when {
                 active == null -> saved
                 changed && active.complete -> active
+                // A detail reload may defer a command whose full output already arrived via push.
+                saved.outputDeferred && !active.outputDeferred && active.complete && !active.failed &&
+                    active.kind == saved.kind && active.text.isNotEmpty() &&
+                    active.commandExecution?.outputTruncated != true &&
+                    active.commandExecution?.command == saved.commandExecution?.command -> active
                 saved.complete -> saved
                 saved.kind == "contextCompaction" && active.complete -> saved.copy(complete = true)
                 saved.text.startsWith(active.text) -> saved
