@@ -2,12 +2,15 @@
 """Measure history RPCs on disposable local App Servers, without real accounts or SSH.
 
 The proxy handshake and initialize run before timing. Count WebSocket headers,
-payloads and notifications, including partial frames. The imposed latency is
-per RPC. Results exclude phone rendering, encryption and SSH/TCP overhead.
+payloads and notifications at the reader, including partial frames. Interrupt
+the test client's own proxy after 1 KiB of the requested history response.
+The imposed latency is per RPC. Results exclude phone rendering, SSH/TCP,
+OS buffers and the separate untimed full-history correctness check.
 """
 import argparse
 import contextlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +22,15 @@ import time
 import uuid
 
 from probe import Client
+
+
+CUT_BYTES = 1024
+CUT_MESSAGE = "test proxy disconnected within history response"
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, '{"ok":false,"arguments":false}\n')
 
 
 def encoded(value):
@@ -48,29 +60,43 @@ def private_socket(directory):
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
                 $sid,'FullControl','ContainerInherit, ObjectInherit','None','Allow'))
             [IO.FileSystemAclExtensions]::Create($dir, $acl)
-        """], cwd=directory, env=dict(environment(directory), CT_SOCKET_DIR=str(private)), check=True)
+        """], cwd=directory, env=dict(environment(directory), CT_SOCKET_DIR=str(private)), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return private / "test.sock"
 
 
 class MeasuredClient(Client):
     def __init__(self, proxy, home, options):
-        self.rx = self.tx = self.drop_after = 0
+        self.rx = self.tx = 0
+        self.target = self.interrupted = None
         self.options = options
         self.rate = 0
         super().__init__(proxy, cwd=home, env=environment(home), experimental=True)
         self.rx = self.tx = 0
         self.rate = options.kib_per_second * 1024
 
+    def _read(self):
+        # The handshake is complete. Prevent BufferedReader from prefetching the
+        # rest of a small response while reading its two-byte WebSocket header.
+        self.proc.stdout = io.BufferedReader(self.proc.stdout.detach(), buffer_size=1)
+        super()._read()
+
+    def interrupt_next_page(self, first_turn):
+        # A pending notification (e.g. thread/status/changed) must not count as
+        # network failure during history. Match both the RPC and the expected row.
+        assert self.target is None and self.interrupted is None
+        self.target = (b'{"id":' + str(self.next_id + 1).encode() + b',"result":{"data":[',
+                       b'"id":' + encoded(first_turn).encode())
+
     def read_payload(self, size):
         self.rx += 2 + (8 if size >= 65536 else 2 if size >= 126 else 0)
         start = time.perf_counter()
         buf = bytearray()
+        boundary = min(CUT_BYTES, size - 1) if self.target and size > 1 else 0
         while len(buf) < size:
             count = min(size - len(buf), 4096)
-            if self.drop_after:
-                count = min(count, self.drop_after - len(buf))
-                if count <= 0:
-                    raise ConnectionError("simulated partial frame")
+            if boundary:
+                count = min(count, boundary - len(buf))
             part = self.proc.stdout.read(count)
             if not part:
                 raise ConnectionError("proxy closed")
@@ -78,6 +104,16 @@ class MeasuredClient(Client):
             self.rx += len(part)
             if self.rate:
                 time.sleep(max(0, start + len(buf) / self.rate - time.perf_counter()))
+            if len(buf) == boundary:
+                prefix, turn = self.target
+                if buf.startswith(prefix) and turn in buf:
+                    # Only the disposable proxy launched by this Client. The App
+                    # Server stays running; recovery must use a new connection.
+                    self.proc.terminate()
+                    self.proc.wait(timeout=5)
+                    self.interrupted = dict(cut_bytes=boundary, frame_bytes=size, proxy_closed=True)
+                    raise ConnectionError(CUT_MESSAGE)
+                boundary = 0
         return bytes(buf)
 
     def write_frame(self, data):
@@ -210,6 +246,19 @@ def synthetic_rollout(seed, path, thread, dest, turns, size):
     return ids
 
 
+def attach(client, thread):
+    for attempt in range(2):
+        try:
+            response = client.request("thread/resume", dict(threadId=thread, excludeTurns=True))
+        except RuntimeError as error:
+            if attempt or str(error) != "thread/resume: {'code': -32601, 'message': 'list_turns is not supported yet'}":
+                raise
+            time.sleep(.3)
+            continue
+        assert response["thread"]["id"] == thread and not response["thread"]["turns"]
+        return response
+
+
 def page(client, thread, view, limit, cursor=None):
     params = dict(threadId=thread, itemsView=view, sortDirection="desc", limit=limit)
     if cursor:
@@ -217,61 +266,122 @@ def page(client, thread, view, limit, cursor=None):
     return client.request("thread/turns/list", params)
 
 
-def check_history(client, thread, ids, head):
-    """Walk all pages, including the transition to eight older turns per page."""
-    actual = []
-    result = head
-    cursors = set()
+def projection(result):
+    """Compare the complete user/reply pairs, not optional asynchronously extracted metadata."""
+    rows = []
+    for turn in result["data"]:
+        user, reply = [item for item in turn["items"] if item["type"] in ("userMessage", "agentMessage")]
+        assert user["type"] == "userMessage" and reply["type"] == "agentMessage"
+        rows.append((turn["id"], turn["status"], user["id"], user["content"], reply["id"], reply["text"]))
+    return rows
+
+
+def check_history(client, thread, ids, view, loaded, output_bytes):
+    """Walk every cursor from the newly validated head. Do not retain large outputs."""
+    actual, seen = [], set()
+    expected_output = "z" * output_bytes
+    count = 0
+    result = loaded[0]
     while True:
-        actual.extend(turn["id"] for turn in result["data"])
+        rows = projection(result)
+        assert rows and all(row["itemsView"] == view for row in result["data"])
+        for row, message in zip(result["data"], rows):
+            i = len(ids) - len(actual) - 1
+            assert i >= 0 and message[0] == ids[i] and message[1] == "completed"
+            assert message[-1] == f"Sample reply {i}"
+            assert [item.get("text") for item in message[3]] == [f"Synthetic turn {i}"]
+            if view == "full":
+                calls = [item for item in row["items"] if item["type"] == "commandExecution"]
+                assert [item["id"] for item in calls] == [f"cmd-{i}-0", f"cmd-{i}-1"]
+                assert all(call["aggregatedOutput"] == expected_output for call in calls)
+            actual.append(message)
+        count += 1
         cursor = result.get("nextCursor")
         if not cursor:
             break
-        assert cursor not in cursors
-        cursors.add(cursor)
-        result = page(client, thread, "summary", 8, cursor)
-    assert actual == list(reversed(ids)), "out-of-order, duplicate or missing turns"
-    items = client.request("thread/items/list", dict(threadId=thread, turnId=ids[-1], limit=12, sortDirection="asc"))
-    commands = [row["item"] for row in items["data"] if row["item"]["type"] == "commandExecution"]
-    assert len(commands) == 2 and all(cmd["aggregatedOutput"] for cmd in commands)
-    return len(cursors) + 1
+        assert cursor not in seen and len(actual) < len(ids)
+        seen.add(cursor)
+        result = loaded[count] if count < len(loaded) else page(client, thread, view, 8 if view == "summary" else 20, cursor)
+    assert len(actual) == len(ids) and count >= len(loaded)
+    if view == "summary":
+        items = client.request("thread/items/list", dict(threadId=thread, turnId=ids[-1], limit=12, sortDirection="asc"))
+        calls = [row["item"] for row in items["data"] if row["item"]["type"] == "commandExecution"]
+        assert len(calls) == 2 and all(call["aggregatedOutput"] == expected_output for call in calls)
+    return actual, count
 
 
-def measure(home, options, thread, ids, view, limit):
+def interrupt_page(client, thread, view, limit, first_turn, cursor=None):
+    client.interrupt_next_page(first_turn)
+    try:
+        page(client, thread, view, limit, cursor)
+    except RuntimeError as error:
+        if str(error) != CUT_MESSAGE or not client.interrupted:
+            raise
+        assert client.proc.poll() is not None
+        return client.interrupted
+    raise AssertionError("History completed without interrupting the intended response")
+
+
+def measure(home, options, thread, ids, view, limit, reference=None):
+    """First four rows concern opening. The optional last two concern scrolling back."""
+    older_limit = 8 if view == "summary" else 20
+    retained = None
     lost = 0
+
+    def metrics(client, trial, start, rx=0, tx=0):
+        return dict(turns=len(ids), view=view, trial=trial, readable=trial != "disconnect",
+                    ms=round(1000 * (time.perf_counter() - start)), rx=client.rx - rx, tx=client.tx - tx)
+
     with server(home, options) as connect:
-        for trial in ("first", "reopen", "disconnect", "recover"):
+        for trial in ("first", "reopen", "disconnect", "recover", "older_recover"):
             with connect() as client:
                 start = time.perf_counter()
-                resumed = client.request("thread/resume", dict(threadId=thread, excludeTurns=True))["thread"]
-                assert resumed["id"] == thread and resumed["turns"] == []
+                attach(client, thread)
                 if trial == "disconnect":
-                    client.drop_after = 32768
-                try:
-                    head = page(client, thread, view, limit)
-                except RuntimeError as error:
-                    if trial != "disconnect" or "simulated partial frame" not in str(error):
-                        raise
-                    head = None
-                elapsed = round(1000 * (time.perf_counter() - start))
-                result = dict(turns=len(ids), view=view, trial=trial, readable=head is not None,
-                              ms=elapsed, rx=client.rx, tx=client.tx)
-                if head is not None:
-                    assert [t["id"] for t in head["data"]] == ids[::-1][:limit]
-                    assert head["data"][0]["items"][-1]["text"] == f"Sample reply {len(ids)-1}"
-                if trial == "disconnect":
-                    # Small frames can complete before the cutoff. Close this proxy either way.
-                    lost = client.rx + client.tx
-                elif trial == "recover":
-                    result["including_disconnect_bytes"] = lost + client.rx + client.tx
-                    if view == "summary":
-                        client.rate = 0  # Correctness check is separate from head timings.
-                        result["verified_pages"] = check_history(client, thread, ids, head)
-                print(json.dumps(result), flush=True)
+                    interrupted = interrupt_page(client, thread, view, limit, ids[-1])
+                    result = metrics(client, trial, start)
+                    lost = result["rx"] + result["tx"]
+                    print(encoded(dict(result, **interrupted)), flush=True)
+                    continue
+                head = page(client, thread, view, limit)
+                loaded = [head]
+                if trial == "older_recover":
+                    # A small four-turn viewport is cheaper to revalidate directly than
+                    # via two metadata reads. Never send the previous connection's cursor.
+                    assert projection(head) == retained and head["nextCursor"]
+                    loaded.append(page(client, thread, view, older_limit, head["nextCursor"]))
+                result = metrics(client, trial, start)
+                assert [row["id"] for row in head["data"]] == ids[::-1][:limit]
+                assert head["data"][0]["items"][-1]["text"] == f"Sample reply {len(ids)-1}"
+                assert bool(head.get("nextCursor")) == (len(ids) > limit)
+                if trial in ("first", "reopen"):
+                    print(encoded(result), flush=True)
+                    continue
+                result["including_disconnect_bytes"] = lost + result["rx"] + result["tx"]
+                if trial == "recover" and head.get("nextCursor"):
+                    print(encoded(result), flush=True)
+                    retained = projection(head)
+                    rx, tx, start = client.rx, client.tx, time.perf_counter()
+                    interrupted = interrupt_page(client, thread, view, older_limit, ids[-1-limit], head["nextCursor"])
+                    result = metrics(client, "older_disconnect", start, rx, tx)
+                    lost = result["rx"] + result["tx"]
+                    print(encoded(dict(result, retained_turns=len(retained), **interrupted)), flush=True)
+                    continue
+                if trial == "older_recover":
+                    result.update(rechecked_turns=len(retained), older_turns=len(loaded[1]["data"]))
+                # The remainder validates all IDs, ordering and payloads without
+                # adding untimed transfers to the viewport metrics above.
+                client.rate = 0
+                rows, count = check_history(client, thread, ids, view, loaded, options.output_kib * 1024)
+                if reference is not None:
+                    assert rows == reference
+                    result["matches_full"] = True
+                print(encoded(dict(result, verified_pages=count, verified_turns=len(rows))), flush=True)
+                return rows
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = SafeParser(description=__doc__)
     parser.add_argument("--codex", required=True, help="Path to an existing native Codex CLI")
     parser.add_argument("--temp-root", type=Path, help="Parent for temporary homes (keep Unix socket paths short)")
     parser.add_argument("--turns", type=int, nargs="+", default=[2, 200])
@@ -289,18 +399,31 @@ def main():
         parser.error("fixture too large")
     if not __debug__:
         parser.error("assertions required")
-    with tempfile.TemporaryDirectory(dir=options.temp_root, prefix="ct-") as directory:
+    parent = (options.temp_root or Path(tempfile.gettempdir())).resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix="ct-") as directory:
         root = Path(directory).resolve()
+        assert root.parent == parent
         seed = root / "seed"
         thread, path = template(seed, options)
         for count, turns in enumerate(options.turns):
             base = root / f"{count}-base"
             ids = synthetic_rollout(seed, path, thread, base, turns, options.output_kib * 1024)
+            reference = None
             for view, limit in [("full", 20), ("summary", 4)]:
                 home = root / f"{count}-{view}"
                 shutil.copytree(base, home)
-                measure(home, options, thread, ids, view, limit)
+                reference = measure(home, options, thread, ids, view, limit, reference)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Do not dump RPC errors, test paths, commands or session contents.
+        trace, check = error.__traceback__, 0
+        while trace:
+            if trace.tb_frame.f_code.co_filename == __file__:
+                check = trace.tb_lineno
+            trace = trace.tb_next
+        print(encoded(dict(ok=False, check=check, assertion=isinstance(error, AssertionError))))
+        raise SystemExit(1)
