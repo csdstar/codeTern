@@ -59,7 +59,7 @@ private fun JsonObject.bucketId(default: String): String? = when (this["limitId"
 fun mergeAccountRateLimits(previous: AccountRateLimits?, params: JsonObject): AccountRateLimits? {
     val update = params.singleRateLimit() ?: return previous
     val limits = previous ?: AccountRateLimits(null, null)
-    val plan = update.planType ?: limits.planType
+    val plan = knownCodexPlan(update.planType) ?: limits.planType
     val bucket = update.toBucket() ?: return if (plan == limits.planType) previous else limits.copy(planType = plan)
     if (bucket.id == CODEX_LIMIT_ID) {
         val primary = bucket.primary.merge(limits.primary)
@@ -81,8 +81,11 @@ private fun RateLimitWindow?.merge(previous: RateLimitWindow?): RateLimitWindow?
     return copy(durationMinutes = durationMinutes ?: previous.durationMinutes, resetsAt = resetsAt ?: previous.resetsAt)
 }
 
+// Keep forward-compatible enum IDs in a full protocol response. Display and account state
+// separately use knownCodexPlan so an unrecognized identifier is never user-facing.
+private val planIdentifier = Regex("[a-z][a-z0-9_]{0,63}")
 private data class RateLimitSnapshot(val id: String, val fields: JsonObject, val mapKey: String? = null) {
-    val planType: String? get() = knownCodexPlan(fields.nonBlankString("planType"))
+    val planType: String? get() = fields.nonBlankString("planType")?.takeIf { it != "unknown" && planIdentifier.matches(it) }
 
     fun toBucket(): AccountRateLimitBucket? {
         val primary = parseWindow(fields.obj("primary"))

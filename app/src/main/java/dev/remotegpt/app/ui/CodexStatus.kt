@@ -18,7 +18,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.remotegpt.app.*
+import dev.remotegpt.app.ConnectionStatus
+import dev.remotegpt.app.HostWorkspace
+import dev.remotegpt.app.R
+import dev.remotegpt.app.WorkbenchState
+import dev.remotegpt.app.observing
+import dev.remotegpt.app.tr
 import dev.remotegpt.client.*
 import java.text.NumberFormat
 import java.time.ZoneId
@@ -202,7 +207,7 @@ private fun compactStatus(
     val id = ws.selectedThread ?: return
     val thread = state.thread
     val observing = ws.observing(id)
-    val stale = ws.connection != ConnectionStatus.ONLINE || id in ws.staleHistory || ws.threadProblems[id] != null
+    val stale = ws.staleSessionStatus(id)
     val status = ws.results[id]?.status?.takeIf { it.isNotBlank() } ?: state.conversation?.status ?: thread?.status
     val task = if (stale) TaskStatus.UNKNOWN else taskStatus(status, state.conversation?.activeTurn != null,
         approval = ws.approvals.any { it.request.threadId == id && !it.submitted },

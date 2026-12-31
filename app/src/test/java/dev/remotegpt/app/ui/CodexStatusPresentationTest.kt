@@ -17,6 +17,7 @@ class CodexStatusPresentationTest {
         assertNull(online.copy(selectedThread = "b").statusContext())
         for (ws in listOf(
             online.copy(connection = ConnectionStatus.RECONNECTING),
+            online.copy(loadingHistory = true),
             online.copy(staleHistory = setOf("a")),
             online.copy(threadProblems = mapOf("a" to ThreadProblem("busy", writerConflict = true))),
             online.copy(conversations = mapOf("a" to Conversation("a", activeTurn = "different"))),
@@ -27,6 +28,8 @@ class CodexStatusPresentationTest {
             assertEquals(usage.usedTokens, sample.usedTokens)
         }
         assertFalse(usage.stale)
+        assertTrue(online.copy(loadingHistory = true).staleSessionStatus("a"))
+        assertFalse(online.staleSessionStatus("a"))
     }
 
     @Test fun resetBoundariesAndRefreshFailureAreNeverInferredAsFullQuota() {
