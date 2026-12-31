@@ -132,29 +132,41 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         val current = now[id].orEmpty()
         val snapshot = snapshots[id].orEmpty()
         val recent = liveById[id]
-        val completedDuringRead = recent?.terminal == true && recent.status != oldById[id]?.status
-        val expanded = continuous && header.summary && recent != null &&
-            (!recent.summary || recent.recheckingDetails || recent.nextCursor != null || live.lastTurnEvent?.second == id) &&
-            recent.status == header.status &&
-            (before.itemsRevision == null || page.itemsRevision == null || before.itemsRevision == page.itemsRevision) &&
-            snapshot.isSubsequenceOf(current)
+        val completedDuringRead = recent?.takeIf { it.terminal && it.status != oldById[id]?.status }
+        val details = recent?.takeIf {
+            continuous && header.summary &&
+                (!it.summary || it.recheckingDetails || it.nextCursor != null || live.lastTurnEvent?.second == id) &&
+                (before.itemsRevision == null || page.itemsRevision == null || before.itemsRevision == page.itemsRevision)
+        }
+        val expanded = details?.takeIf { it.status == header.status && snapshot.isSubsequenceOf(current) }
+        // An independent writer's active rollout can appear interrupted. Completion adds the
+        // final reply after the loaded tools. Keep their cursor only for an unchanged prompt.
+        val finishing = details?.takeIf {
+            completedDuringRead == null && header.status == "completed" &&
+                (it.status == "inProgress" || it.status == "interrupted") && snapshot.appendsReplyTo(current)
+        }
         val selected = when {
-            completedDuringRead && recent != null && (recent.status != header.status || header.error == null && recent.error != null) ->
-                header.copy(status = recent.status, error = recent.error)
-            expanded -> checkNotNull(recent).copy(error = header.error)
+            completedDuringRead != null && (completedDuringRead.status != header.status ||
+                header.error == null && completedDuringRead.error != null) ->
+                header.copy(status = completedDuringRead.status, error = completedDuringRead.error)
+            expanded != null -> expanded.copy(error = header.error)
+            finishing != null -> header.copy(nextCursor = finishing.nextCursor, detailCount = finishing.detailCount,
+                recheckingDetails = finishing.nextCursor == null)
             else -> header
         }
-        if (id == active && selected.terminal && completedDuringRead) {
+        if (id == active && selected.terminal && completedDuringRead != null) {
             active = null
             status = selected.status
         }
-        val preserve = expanded || continuous &&
+        val preserve = expanded != null || finishing != null || continuous &&
             (id == page.activeTurn || id == active || (header.summary && before.activeTurn == id))
-        val merged = reconcileItems(old, current, snapshot, preserve, continuous, selected.terminal,
+        val projection = if (finishing != null) snapshot.dropLast(1) else snapshot
+        val merged = reconcileItems(old, current, projection, preserve, continuous, selected.terminal,
             page.streamingSummaryIndices, indices)
-        if (selected != header || merged != snapshot) exact = false
+        if (finishing != null || selected != header || merged != snapshot) exact = false
         turns += selected
         items += merged
+        if (finishing != null) items += snapshot.last()
     }
     // A newly started turn can be empty, or already finished, by the time the response is applied.
     val visible = turns.mapTo(hashSetOf()) { it.id }
@@ -189,6 +201,13 @@ internal fun refreshHistory(before: Conversation, live: Conversation, page: Conv
         lastTurnEvent = live.lastTurnEvent.takeIf { sameConnection || eventId != null },
         streamingSummaryIndices = indices,
     ))
+}
+
+private fun List<TimelineItem>.appendsReplyTo(current: List<TimelineItem>): Boolean {
+    val reply = lastOrNull() ?: return false
+    if (reply.kind != "agentMessage" || current.isEmpty() || current.any { it.id == reply.id }) return false
+    val prompts = current.filter { it.kind == "userMessage" }
+    return size == prompts.size + 1 && dropLast(1).isSubsequenceOf(prompts)
 }
 
 /** A projection is allowed to omit commands, but must not replace or reorder known messages. */
