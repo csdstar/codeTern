@@ -24,7 +24,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
     private val eventBuffer = OrderedRpcEvents { disconnected(EventBacklog()); transport.close() }
     val events get() = eventBuffer.output
     private val sequence = AtomicLong()
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<JsonObject>>()
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<JsonObject?>>()
     private val approvals = ConcurrentHashMap<String, ServerRequest>()
     private val submittedApprovals = ConcurrentHashMap.newKeySet<String>()
     private val barriers = ConcurrentHashMap.newKeySet<CompletableDeferred<Unit>>()
@@ -48,17 +48,23 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         }
     }
 
-    suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap()), mutation: Boolean = false): JsonObject {
+    suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap()), mutation: Boolean = false,
+        requireObjectResult: Boolean = false): JsonObject {
         if (closed.get()) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
         val id = sequence.incrementAndGet()
-        val deferred = CompletableDeferred<JsonObject>()
+        val deferred = CompletableDeferred<JsonObject?>()
         val started = System.nanoTime()
         var outcome = "failed"
         pending[id.toString()] = deferred
         try {
             if (closed.get()) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
             send(buildJsonObject { put("id", id); put("method", method); put("params", params) }.toString())
-            return withTimeout(timeoutMs) { deferred.await() }.also { outcome = "ok" }
+            val result = withTimeout(timeoutMs) { deferred.await() }
+            // An explicit {} can acknowledge a settings write. Missing or non-object
+            // results must not silently acquire the same meaning.
+            check(!requireObjectResult || result != null) { "Expected a JSON object result" }
+            outcome = "ok"
+            return result ?: JsonObject(emptyMap())
         } catch (e: RpcException) {
             throw RpcException(e.code, e.message.orEmpty(), method)
         } catch (e: TimeoutCancellationException) {
@@ -186,7 +192,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
                     if (msg["error"] is JsonObject) {
                         val error = msg.obj("error")
                         waiter.completeExceptionally(RpcException(error["code"]?.jsonPrimitive?.intOrNull ?: -1, error.string("message") ?: "Request failed"))
-                    } else waiter.complete(msg["result"] as? JsonObject ?: JsonObject(emptyMap()))
+                    } else waiter.complete(msg["result"] as? JsonObject)
                 }
             }
         } catch (e: Exception) { disconnected(e); transport.close() }

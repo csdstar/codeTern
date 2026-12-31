@@ -114,6 +114,45 @@ class HistoryProtocolTest {
         }
     }
 
+    @Test fun legacyItemListRefusalAllowsOnlyAnExplicitFirstPageToReadOneFullTurn() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val known = Conversation("t", historyTurns = listOf(HistoryTurn("turn", "completed", true)))
+            val refusal = "thread/items/list is not supported yet"
+            fun request(state: Conversation?, cursor: String? = null, code: Int = -32601, reason: String = refusal) =
+                async { runCatching { api.turnItems("t", "turn", cursor, known = state) } }.also {
+                    testScheduler.runCurrent()
+                    assertEquals("thread/items/list", transport.sent.last().string("method"))
+                    transport.fail(code, reason)
+                    testScheduler.runCurrent()
+                }
+            val manual = request(known)
+            val fallback = transport.sent.last()
+            assertEquals("thread/turns/list", fallback.string("method"))
+            assertEquals("full", fallback.obj("params").string("itemsView"))
+            assertEquals("1", fallback.obj("params").string("limit"))
+            transport.respond(fallback, buildJsonObject {
+                putJsonArray("data") { addJsonObject {
+                    put("id", "turn"); put("status", "completed"); put("itemsView", "full")
+                    putJsonArray("items") { addJsonObject {
+                        put("id", "a"); put("type", "agentMessage"); put("text", "legacy")
+                    } }
+                } }
+            })
+            val stored = Timeline.mergeTurnItems(known, known, "turn", manual.await().getOrThrow())
+            assertEquals("legacy", stored.items.single().text)
+            assertFalse(stored.historyTurns.single().summary)
+            assertIs<RpcException>(request(null).await().exceptionOrNull())
+            assertIs<RpcException>(request(known, cursor = "next").await().exceptionOrNull())
+            assertIs<RpcException>(request(known, code = -32603).await().exceptionOrNull())
+            assertIs<RpcException>(request(known, reason = "list_turns is not supported yet").await().exceptionOrNull())
+            assertIs<RpcException>(request(known, reason = "$refusal: malformed cursor").await().exceptionOrNull())
+            assertEquals(1, transport.sent.count { it.string("method") == "thread/turns/list" })
+        }
+    }
+
     @Test fun historyReadsRequestExactViewsAndScopeWithoutWriting() = runTest {
         val transport = FixtureTransport()
         RpcClient(transport).use { rpc ->
@@ -199,6 +238,40 @@ class HistoryProtocolTest {
             transport.fail(-32601, readiness)
             assertIs<RpcException>(send.await().exceptionOrNull())
             assertEquals(1, transport.sent.count { it.string("method") == "turn/start" })
+        }
+    }
+
+    @Test fun observerOnlyDropsTheLastBodyWhenAnIndependentHeaderReadConfirmsZeroTurns() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val old = Conversation("t", listOf(TimelineItem("i", "a", "agentMessage", "known")),
+                activeTurn = "a", nextCursor = "old", historyTurns = listOf(HistoryTurn("a", "inProgress", true)))
+            val empty = jsonObject("data" to JsonArray(emptyList()), "nextCursor" to JsonNull)
+            val conflicting = buildJsonObject {
+                putJsonArray("data") { addJsonObject { put("id", "a"); putJsonArray("items") {} } }
+            }
+            fun respond(view: String, result: JsonObject) {
+                testScheduler.runCurrent()
+                val request = transport.sent.last()
+                assertEquals("thread/turns/list", request.string("method"))
+                assertEquals(view, request.obj("params").string("itemsView"))
+                assertEquals(if (view == "summary") "4" else "1", request.obj("params").string("limit"))
+                transport.respond(request, result)
+            }
+            fun refresh() = async { runCatching {
+                val page = api.savedHistory("t", old, append = false, polling = false, summary = true)
+                Timeline.refresh(old, old, Timeline.history("t", page, summary = true))
+            } }
+            val retry = refresh()
+            respond("summary", empty)
+            respond("notLoaded", conflicting)
+            assertIs<IllegalStateException>(retry.await().exceptionOrNull())
+            val rolledBack = refresh()
+            respond("summary", empty)
+            respond("notLoaded", empty)
+            assertEquals(Conversation("t"), rolledBack.await().getOrThrow())
         }
     }
 

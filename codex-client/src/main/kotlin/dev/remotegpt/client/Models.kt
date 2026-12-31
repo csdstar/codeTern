@@ -49,6 +49,7 @@ data class ModelOption(val id: String, val name: String, val efforts: List<Strin
     val defaultEffort: String?, val isDefault: Boolean)
 
 internal fun parseApprovalPolicy(raw: JsonObject): String? {
+    if ("granular" in raw.obj("approvalPolicy")) return null
     val direct = raw.string("approvalPolicy") ?: raw.obj("approvalPolicy").string("type")
     return when (direct) {
         "untrusted", "on-request", "never" -> direct
@@ -61,7 +62,8 @@ internal fun parseSandboxPolicy(raw: JsonObject): String? {
     val value = raw["sandboxPolicy"] ?: raw["sandbox"]
     val name = when (value) {
         is JsonPrimitive -> value.contentOrNull
-        is JsonObject -> value.string("type") ?: value.string("mode")
+        // A malformed v2 type must not fall back to a secondary legacy mode.
+        is JsonObject -> if ("type" in value) value.string("type") else value.string("mode")
         else -> null
     }
     return when (name) {
@@ -158,6 +160,9 @@ data class TimelineItem(
 data class HistoryTurn(
     val id: String, val status: String, val summary: Boolean,
     val error: String? = null, val nextCursor: String? = null, val detailCount: Int = 0,
+    // The visible details remain valid on this connection while an observer
+    // rechecks the same summary. Never carry this proof through disk or resume.
+    @kotlinx.serialization.Transient val recheckingDetails: Boolean = false,
 )
 
 @Serializable

@@ -14,8 +14,11 @@ internal fun RpcException.unknownVariant(rpc: String, variant: String): Boolean 
 
 internal fun RpcException.missingItemList(): Boolean {
     val name = "thread/items/list"
-    return unknownVariant(name, name) || (method == name && code == -32601 &&
-        message?.trim()?.lowercase() in setOf("method not found", "method not found: $name", "unknown method: $name"))
+    if (unknownVariant(name, name)) return true
+    if (method != name || code != -32601) return false
+    // Codex 0.180.0 recognizes this RPC but cannot serve it for legacy rollouts.
+    return message == "$name is not supported yet" ||
+        message?.trim()?.lowercase() in setOf("method not found", "method not found: $name", "unknown method: $name")
 }
 
 /** Old/custom servers without thread/items/list can still return a single full turn.
