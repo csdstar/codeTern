@@ -141,6 +141,57 @@ class CodeTernMigrationDeviceTest {
         }
     }
 
+    @Test fun legacyHistoryBindsOnceOnItsOriginalRouteAndRewritesAtomically() = runBlocking {
+        val name = "history-upgrade-" + UUID.randomUUID() + ".db"
+        val profile = wireJson.decodeFromString<HostProfile>(hostJson)
+        val offline = ConversationScope.forProfile(profile, null)
+        val owner = ConversationScope.forProfile(profile, "first")
+        val other = ConversationScope.forProfile(profile, "second")
+        val edited = profile.copy(socketPath = "/run/user/other.sock")
+        try {
+            seedVersionThree(name)
+            val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
+            try {
+                val dao = database.workbench()
+                val store = ConversationStore(database)
+                assertNull(store.load(ConversationScope.forProfile(edited, null), "thread"))
+                val old = checkNotNull(store.load(offline, "thread"))
+                assertNull(old.activeScope)
+                assertTrue(old.legacy)
+                assertEquals(listOf("question", "旧版回复 😀"), old.conversation.items.map { it.text })
+                assertNull(old.conversation.nextCursor)
+                assertTrue(old.conversation.historyTruncated)
+                assertTrue(checkNotNull(dao.historyEntry("demo", "thread")).bytes > 0)
+                store.activate(owner)
+                assertEquals(old, store.load(owner, "thread"))
+                assertTrue(store.activate(other))
+                assertNull(store.load(offline, "thread"))
+                assertNull(store.load(other, "thread"))
+                assertTrue(store.activate(owner))
+                assertEquals(old, store.load(offline, "thread"))
+                val verified = old.conversation.copy(historyTruncated = false, nextCursor = "new-page")
+                val sql = database.openHelper.writableDatabase
+                sql.execSQL("""CREATE TRIGGER reject_import BEFORE INSERT ON history_entries
+                    BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+                try {
+                    store.save(owner, "thread", null, verified)
+                    fail("Failed checkpoint must retain legacy rows")
+                } catch (_: android.database.SQLException) { }
+                assertEquals(old, store.load(offline, "thread"))
+                sql.execSQL("DROP TRIGGER reject_import")
+                assertTrue(checkNotNull(store.save(owner, "thread", null, verified)).reset)
+                assertNull(dao.historyEntry("demo", "thread"))
+                assertFalse(dao.hasConversationRows("demo", "thread"))
+                val saved = checkNotNull(store.load(offline, "thread"))
+                assertFalse(saved.legacy)
+                assertEquals(verified, saved.conversation)
+                assertEquals(owner, saved.activeScope)
+                assertEquals(DraftRow("demo", "thread", draftJson), dao.draft("demo", "thread"))
+            } finally { database.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun interruptedResultMigrationRetriesWithoutLosingNewerRowsOrResurrectingDeletedOnes() = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         try {
