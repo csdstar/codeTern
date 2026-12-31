@@ -52,6 +52,104 @@ class HistoryPagingTest {
         put("threadId", "t"); put("turnId", turn); put("itemId", "answer"); put("delta", text)
     }
 
+    @Test fun firstResetKeepsPushesThatPrecedeThePageRequestEvenWhenThePollIsBehind() {
+        val cached = history(turn("a", "inProgress", "full", listOf(item("obsolete", "stale"))))
+        val started = Timeline.notification(cached, "turn/started", event("b", "inProgress"))
+        val streamed = Timeline.notification(started, "item/agentMessage/delta", delta("b", "first "))
+        val stalePoll = streamed.copy(activeTurn = null, status = "completed", stateRevision = streamed.stateRevision + 1)
+        for (page in listOf(history(turn("a")), history(turn("a"), turn("b", "inProgress", items = emptyList())))) {
+            val merged = Timeline.refresh(cached, stalePoll, page, reset = true)
+            assertEquals("b", merged.activeTurn)
+            assertEquals(listOf("a", "b"), merged.historyTurns.map { it.id })
+            assertEquals(listOf("a", "first "), merged.items.map { it.text })
+            val next = Timeline.notification(merged, "item/agentMessage/delta", delta("b", "second"))
+            assertEquals("first second", next.items.last().text)
+        }
+    }
+
+    @Test fun firstResetIgnoresPolledStatusAndNeverRevivesCachedOrRolledBackTurns() {
+        val cached = history(turn("a"), turn("removed", "inProgress", "full", listOf(item("partial", "old"))))
+        val page = history(turn("a"))
+        for (before in listOf(cached, cached.copy(historyTurns = emptyList()))) {
+            val stale = before.copy(status = "active", activeTurn = "ghost", stateRevision = 7)
+            val reset = Timeline.refresh(before, stale, page, reset = true)
+            assertNull(reset.activeTurn)
+            assertEquals("idle", reset.status)
+            assertEquals(page.historyTurns, reset.historyTurns)
+            assertEquals(page.items, reset.items)
+        }
+        val owner = history(turn("a"), turn("live", "inProgress", items = emptyList()))
+        val poll = cached.copy(activeTurn = null, status = "interrupted", stateRevision = 1)
+        assertEquals("live", Timeline.refresh(cached, poll, owner, reset = true).activeTurn)
+    }
+
+    @Test fun turnCompletionDuringResumeDoesNotCertifyTheOldProvisionalBody() {
+        val cached = history(turn("a"), turn("b", "inProgress", "full", listOf(item("partial", "obsolete"))))
+        val failed = Timeline.notification(cached, "turn/completed", event("b", "failed"))
+        val page = history(turn("a"), turn("b", "inProgress", items = emptyList()))
+        val reset = Timeline.refresh(cached, failed, page, reset = true)
+        assertNull(reset.activeTurn)
+        assertEquals("failed", reset.status)
+        assertEquals("Task failed", reset.historyTurns.last().error)
+        assertEquals(listOf("a"), reset.items.map { it.text })
+        val rolledBack = Timeline.refresh(cached, failed, history(turn("a")), reset = true)
+        assertEquals(listOf("a"), rolledBack.historyTurns.map { it.id })
+    }
+
+    @Test fun metadataWithOutstandingContinuationsDoesNotAuthorizeResumeReuse() {
+        val row = JsonObject(turn("a") + ("metadata" to jsonObject("nextCursor" to str("unread"))))
+        val cache = history(row, revision = "rev")
+        assertNull(cache.itemsRevision)
+        assertFalse(Timeline.canReuse(cache, headers("a")))
+    }
+
+    @Test fun activeDetailCursorSurvivesCompletionAndStableSummaryButNotAnEditedReply() {
+        val prompt = item("user", "question", "userMessage")
+        val answer = item("answer", "finished")
+        val initial = history(turn("a", "inProgress", items = listOf(prompt)))
+        val first = Timeline.mergeTurnItems(initial, initial, "a", details(entry("a", prompt),
+            entry("a", item("cmd", "inline", "commandExecution")), cursor = "more"))
+        val live = Timeline.notification(first, "item/completed",
+            jsonObject("threadId" to str("t"), "turnId" to str("a"), "item" to answer))
+        val completed = Timeline.notification(live, "turn/completed", event("a", "completed"))
+        val summary = history(turn("a", items = listOf(prompt, answer)))
+        val refreshed = Timeline.refresh(completed, completed, summary)
+        assertEquals("more", refreshed.historyTurns.single().nextCursor)
+        assertEquals(listOf("user", "cmd", "answer"), refreshed.items.map { it.id })
+        val all = Timeline.mergeTurnItems(refreshed, refreshed, "a", details(entry("a", answer)))
+        assertFalse(all.historyTurns.single().summary)
+        assertEquals(all, Timeline.refresh(all, all, summary))
+        val edited = history(turn("a", items = listOf(prompt, item("answer", "replaced"))))
+        val changed = Timeline.refresh(all, all, edited)
+        assertEquals(edited.items, changed.items)
+        assertTrue(changed.historyTurns.single().summary)
+    }
+
+    @Test fun lazyOutputPreservesUnicodeAnsiAndLineEndingsAndInlineFailures() {
+        val text = "命令结果🙂\tvalue\u001b[32m✓\u001b[0m\r\n".repeat(2600) + "tail\n"
+        assertEquals(93_605, text.toByteArray().size)
+        val good = item("ok", text, "commandExecution")
+        val failed = JsonObject(item("bad", text, "commandExecution") + mapOf(
+            "exitCode" to JsonPrimitive(3), "status" to JsonPrimitive("failed")))
+        val shell = history(turn("a", items = emptyList()))
+        val deferred = JsonObject(good + ("aggregatedOutput" to JsonNull))
+        fun wire(value: JsonObject) = wireJson.parseToJsonElement(value.toString()).jsonObject
+        val pending = Timeline.mergeTurnItems(shell, shell, "a", wire(details(
+            entry("a", deferred, deferred = true), entry("a", failed))))
+        assertTrue(pending.items.last().failed)
+        assertEquals(text, pending.items.last().text)
+        val restored = Timeline.mergeOutput(pending, pending, "a", "ok", wire(details(entry("a", good))))
+        assertEquals(text, restored.items.first().text)
+        val legacy = Timeline.mergeTurnItems(shell, shell, "a", wire(details(entry("a", good), entry("a", failed))))
+        assertEquals(legacy.items, restored.items)
+        val mismatch = JsonObject(good + ("command" to JsonPrimitive("echo other")))
+        for (invalid in listOf(deferred, mismatch, JsonObject(good + ("aggregatedOutput" to JsonPrimitive(4))))) {
+            assertFailsWith<IllegalStateException> {
+                Timeline.mergeOutput(pending, pending, "a", "ok", details(entry("a", invalid)))
+            }
+        }
+    }
+
     @Test fun turnProjectionIncludesFailuresEmptyTurnsAndLegacyResponses() {
         val baseline = history(turn("a", view = "full"), turn("b", "failed", items = emptyList()),
             turn("c", "inProgress", view = null, items = emptyList()), cursor = "p", revision = "v")

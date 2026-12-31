@@ -174,6 +174,9 @@ data class Conversation(
     @kotlinx.serialization.Transient internal val streamingSummaryIndices: Map<String, Int> = emptyMap(),
     val historyTurns: List<HistoryTurn> = emptyList(),
     val itemsRevision: String? = null,
+    // Host polling also changes stateRevision. Only a real turn lifecycle push can
+    // establish that a turn started or ended while the subscription was opening.
+    @kotlinx.serialization.Transient internal val lastTurnEvent: Pair<Long, String>? = null,
 )
 
 data class ServerRequest(val epoch: String, val id: JsonElement, val method: String, val params: JsonObject) {
