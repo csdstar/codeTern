@@ -10,6 +10,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
+internal val Conversation.hasKnownTurns: Boolean
+    get() = historyTurns.isNotEmpty() || items.isNotEmpty() || activeTurn != null
+
 /** Revalidate a nearby reading position in the same request. A deep scroll or
  * an unknown anchor never turns an automatic reconnect into a bulk download. */
 internal fun Conversation.initialPageLimit(readingTurn: String?): Int {
@@ -115,6 +118,12 @@ internal class HistoryWindow(private val api: CodexApi) {
                 allowFullFallback = !polling)
         }
         val page = parse(id, raw, summary = !whole)
+        if (!append && !observing && page.historyTurns.isEmpty()) {
+            // A shared server can be rolled back by another client. As for savedHistory,
+            // never retire the cached body based on a single empty response.
+            check(page.nextCursor == null) { "Incomplete empty history page" }
+            check(!cached.hasKnownTurns || api.latestTurnStatus(id) == null) { "History changed during rollback" }
+        }
         val recheck = if (observing && !polling && !append && !reset) {
             val previous = cached.historyTurns.lastOrNull()
             page.historyTurns.lastOrNull()?.takeIf { it.summary && previous != null &&

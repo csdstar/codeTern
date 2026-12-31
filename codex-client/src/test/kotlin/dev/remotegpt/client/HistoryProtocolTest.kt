@@ -241,6 +241,34 @@ class HistoryProtocolTest {
         }
     }
 
+    @Test fun latestHeaderDistinguishesAnExhaustedWindowFromMalformedData() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            suspend fun latest(response: JsonObject): Result<JsonObject?> {
+                val read = async { runCatching { api.latestTurnStatus("t") } }
+                testScheduler.runCurrent()
+                val request = transport.sent.last()
+                assertEquals("thread/turns/list", request.string("method"))
+                assertEquals("notLoaded", request.obj("params").string("itemsView"))
+                assertEquals("1", request.obj("params").string("limit"))
+                transport.respond(request, response)
+                return read.await()
+            }
+            val row = jsonObject("id" to str("one"), "status" to str("completed"))
+            val empty = JsonArray(emptyList())
+            for (bad in listOf(jsonObject(), jsonObject("data" to JsonNull),
+                jsonObject("data" to JsonArray(listOf(JsonNull))),
+                jsonObject("data" to JsonArray(listOf(row, row))),
+                jsonObject("data" to empty, "nextCursor" to str("more")))) {
+                assertIs<IllegalStateException>(latest(bad).exceptionOrNull())
+            }
+            assertNull(latest(jsonObject("data" to empty, "nextCursor" to JsonNull)).getOrThrow())
+            assertEquals(row, latest(jsonObject("data" to JsonArray(listOf(row)))).getOrThrow())
+        }
+    }
+
     @Test fun observerOnlyDropsTheLastBodyWhenAnIndependentHeaderReadConfirmsZeroTurns() = runTest {
         val transport = FixtureTransport()
         RpcClient(transport).use { rpc ->

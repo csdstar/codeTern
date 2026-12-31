@@ -43,6 +43,7 @@ class HistoryWindowTest {
         lateinit var incoming: (String) -> Unit
         val sent = mutableListOf<JsonObject>()
         var page: JsonObject? = null
+        var head: JsonObject? = null
         var drop = false
         override suspend fun connect(onMessage: (String) -> Unit, onClosed: (Throwable?) -> Unit) {
             incoming = onMessage
@@ -54,7 +55,7 @@ class HistoryWindowTest {
             else {
                 sent += msg
                 if (drop) return
-                requireNotNull(page)
+                head?.takeIf { msg.obj("params").string("itemsView") == "notLoaded" } ?: requireNotNull(page)
             }
             incoming(jsonObject("id" to msg["id"], "result" to response).toString())
         }
@@ -124,6 +125,28 @@ class HistoryWindowTest {
             assertEquals(cached.items, page.body.items)
             assertFalse(page.verified)
             assertEquals("4", mock.sent.last().obj("params").string("limit"))
+        }
+    }
+
+    @Test fun ownerConfirmsAnEmptyRollbackBeforeReplacingKnownHistory() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            val old = Timeline.history("t", fixture(true))
+            val empty = jsonObject("data" to JsonArray(emptyList()))
+            mock.page = empty
+            mock.head = fixture(false)
+            val rejected = runCatching { window.read(old, false, false, true, false) }
+            assertTrue(rejected.exceptionOrNull() is IllegalStateException)
+            mock.head = empty
+            val confirmed = window.read(old, false, false, true, false)
+            assertEquals(Conversation("t"), confirmed.refresh(old, old, reset = false))
+            val blank = window.read(Conversation("t"), false, false, false, false)
+            assertEquals(Conversation("t"), blank.body)
+            assertEquals(listOf("summary", "notLoaded", "summary", "notLoaded", "summary"),
+                mock.sent.map { it.obj("params").string("itemsView") })
+            assertTrue(mock.sent.all { it.string("method") == "thread/turns/list" })
         }
     }
 

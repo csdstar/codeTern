@@ -50,9 +50,16 @@ class CodexApi(val rpc: RpcClient) {
         return ids.toList()
     }
 
-    /** Metadata only: never resume a thread or download its command/message bodies. */
-    suspend fun latestTurnStatus(id: String): JsonObject? =
-        historyHeaders(id, limit = 1).array("data").firstOrNull() as? JsonObject
+    /** Only a well-formed, exhausted page can signal a rollback to zero turns. */
+    suspend fun latestTurnStatus(id: String): JsonObject? {
+        val page = historyHeaders(id, limit = 1)
+        val rows = page.historyRows()
+        if (rows.isEmpty()) {
+            check(page.historyCursor() == null) { "Incomplete empty history header" }
+            return null
+        }
+        return rows.singleOrNull() as? JsonObject ?: error("Invalid latest history header")
+    }
 
     suspend fun historyHeaders(id: String, limit: Int = 4, cursor: String? = null) =
         turns(id, cursor, limit, "notLoaded")

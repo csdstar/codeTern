@@ -39,8 +39,7 @@ suspend fun CodexApi.savedHistory(
         // An occupied rollout may temporarily lack a readable body. Confirm an
         // actual rollback to zero turns independently before dropping the cache.
         check(page.historyCursor() == null) { "Incomplete empty history page" }
-        val headers = historyHeaders(thread, limit = 1)
-        check(headers.historyRows().isEmpty() && headers.historyCursor() == null) { "History changed during rollback" }
+        check(latestTurnStatus(thread) == null) { "History changed during rollback" }
         return page
     }
     check(append || (current.items.isEmpty() && current.historyTurns.isEmpty()) ||
