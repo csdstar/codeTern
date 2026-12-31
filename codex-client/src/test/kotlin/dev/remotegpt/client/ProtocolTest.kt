@@ -78,7 +78,7 @@ class ProtocolTest {
             assertEquals(model.id, params.string("model"))
             if (model.defaultEffort == null) assertFalse("effort" in params)
             else assertEquals("persistent", params.string("effort"))
-            t.respond(request, buildJsonObject {})
+            t.respond(request, buildJsonObject { putJsonObject("turn") { put("id", "turn-model") } })
             sent.await()
         }
         rpc.close()
@@ -366,7 +366,8 @@ class ProtocolTest {
                 assertEquals("high", params.obj("collaborationMode").obj("settings").string("reasoning_effort"))
                 assertEquals(JsonNull, params.obj("collaborationMode").obj("settings")["developer_instructions"])
             }
-            t.respond(request, buildJsonObject { }); response.await()
+            t.respond(request, buildJsonObject { putJsonObject("turn") { put("id", "turn-mode") } })
+            response.await()
         }
         rpc.close()
     }
@@ -389,6 +390,73 @@ class ProtocolTest {
         t.respond(steer, buildJsonObject { put("turnId", "turn-1") })
         steering.await()
         rpc.close()
+    }
+
+    @Test fun mutationsWithUnconfirmedResultsKeepTheOriginalInputLocked() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            suspend fun reply(method: String, json: String, action: suspend () -> Any): Result<Any> {
+                val count = transport.sent.size
+                val result = async { runCatching { action() } }
+                yield()
+                val request = transport.sent.last()
+                assertEquals(method, request.string("method"))
+                transport.respond(request, wireJson.parseToJsonElement(json).jsonObject)
+                return result.await().also { assertEquals(count + 1, transport.sent.size) }
+            }
+            for (id in listOf("null", "1", "true", "\" \"", "{}", "[]")) {
+                val start = reply("turn/start", """{"turn":{"id":$id}}""") {
+                    api.send("t", "draft", emptyList(), null, "client")
+                }
+                assertEquals("turn/start", assertIs<UncertainDelivery>(start.exceptionOrNull()).method)
+                val queued = reply("thread/queue/add", """{"queuedSubmission":{"id":$id}}""") {
+                    api.queueAdd("t", "draft", emptyList(), "client")
+                }
+                assertEquals("thread/queue/add", assertIs<UncertainDelivery>(queued.exceptionOrNull()).method)
+            }
+            val missing = reply("turn/start", "{}") { api.send("t", "draft", emptyList(), null, "client") }
+            assertIs<UncertainDelivery>(missing.exceptionOrNull())
+            for (ack in listOf("{}", """{"deleted":"true"}""", """{"deleted":1}""", """{"deleted":null}""")) {
+                val deleted = reply("thread/queue/delete", ack) { api.queueDelete("t", "queued") }
+                assertEquals("thread/queue/delete", assertIs<UncertainDelivery>(deleted.exceptionOrNull()).method)
+            }
+            for (expected in listOf(false, true)) {
+                val deleted = reply("thread/queue/delete", """{"deleted":$expected}""") { api.queueDelete("t", "queued") }
+                assertEquals(expected, deleted.getOrThrow())
+            }
+        }
+    }
+
+    @Test fun queuePagesDistinguishEmptyQueuesFromBrokenResponses() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            suspend fun page(json: String, cursor: String? = null): Result<Page<JsonObject>> {
+                val result = async { runCatching { api.queueList("t", cursor) } }
+                yield()
+                val request = transport.sent.last()
+                assertEquals("thread/queue/list", request.string("method"))
+                assertEquals(cursor, request.obj("params").string("cursor"))
+                transport.respond(request, wireJson.parseToJsonElement(json).jsonObject)
+                return result.await()
+            }
+            assertTrue(page("""{"data":[]}""").getOrThrow().items.isEmpty())
+            val valid = page("""
+                {"data":[{"id":"one","input":[{"type":"text","text":"a"}]},
+                 {"queuedSubmission":{"id":"two","input":[{"type":"localImage","path":"/tmp/test.png"}]}}],
+                 "nextCursor":"more"}
+            """).getOrThrow()
+            assertEquals(listOf("one", "two"), valid.items.map { it.string("id") })
+            assertEquals("more", valid.nextCursor)
+            for (invalid in listOf("{}", """{"data":null}""", """{"data":[],"nextCursor":3}""",
+                """{"data":[{"input":[]}]}""", """{"data":[{"id":"missing"}]}""",
+                """{"data":[{"queuedSubmission":{"id":false,"input":[]}}]}""")) {
+                assertTrue(page(invalid, valid.nextCursor).isFailure, invalid)
+            }
+        }
     }
 
     @Test fun steerRequiresAcknowledgementFromTheSameTurn() = runTest {

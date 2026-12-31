@@ -47,7 +47,12 @@ internal fun inputForInterruptedMessage(ws: HostWorkspace, thread: String, item:
     }, summary?.model, summary?.reasoningEffort)
 }
 
+internal fun Draft.sending(id: String, edited: Boolean = false): Boolean =
+    if (edited) edit?.delivery == "sending" && edit.pendingId == id
+    else delivery == "sending" && pendingId == id
+
 internal fun Draft.acceptedSubmission(input: MessageInput, turnId: String, clientMessageId: String, edited: Boolean): Draft {
+    if (!sending(clientMessageId, edited)) return this
     val submission = SubmittedInput(turnId, clientMessageId, input)
     return if (edited) copy(edit = null, lastSubmission = submission)
     else copy(text = "", attachments = emptyList(), delivery = "draft", pendingId = null, lastSubmission = submission)
@@ -55,7 +60,7 @@ internal fun Draft.acceptedSubmission(input: MessageInput, turnId: String, clien
 
 /** Steering adds input to the running turn. Keep its original editable prompt and next-turn preferences. */
 internal fun Draft.acceptedSteer(messageId: String): Draft =
-    if (pendingId != messageId || delivery != "sending") this
+    if (!sending(messageId)) this
     else copy(text = "", attachments = emptyList(), delivery = "draft", pendingId = null)
 
 /** Absence means a new draft. A malformed row must never become a writable empty draft. */

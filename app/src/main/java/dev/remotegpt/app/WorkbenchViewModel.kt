@@ -1061,7 +1061,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         if (event.method == "turn/completed") {
                             val turn = event.params.obj("turn")
                             val completed = turn.string("id")?.takeIf { turn.string("status") == "completed" }
-                            if (completed == null) rt.localQueue.pause(thread)
+                            // A late failure for an older turn must not cancel a newer FIFO.
+                            if (completed == null) turn.string("id")?.let { rt.localQueue.pause(thread, it) }
                             if (!ui(host).observing(thread)) rt.scope.launch {
                                 try {
                                     // The event consumer must remain free to apply the history barrier.
@@ -1771,9 +1772,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     },
                 ) {
                     if (runtimes[host] !== rt) return@subscribeThread false
+                    val version = rt.sessions.subscriptionVersion(thread)
                     val resumed = rt.api.resumeOrReadEmpty(thread)
-                    if (runtimes[host] !== rt) return@subscribeThread false
+                    if (runtimes[host] !== rt || rt.sessions.subscriptionVersion(thread) != version) return@subscribeThread false
                     if (resumed.id != thread) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
+                    if (resumed.awaitingFirstMessage) rt.sessions.verifiedEmpty(thread, version)
                     rememberSummary(host, resumed)
                     !resumed.awaitingFirstMessage
                 }
@@ -2016,11 +2019,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Check the live workspace at dispatch, including after draft persistence, queue or file I/O.
-    private suspend fun <T> writeThread(host: String, thread: String, rt: Runtime, write: suspend () -> T): T {
+    private suspend fun <T> writeThread(host: String, thread: String, rt: Runtime,
+        subscription: Long? = null, firstMessage: Boolean = false, write: suspend () -> T): T {
         check(runtimes[host] === rt && rt.rpc.isConnected) { tr(R.string.ui_restore_this_session_before_sending_your_draft) }
         check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
+        if (subscription != null) check(rt.sessions.canSend(thread, subscription,
+            firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
+            tr(R.string.ui_restore_this_session_before_sending_your_draft)
+        }
         return try { write() } catch (e: RpcException) {
-            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            if (runtimes[host] === rt && e.isThreadWriterConflict() &&
+                (subscription == null || subscription == rt.sessions.subscriptionVersion(thread))) {
+                threadProblem(host, thread, e)
+            }
             throw e
         }
     }
@@ -2250,7 +2261,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             queueDraft(host, rt, thread)
             return@perform
         }
-        sendInput(host, rt, thread, edited = false)
+        val waiting = if (command == null) rt.localQueue.waitingAfter(ui(host), thread) else null
+        sendInput(host, rt, thread, edited = false, after = waiting)
     }
     fun resendInterruptedInput() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
@@ -2267,6 +2279,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val input = draft.input()
         if (input.attachments.any { it.state != "ready" } || (input.text.isBlank() && input.attachments.isEmpty())) return@perform
         if (sessionCommand(input.text) != null) { message(tr(R.string.ui_steer_commands_not_supported)); return@perform }
+        val subscription = rt.sessions.subscriptionVersion(thread)
         val messageId = UUID.randomUUID().toString()
         val text = (listOf(input.text) + input.attachments.filterNot { it.image }.map { tr(R.string.ui_attachment, it.remotePath) })
             .filter { it.isNotBlank() }.joinToString("\n\n")
@@ -2274,13 +2287,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         updateDraft(host, thread) { it.copy(delivery = "sending", pendingId = messageId) }
         try {
             flushDraft(host, thread)
-            check(runtimes[host] === rt && thread !in ui(host).threadProblems) {
+            check(ui(host).drafts[thread]?.sending(messageId) == true && thread !in ui(host).threadProblems &&
+                ui(host).conversations[thread]?.activeTurn == turn && thread !in ui(host).stoppingTurns) {
                 tr(R.string.ui_restore_this_session_before_sending_your_draft)
             }
-            writeThread(host, thread, rt) { rt.api.steer(thread, turn, text, images, messageId) }
+            writeThread(host, thread, rt, subscription) { rt.api.steer(thread, turn, text, images, messageId) }
         } catch (e: Exception) {
-            updateDraft(host, thread) { it.copy(delivery = if (e is UncertainDelivery) "uncertain" else "draft",
-                pendingId = messageId.takeIf { e is UncertainDelivery }) }
+            updateDraft(host, thread) { it.rejectQueueAdd(messageId, e) }
             withContext(NonCancellable) { flushDraft(host, thread) }
             if (e is RpcException && e.code == -32601) {
                 message(tr(R.string.ui_steer_unavailable)); return@perform
@@ -2297,6 +2310,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val active = ws.conversations[thread]?.activeTurn
         val draft = ws.drafts[thread] ?: return
         val itemId = UUID.randomUUID().toString()
+        val subscription = rt.sessions.subscriptionVersion(thread)
         val trigger = (active ?: ws.results[thread]?.turnId)?.let { rt.localQueue.trigger(thread, it) }
         val pending = draft.beginQueueAdd(itemId) ?: return
         val input = draft.input()
@@ -2330,17 +2344,16 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             rt.queue(thread).remote.withLock {
                 val route = ui(host).drafts[thread]?.queueRoute(rt.queueSupported)
                 check(route != QueueRoute.WAIT_FOR_REMOTE) { tr(R.string.ui_queue_wait_for_remote) }
-                check(runtimes[host] === rt && rt.rpc.isConnected && rt.sessions.isSubscribed(thread) &&
+                check(runtimes[host] === rt && rt.rpc.isConnected && rt.sessions.canSend(thread, subscription) &&
                     summary(host, thread)?.archived != true &&
                     ui(host).canEnqueue(thread, active, itemId, route == QueueRoute.LOCAL)) {
                     tr(R.string.ui_restore_this_session_before_sending_your_draft)
                 }
                 val remoteId = if (route == QueueRoute.REMOTE) {
                     try {
-                        val response = writeThread(host, thread, rt) { rt.api.queueAdd(thread, text, images, itemId) }
+                        val response = writeThread(host, thread, rt, subscription) { rt.api.queueAdd(thread, text, images, itemId) }
                         rt.queueSupported = true
-                        response.obj("queuedSubmission").string("id")?.takeIf { it.isNotBlank() }
-                            ?: throw UncertainDelivery("thread/queue/add", IllegalStateException("Missing queue ID"))
+                        response.obj("queuedSubmission").getValue("id").jsonPrimitive.content
                     } catch (e: RpcException) {
                         if (e.isThreadWriterConflict() || !queueApiUnavailable(e)) throw e
                         rt.queueSupported = false
@@ -2385,6 +2398,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         perform(host) { _, rt ->
+            val subscription = rt.sessions.subscriptionVersion(thread)
             rt.queue(thread).remote.withLock {
                 val ws = ui(host)
                 if (runtimes[host] !== rt || thread in ws.threadProblems || ws.loadingHistory ||
@@ -2397,7 +2411,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     check(runtimes[host] === rt && thread !in ui(host).threadProblems) {
                         tr(R.string.ui_restore_this_session_before_sending_your_draft)
                     }
-                    writeThread(host, thread, rt) { rt.api.queueDelete(thread, item.remoteId) }
+                    writeThread(host, thread, rt, subscription) { rt.api.queueDelete(thread, item.remoteId) }
                 } catch (e: Exception) {
                     if (edit) {
                         updateDraft(host, thread) { current ->
@@ -2424,8 +2438,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             error.message.orEmpty().contains("queue", ignoreCase = true) &&
             error.message.orEmpty().contains("unavailable", ignoreCase = true)
 
-    private fun parseQueuedInput(raw: JsonObject): QueuedInput? {
-        val id = raw.string("id") ?: return null
+    private fun parseQueuedInput(raw: JsonObject): QueuedInput {
+        val id = raw.getValue("id").jsonPrimitive.content
         val elements = raw.array("input")
         val text = elements.mapNotNull { element ->
             element.jsonObject.takeIf { it.string("type") == "text" }?.string("text")
@@ -2440,7 +2454,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun syncRemoteQueue(host: String, rt: Runtime, thread: String) {
-        fun current() = rt.queueSupported != false && runtimes[host] === rt && rt.rpc.isConnected && !ui(host).observing(thread)
+        val subscription = rt.sessions.subscriptionVersion(thread)
+        fun current() = rt.queueSupported != false && runtimes[host] === rt && rt.rpc.isConnected &&
+            rt.sessions.subscriptionVersion(thread) == subscription && !ui(host).observing(thread)
         if (!current()) return
         try {
             rt.queue(thread).remote.withLock {
@@ -2452,9 +2468,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     val page = rt.api.queueList(thread, cursor)
                     if (!current()) return
                     rt.queueSupported = true
-                    page.items.mapNotNullTo(remote) {
-                        it.obj("queuedSubmission").takeIf { obj -> obj.isNotEmpty() }?.let(::parseQueuedInput) ?: parseQueuedInput(it)
-                    }
+                    page.items.mapTo(remote, ::parseQueuedInput)
                     cursor = page.nextCursor
                     if (cursor != null && !cursors.add(cursor)) return
                 } while (cursor != null)
@@ -2467,7 +2481,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             }
         } catch (e: CancellationException) { throw e }
         catch (e: RpcException) {
-            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            if (!current()) return
+            if (e.isThreadWriterConflict()) threadProblem(host, thread, e)
             else if (queueApiUnavailable(e)) rt.queueSupported = false else record("queue_sync_failed", e.javaClass.simpleName)
         } catch (e: Exception) { record("queue_sync_failed", e.javaClass.simpleName) }
     }
@@ -2478,9 +2493,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         perform(host) { _, current ->
             if (current !== rt || !rt.sessions.isSubscribed(thread)) return@perform
             val ws = ui(host)
-            val after = rt.localQueue.claim(ws, thread, completedTurn) ?: return@perform
-            val target = rt.queue(thread).claim(ws, completedTurn) ?: return@perform
-            sendInput(host, rt, target.thread, edited = false, queued = target.item, after = after)
+            val target = rt.queue(thread).claim(ws, completedTurn, rt.localQueue) ?: return@perform
+            sendInput(host, rt, target.thread, edited = false, queued = target.item, after = target.after)
         }
     }
 
@@ -2511,7 +2525,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             message(detail)
             return
         }
-        val firstMessage = summary(host, thread)?.awaitingFirstMessage == true
+        val firstMessage = queued == null && !edited && summary(host, thread)?.awaitingFirstMessage == true
+        val subscription = rt.sessions.subscriptionVersion(thread)
         val messageId = queued?.id ?: UUID.randomUUID().toString()
         val submitted = input.submission(settings)
         updateDraft(host, thread) {
@@ -2540,23 +2555,21 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             val current = ui(host)
-            check(runtimes[host] === rt && rt.rpc.isConnected && thread !in current.threadProblems &&
+            check(thread !in current.threadProblems && current.drafts[thread]?.sending(messageId, edited) == true &&
                 thread !in current.archivingThreads && summary(host, thread)?.archived != true &&
-                (if (edited) current.drafts[thread]?.edit?.pendingId else current.drafts[thread]?.pendingId) == messageId &&
-                (queued == null || rt.sessions.isSubscribed(thread) && current.results[thread].completed(ws.results[thread]?.turnId) &&
-                    thread !in current.stoppingTurns && thread !in current.historySyncingThreads) &&
+                (queued == null || after != null) && (after == null || rt.localQueue.ready(current, after)) &&
                 current.conversations[thread]?.activeTurn == null) {
                 tr(R.string.ui_restore_this_session_before_sending_your_draft)
             }
             val text = (listOf(input.text) + input.attachments.filterNot { it.image }.map { tr(R.string.ui_attachment, it.remotePath) })
                 .filter { it.isNotBlank() }.joinToString("\n\n")
-            if (queued != null) check(after != null && rt.localQueue.ready(ui(host), after)) { tr(R.string.ui_restore_this_session_before_sending_your_draft) }
-            writeThread(host, thread, rt) {
+            writeThread(host, thread, rt, subscription, firstMessage) {
                 rt.api.send(thread, text, input.attachments.filter { it.image }.map { it.remotePath },
                     if (input.mode != null) submitted.model else input.model, messageId, if (input.mode != null) submitted.effort else settings.effortOverride, input.mode)
             }
         } catch (e: Exception) {
             updateDraft(host, thread) {
+                if (!it.sending(messageId, edited)) return@updateDraft it
                 val delivery = if (e is UncertainDelivery) "uncertain" else "draft"
                 if (queued != null) it.failQueuedSend(queued, draft, errorText(e), e is UncertainDelivery)
                 else if (edited) it.copy(edit = it.edit?.let { current ->
@@ -2568,14 +2581,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             throw e
         }
         // An accepted turn must never become sendable again because a later disk/sync operation fails.
-        val turn = response.obj("turn").string("id").orEmpty()
+        val turn = response.obj("turn").getValue("id").jsonPrimitive.content
+        if (ui(host).drafts[thread]?.sending(messageId, edited) != true) return
         if (after != null) rt.localQueue.accepted(after, turn)
-        summary(host, thread)?.let { rememberSummary(host, it.copy(model = submitted.model, reasoningEffort = submitted.effort)) }
+        if (runtimes[host] === rt) summary(host, thread)?.let {
+            rememberSummary(host, it.copy(model = submitted.model, reasoningEffort = submitted.effort))
+        }
         updateDraft(host, thread) {
             if (queued != null) it.acceptQueuedSend(queued, draft, submitted, turn)
             else it.acceptedSubmission(submitted, turn, messageId, edited)
         }
         flushDraft(host, thread)
+        // A short turn may finish before its start acknowledgement clears the sending fence.
+        if (after != null) drainQueued(host, rt, thread, turn)
         if (firstMessage && runtimes[host] === rt) {
             summary(host, thread)?.let { rememberSummary(host, it.copy(awaitingFirstMessage = false)) }
             rt.sessions.dirty(thread)
@@ -2639,6 +2657,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     /** Async question replies steer only their own running turn, never a new one or a normal draft. */
     internal fun answerAsyncQuestions(host: String, thread: String, batch: AsyncQuestionBatch,
         answers: Map<String, List<String>>) = perform(host) { _, rt ->
+        val subscription = rt.sessions.subscriptionVersion(thread)
         fun current() = runtimes[host] === rt && rt.rpc.isConnected && rt.sessions.isSubscribed(thread) &&
             ui(host).canAnswerAsync(thread, batch)
         if (state.value.activeHost != host || ui(host).selectedThread != thread || !current()) {
@@ -2661,7 +2680,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             check(current() && ui(host).drafts[thread]?.asyncDelivery(batch)?.clientId == clientId) {
                 tr(R.string.ui_question_async_changed)
             }
-            rt.api.steer(thread, batch.turnId, text, emptyList(), clientId)
+            writeThread(host, thread, rt, subscription) {
+                rt.api.steer(thread, batch.turnId, text, emptyList(), clientId)
+            }
         } catch (e: Exception) {
             val outcome = if (e is UncertainDelivery) AnswerDelivery.UNCERTAIN else AnswerDelivery.REJECTED
             updateDraft(host, thread) { it.finishAsyncAnswer(batch, clientId, outcome) }

@@ -11,6 +11,7 @@ class SessionSync {
         val historyLock = Mutex()
         var generation = 0L
         var subscribed = false
+        var emptyVerified = false
         var revision = 0L
         var appliedRevision = -1L
 
@@ -19,6 +20,7 @@ class SessionSync {
         fun changeSubscription(active: Boolean) {
             generation++
             subscribed = active
+            emptyVerified = false
             revision++
         }
     }
@@ -26,6 +28,17 @@ class SessionSync {
     private fun entry(id: String) = entries.getOrPut(id) { Entry() }
     /** A late read must not publish its body across a close/attach boundary. */
     fun subscriptionVersion(id: String) = entries[id]?.generation ?: 0L
+    /** Legacy empty threads cannot be subscribed yet. Only a live, verified empty-history
+     * response permits their first input. A persisted summary is not sufficient. */
+    fun verifiedEmpty(id: String, version: Long) {
+        val entry = entry(id)
+        if (!entry.subscribed && version == entry.generation) entry.emptyVerified = true
+    }
+
+    fun canSend(id: String, version: Long, firstMessage: Boolean = false) = entries[id]?.let {
+        it.generation == version && (it.subscribed || firstMessage && it.emptyVerified)
+    } == true
+
     fun isSubscribed(id: String) = entries[id]?.subscribed == true
     fun isCurrent(id: String) = entries[id]?.let { it.subscribed && it.appliedRevision == it.revision } == true
     fun created(id: String) { entry(id).apply { changeSubscription(true); appliedRevision = revision } }

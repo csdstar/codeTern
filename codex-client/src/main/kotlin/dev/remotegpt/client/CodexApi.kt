@@ -88,6 +88,16 @@ class CodexApi(val rpc: RpcClient) {
         }, mutation = true))
     }
 
+    // An RPC result without a usable identifier is not an acknowledgement. Retain the
+    // original input for review even if the server already performed the mutation.
+    private fun JsonObject.requireReceipt(method: String, field: String): JsonObject {
+        val id = obj(field)["id"] as? JsonPrimitive
+        if (id?.isString != true || id.content.isBlank()) {
+            throw UncertainDelivery(method, IllegalStateException("Missing $field ID"))
+        }
+        return this
+    }
+
     suspend fun send(thread: String, text: String, images: List<String>, model: String?, clientMessageId: String, effort: String? = null, mode: String? = null): JsonObject {
         return rpc.request("turn/start", buildJsonObject {
             put("threadId", thread); put("clientUserMessageId", clientMessageId)
@@ -95,7 +105,7 @@ class CodexApi(val rpc: RpcClient) {
             model?.let { put("model", it) }
             effort?.let { put("effort", it) }
             put("input", userInput(text, images))
-        }, mutation = true)
+        }, mutation = true).requireReceipt("turn/start", "turn")
     }
 
     /** Official server-side queue. Older App Servers reject these experimental methods. */
@@ -103,13 +113,27 @@ class CodexApi(val rpc: RpcClient) {
         rpc.request("thread/queue/add", buildJsonObject {
             put("threadId", thread); put("clientUserMessageId", clientMessageId)
             put("input", userInput(text, images))
-        }, mutation = true)
+        }, mutation = true).requireReceipt("thread/queue/add", "queuedSubmission")
 
     suspend fun queueList(thread: String, cursor: String? = null, limit: Int = 100): Page<JsonObject> {
         val result = rpc.request("thread/queue/list", buildJsonObject {
             put("threadId", thread); cursor?.let { put("cursor", it) }; put("limit", JsonPrimitive(limit))
         })
-        return Page(result.array("data").map { it.jsonObject }, result.string("nextCursor"))
+        // A partial snapshot must not erase previously confirmed entries. Accept both the
+        // original flat rows and the wrapped format used by newer queue implementations.
+        val rows = result["data"] as? JsonArray ?: error("Missing queue data")
+        val items = rows.map { row ->
+            val entry = row.jsonObject
+            val input = entry["queuedSubmission"]?.jsonObject ?: entry
+            val id = input["id"] as? JsonPrimitive
+            check(id?.isString == true && id.content.isNotBlank() && input["input"] is JsonArray) { "Invalid queue entry" }
+            input
+        }
+        val next = result["nextCursor"]?.takeUnless { it == JsonNull }?.let {
+            check(it is JsonPrimitive && it.isString) { "Invalid queue cursor" }
+            it.content.takeIf(String::isNotBlank)
+        }
+        return Page(items, next)
     }
 
     suspend fun queueUpdate(thread: String, queuedId: String, text: String, images: List<String>): JsonObject =
@@ -120,7 +144,8 @@ class CodexApi(val rpc: RpcClient) {
 
     suspend fun queueDelete(thread: String, queuedId: String): Boolean {
         val result = rpc.request("thread/queue/delete", jsonObject("threadId" to str(thread), "queuedSubmissionId" to str(queuedId)), true)
-        return result["deleted"]?.jsonPrimitive?.booleanOrNull == true
+        return (result["deleted"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+            ?: throw UncertainDelivery("thread/queue/delete", IllegalStateException("Missing deletion result"))
     }
 
     suspend fun queueReorder(thread: String, queuedIds: List<String>) = rpc.request("thread/queue/reorder", buildJsonObject {

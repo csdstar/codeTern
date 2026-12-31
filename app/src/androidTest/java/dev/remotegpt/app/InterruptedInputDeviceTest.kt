@@ -52,7 +52,11 @@ class InterruptedInputDeviceTest {
                 onCancel = { draft = draft.copy(edit = null) }, onRefresh = {}, onResolveUncertain = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { TurnContent(listOf(item), false, {}, revision = actions) }
             Composer(draft, actions, onText = { value -> draft = draft.copy(edit = draft.edit!!.copy(input = draft.edit!!.input.copy(text = value))) },
-                onSend = { sent = draft.edit!!.input; draft = draft.acceptedSubmission(sent!!, "new-turn", "new-message", true) })
+                onSend = {
+                    val edit = requireNotNull(draft.edit).copy(delivery = "sending", pendingId = "new-message")
+                    sent = edit.input
+                    draft = draft.copy(edit = edit).acceptedSubmission(edit.input, "new-turn", "new-message", true)
+                })
         } } }
         compose.onNodeWithContentDescription(label(R.string.ui_message_input)).assertTextEquals(ordinary.text)
         val normalSend = compose.onNodeWithContentDescription(label(R.string.ui_send_message)).fetchSemanticsNode().boundsInRoot

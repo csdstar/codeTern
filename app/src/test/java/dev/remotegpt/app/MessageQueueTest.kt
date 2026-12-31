@@ -1,6 +1,7 @@
 package dev.remotegpt.app
 
 import dev.remotegpt.client.Conversation
+import dev.remotegpt.client.SessionSync
 import dev.remotegpt.client.ThreadSummary
 import dev.remotegpt.client.UncertainDelivery
 import dev.remotegpt.client.wireJson
@@ -16,11 +17,14 @@ class MessageQueueTest {
     private val next = QueuedInput("next", MessageInput("A: second"))
     private val privateDraft = Draft("B: unfinished", attachments = listOf(Attachment("image", "pending", state = "ready")))
     private val initial = HostWorkspace(
-        selectedThread = "B", loadingHistory = true,
+        selectedThread = "B", loadingHistory = true, connection = ConnectionStatus.ONLINE,
         drafts = mapOf("A" to Draft(queued = listOf(first, next)), "B" to privateDraft),
         results = mapOf("A" to ResultReceipt("t1", "completed")),
         conversations = mapOf("A" to Conversation("A"), "B" to Conversation("B")),
     )
+    private val local = LocalQueue(SessionSync().apply { created("A") }).apply {
+        for (item in listOf(first, next)) add(item.id, trigger("A", "t1"))
+    }
 
     @Test fun routePreservesCustomSettingsAndPreventsReorderingAcrossTwoQueues() {
         val plain = Draft("plain")
@@ -42,7 +46,7 @@ class MessageQueueTest {
         assertEquals(listOf("first", "next", "last"), after.queued.map { it.id })
         assertEquals(MessageInput("latest", model = "visible-model", effort = "max"), after.queued.last().input)
         assertEquals(MessageInput(effort = "max"), after.input())
-        assertEquals(first, ThreadQueue("A").claim(initial.copy(drafts = mapOf("A" to after)), "t1")?.item)
+        assertEquals(first, ThreadQueue("A").claim(initial.copy(drafts = mapOf("A" to after)), "t1", local)?.item)
         assertNull(draft.copy(queued = emptyList()).appendToLocalQueue("last", settings))
         assertNull(draft.copy(queued = listOf(first.copy(remoteId = "r"))).appendToLocalQueue("last", settings))
         assertNull(after.appendToLocalQueue("again", settings))
@@ -69,12 +73,12 @@ class MessageQueueTest {
         assertEquals(next, blocked.queued.last())
         assertEquals(before.input(), blocked.input())
         assertSame(before, before.blockQueuedSend(next, "not head"))
-        assertNull(ThreadQueue("A").claim(initial.copy(drafts = mapOf("A" to blocked)), "t1"))
+        assertNull(ThreadQueue("A").claim(initial.copy(drafts = mapOf("A" to blocked)), "t1", local))
     }
 
     @Test fun backgroundDrainBelongsToTheCompletedThreadEvenWhileAnotherThreadLoads() {
         val queue = ThreadQueue("A")
-        val target = requireNotNull(queue.claim(initial, "t1"))
+        val target = requireNotNull(queue.claim(initial, "t1", local))
         assertEquals("A", target.thread)
         assertEquals(first, target.item)
         val staged = initial.drafts.getValue(target.thread).beginQueuedSend(target.item)
@@ -83,9 +87,10 @@ class MessageQueueTest {
         assertEquals(listOf(next), staged.queued)
         val accepted = staged.acceptedSubmission(first.input, "t2", first.id, edited = false)
         val after = initial.copy(drafts = initial.drafts + (target.thread to accepted))
+        local.accepted(target.after, "t2")
         assertSame(privateDraft, after.drafts["B"])
-        assertNull(queue.claim(after, "t1"))
-        assertEquals(next, queue.claim(after.copy(results = mapOf("A" to ResultReceipt("t2", "completed"))), "t2")?.item)
+        assertNull(queue.claim(after, "t1", local))
+        assertEquals(next, queue.claim(after.copy(results = mapOf("A" to ResultReceipt("t2", "completed"))), "t2", local)?.item)
     }
 
     @Test fun storageDelayMustNotEnqueueIntoAnotherTurnOrInvalidateASeenReceipt() {
@@ -105,20 +110,23 @@ class MessageQueueTest {
 
     @Test fun noImplicitSendsOnInterruptFailureSyncOrWhileComposing() {
         val before = initial.drafts.getValue("A")
-        fun check(ws: HostWorkspace, turn: String = "t1") = assertNull(ThreadQueue("A").claim(ws, turn))
+        fun check(ws: HostWorkspace, turn: String = "t1") = assertNull(ThreadQueue("A").claim(ws, turn, local))
         check(initial, "old-turn")
         for (status in listOf("interrupted", "failed", "unknown", "inProgress", ""))
             check(initial.copy(results = mapOf("A" to ResultReceipt("t1", status))))
         check(initial.copy(historySyncingThreads = setOf("A")))
+        check(initial.copy(archivingThreads = setOf("A")))
         check(initial.copy(selectedThread = "A"))
         check(initial.copy(threadProblems = mapOf("A" to ThreadProblem("occupied", writerConflict = true))))
         check(initial.copy(threads = listOf(ThreadSummary("A", "", "", archived = true))))
         check(initial.copy(stoppingTurns = mapOf("A" to "t1")))
         check(initial.copy(conversations = mapOf("A" to Conversation("A", activeTurn = "t2"))))
-        for (draft in listOf(before.copy(text = "in progress"), before.copy(delivery = "uncertain"),
+        for (draft in listOf(before.copy(text = "in progress"), before.copy(text = " "), before.copy(delivery = "uncertain"),
             before.copy(queued = listOf(first.copy(remoteId = "remote"))),
             before.copy(queued = listOf(first.copy(error = "rejected"), next))))
             check(initial.copy(drafts = mapOf("A" to draft)))
+        // Failed checks must not consume the trigger. Only the later unblocked claim is valid.
+        assertEquals(first, ThreadQueue("A").claim(initial, "t1", local)?.item)
     }
 
     @Test fun timeoutsAndLateStorageFailuresNeverReturnAnAcceptedItemToTheQueue() {

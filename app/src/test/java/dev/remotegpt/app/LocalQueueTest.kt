@@ -44,6 +44,46 @@ class LocalQueueTest {
         assertEquals("unrelated draft", other.drafts.getValue("b").text)
     }
 
+    @Test fun sendFirstRebindsOnlyTheLiveFifoAndNeverTheSavedOne() {
+        val typed = state.copy(drafts = mapOf("a" to draft.copy(text = "send me first")))
+        assertNull(queue.claim(typed, "a", "one"))
+        val waiting = requireNotNull(queue.waitingAfter(typed, "a"))
+        assertNull(LocalQueue(sync).waitingAfter(typed, "a"))
+        queue.accepted(waiting, "two")
+        assertNull(queue.claim(state, "a", "one"))
+        val completed = state.copy(results = mapOf("a" to ResultReceipt("two", "completed")))
+        assertNotNull(queue.claim(completed, "a", "two"))
+        assertNull(queue.claim(completed, "a", "two"))
+        sync.closed("a")
+        sync.created("a")
+        assertNull(queue.waitingAfter(typed, "a"))
+    }
+
+    @Test fun completionBeforeAcknowledgementCanAdvanceExactlyOnceAfterPersistence() {
+        val owner = ThreadQueue("a")
+        val claimed = requireNotNull(owner.claim(state, "one", queue))
+        val pending = draft.beginQueuedSend(first)
+        val early = state.copy(results = mapOf("a" to ResultReceipt("two", "completed")),
+            drafts = mapOf("a" to pending))
+        assertNull(owner.claim(early, "two", queue))
+        queue.accepted(claimed.after, "two")
+        val accepted = pending.acceptQueuedSend(first, draft, first.input, "two")
+        val ready = early.copy(drafts = mapOf("a" to accepted))
+        queue.pause("a", "one") // A delayed failure must not cancel the new predecessor.
+        assertEquals(second, owner.claim(ready, "two", queue)?.item)
+        assertNull(owner.claim(ready, "two", queue))
+    }
+
+    @Test fun explicitInsertDuringReconnectCannotArmOldMessages() {
+        val waiting = requireNotNull(queue.waitingAfter(state, "a"))
+        sync.closed("a")
+        sync.created("a")
+        queue.accepted(waiting, "two")
+        val completed = state.copy(results = mapOf("a" to ResultReceipt("two", "completed")))
+        assertNull(queue.claim(completed, "a", "two"))
+        assertNull(queue.waitingAfter(completed, "a"))
+    }
+
     @Test fun readOnlyRetryAndConnectionReplacementNeverReplaySavedQueue() {
         val conflict = state.copy(threadProblems = mapOf("a" to ThreadProblem("locked", writerConflict = true)))
         assertNull(queue.claim(conflict, "a", "one"))

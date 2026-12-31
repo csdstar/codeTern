@@ -25,7 +25,7 @@ class InterruptedInputTest {
     }
 
     @Test fun modeSurvivesSubmissionStorageAndInterruptedEditing() {
-        val draft = Draft(text = "Plan this", mode = "plan")
+        val draft = Draft(text = "Plan this", mode = "plan", delivery = "sending", pendingId = "id")
         val sent = draft.acceptedSubmission(draft.input(), "turn", "id", edited = false)
         val restored = wireJson.decodeFromString<Draft>(wireJson.encodeToString(sent))
         assertEquals("plan", restored.mode)
@@ -107,11 +107,21 @@ class InterruptedInputTest {
 
     @Test fun ordinarySendPreservesQueuedInputs() {
         val queued = QueuedInput("queued-1", MessageInput("follow-up"))
-        val after = Draft(text = original.text, queued = listOf(queued))
+        val after = Draft(text = original.text, queued = listOf(queued), delivery = "sending", pendingId = "send")
             .acceptedSubmission(original, "turn", "send", edited = false)
         assertEquals(listOf(queued), after.queued)
         val restored = wireJson.decodeFromString<Draft>(wireJson.encodeToString(after))
         assertEquals(listOf(queued), restored.queued)
+    }
+
+    @Test fun delayedReceiptsCannotClearANewerComposerOrInterruptedEdit() {
+        val next = Draft(text = "replacement", delivery = "sending", pendingId = "new")
+        assertSame(next, next.acceptedSubmission(original, "old", "delayed", edited = false))
+        val edited = next.copy(edit = InterruptedInputEdit("edit", "turn", "prompt", original,
+            delivery = "sending", pendingId = "new-edit"))
+        assertSame(edited, edited.acceptedSubmission(original, "old", "new", edited = true))
+        val uncertain = next.copy(delivery = "uncertain")
+        assertSame(uncertain, uncertain.acceptedSubmission(original, "old", "new", edited = false))
     }
 
     @Test fun processDeathRestoresSendingRevisionAsUncertainWithoutChangingOtherDraft() {

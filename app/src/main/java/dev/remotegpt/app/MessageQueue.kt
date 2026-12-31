@@ -21,22 +21,14 @@ internal class ThreadQueue(private val thread: String) {
     val remote = Mutex()
     private var lastClaimedTurn: String? = null
 
-    data class Dispatch(val thread: String, val item: QueuedInput)
+    data class Dispatch(val thread: String, val item: QueuedInput, val after: LocalQueue.Trigger)
 
-    fun claim(ws: HostWorkspace, completedTurn: String): Dispatch? {
+    fun claim(ws: HostWorkspace, completedTurn: String, local: LocalQueue): Dispatch? {
         if (completedTurn.isBlank() || lastClaimedTurn == completedTurn) return null
-        val receipt = ws.results[thread] ?: return null
-        if (!receipt.completed(completedTurn)) return null
-        if (ws.conversations[thread]?.activeTurn != null || thread in ws.stoppingTurns ||
-            thread in ws.historySyncingThreads || thread in ws.threadProblems ||
-            thread in ws.archivingThreads || ws.selectedThread == thread && ws.loadingHistory) return null
-        if (ws.threads.any { it.id == thread && it.archived } ||
-            ws.selectedSummary?.let { it.id == thread && it.archived } == true) return null
-        val draft = ws.drafts[thread] ?: return null
-        if (!draft.canReceiveQueuedInput() || draft.queued.any { it.remoteId != null }) return null
-        val item = draft.queued.firstOrNull()?.takeIf { it.error == null } ?: return null
+        // Consume the live trigger only after every eligibility check succeeds.
+        val after = local.claim(ws, thread, completedTurn) ?: return null
         lastClaimedTurn = completedTurn
-        return Dispatch(thread, item)
+        return Dispatch(thread, ws.drafts.getValue(thread).queued.first(), after)
     }
 }
 

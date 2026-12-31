@@ -6,6 +6,32 @@ import org.junit.jupiter.api.Test
 import kotlin.test.*
 
 class SessionSyncTest {
+    @Test fun pendingWritesRequireTheSameLiveSubscriptionEvenAfterReattachment() {
+        val sync = SessionSync()
+        sync.created("a")
+        val version = sync.subscriptionVersion("a")
+        assertTrue(sync.canSend("a", version))
+        sync.closed("a")
+        assertFalse(sync.canSend("a", version))
+        sync.created("a")
+        assertFalse(sync.canSend("a", version))
+        assertTrue(sync.canSend("a", sync.subscriptionVersion("a")))
+    }
+
+    @Test fun legacyFirstMessageRequiresLiveEmptyVerificationAndNeverPermitsOtherWrites() {
+        val sync = SessionSync()
+        val version = sync.subscriptionVersion("a")
+        assertFalse(sync.canSend("a", version, firstMessage = true))
+        sync.verifiedEmpty("a", version)
+        assertFalse(sync.isSubscribed("a"))
+        assertFalse(sync.canSend("a", version))
+        assertTrue(sync.canSend("a", version, firstMessage = true))
+        assertFalse(SessionSync().canSend("a", version, firstMessage = true))
+        sync.closed("a")
+        sync.verifiedEmpty("a", version)
+        assertFalse(sync.canSend("a", sync.subscriptionVersion("a"), firstMessage = true))
+    }
+
     @Test fun `concurrent opens and repeated navigation reuse a subscription and snapshot`() = runTest {
         val sync = SessionSync()
         var subscriptions = 0

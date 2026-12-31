@@ -21,7 +21,9 @@ internal class LocalQueue(private val sessions: SessionSync) {
 
     fun remove(id: String) { pending.remove(id) }
 
-    fun pause(thread: String) { pending.entries.removeAll { it.value.thread == thread } }
+    fun pause(thread: String, turn: String? = null) {
+        pending.entries.removeAll { it.value.thread == thread && (turn == null || it.value.turn == turn) }
+    }
 
     /** Check both after history synchronization and after persisting the delivery fence. */
     fun ready(ws: HostWorkspace, after: Trigger): Boolean {
@@ -29,21 +31,29 @@ internal class LocalQueue(private val sessions: SessionSync) {
         val receipt = ws.results[thread] ?: return false
         return trigger(thread, after.turn) == after && ws.connection == ConnectionStatus.ONLINE &&
             receipt.turnId == after.turn && receipt.status == "completed" &&
-            thread !in ws.threadProblems && thread !in ws.stoppingTurns &&
+            thread !in ws.threadProblems && thread !in ws.stoppingTurns && thread !in ws.archivingThreads &&
+            ws.threads.none { it.id == thread && it.archived } &&
+            ws.selectedSummary?.let { it.id == thread && it.archived } != true &&
             thread !in ws.historySyncingThreads && thread !in ws.attentionSyncingThreads &&
             (ws.selectedThread != thread || (!ws.loadingHistory && sessions.isCurrent(thread))) &&
             ws.conversations[thread]?.activeTurn == null &&
             ws.approvals.none { it.request.threadId == thread } && ws.pendingQuestions.none { it.request.threadId == thread }
     }
 
-    fun claim(ws: HostWorkspace, thread: String, completed: String): Trigger? {
+    /** Sending the typed draft first moves an existing live FIFO to the accepted turn.
+     * Never create a new trigger from history or from an older connection's saved queue. */
+    fun waitingAfter(ws: HostWorkspace, thread: String): Trigger? {
         val draft = ws.drafts[thread] ?: return null
         if (draft.delivery != "draft" || draft.pendingId != null || draft.edit != null ||
-            draft.text.isNotBlank() || draft.attachments.isNotEmpty() || draft.queued.any { it.remoteId != null }) return null
+            draft.queued.any { it.remoteId != null }) return null
         val head = draft.queued.firstOrNull()?.takeIf { it.error == null } ?: return null
-        val after = pending[head.id] ?: return null
-        if (thread != after.thread || completed != after.turn || !ready(ws, after)) return null
-        pending.remove(head.id)
+        return pending[head.id]?.takeIf { it.thread == thread && ready(ws, it) }
+    }
+
+    fun claim(ws: HostWorkspace, thread: String, completed: String): Trigger? {
+        val draft = ws.drafts[thread]?.takeIf { it.canReceiveQueuedInput() } ?: return null
+        val after = waitingAfter(ws, thread)?.takeIf { it.turn == completed } ?: return null
+        pending.remove(draft.queued.first().id)
         return after
     }
 
