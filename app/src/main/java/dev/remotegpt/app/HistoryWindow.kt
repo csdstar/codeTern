@@ -10,6 +10,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
+/** Revalidate a nearby reading position in the same request. A deep scroll or
+ * an unknown anchor never turns an automatic reconnect into a bulk download. */
+internal fun Conversation.initialPageLimit(readingTurn: String?): Int {
+    if (readingTurn == null) return 4
+    val index = historyTurns.indexOfLast { it.id == readingTurn }
+    if (index < 0) return 4
+    val distance = historyTurns.size - index
+    return if (distance in 5..16) (distance + 2).coerceAtMost(16) else 4
+}
+
 internal data class HistoryPage(val body: Conversation, val verified: Boolean = false)
 
 /** Belongs to exactly one connection. No cursor or subscription proof survives replacement. */
@@ -74,6 +84,7 @@ internal class HistoryWindow(private val api: CodexApi) {
 
     suspend fun read(
         cached: Conversation, append: Boolean, observing: Boolean, polling: Boolean, full: Boolean,
+        readingTurn: String? = null,
     ): HistoryPage {
         val id = cached.threadId
         val before = proofs.remove(id)
@@ -82,11 +93,12 @@ internal class HistoryWindow(private val api: CodexApi) {
             if (after != null && Timeline.canReuse(cached, before, before.itemsRevision, after))
                 return HistoryPage(after, verified = true)
         }
+        val latest = if (append || polling) 4 else cached.initialPageLimit(readingTurn)
         val whole = full && append
         val raw = when {
             whole -> api.history(id, cached.nextCursor, limit = 2)
-            observing -> api.savedHistory(id, cached, append, polling, summary = true)
-            else -> api.historySummary(id, if (append) cached.nextCursor else null, limit = if (append) 8 else 4,
+            observing -> api.savedHistory(id, cached, append, polling, summary = true, latestLimit = latest)
+            else -> api.historySummary(id, if (append) cached.nextCursor else null, limit = if (append) 8 else latest,
                 allowFullFallback = !polling)
         }
         return HistoryPage(parse(id, raw, summary = !whole))

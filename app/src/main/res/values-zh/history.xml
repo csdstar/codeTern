@@ -17,4 +17,8 @@
     <string name="history_truncated">本地仅保留部分历史 · 联网后可补齐</string>
     <string name="history_account_unverified">暂时无法核实 Codex 账户。可继续阅读本地记录，请重新连接后再发送。</string>
     <string name="history_account_changed">Codex 账户已变更，正在重新连接以核对当前身份。</string>
+    <string name="history_anchor_earlier">上次读到的位置在更早的记录中</string>
+    <string name="history_return_to_anchor">回到上次位置</string>
+    <string name="history_anchor_gone">在当前历史中未找到上次阅读的轮次。</string>
+    <string name="history_bulk_limit">会话较大，已暂停批量加载以节省内存。仍可逐页查看，或单独加载输出。</string>
 </resources>

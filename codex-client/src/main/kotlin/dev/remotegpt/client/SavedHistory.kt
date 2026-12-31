@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
  * A different turn or missing baseline needs the usual page so we can reconcile earlier messages. */
 suspend fun CodexApi.savedHistory(
     thread: String, current: Conversation, append: Boolean, polling: Boolean, summary: Boolean = false,
+    latestLimit: Int = 4,
 ): JsonObject {
     require(current.threadId == thread)
     val last = current.historyTurns.lastOrNull()?.id ?: current.items.lastOrNull()?.turnId
@@ -24,7 +25,7 @@ suspend fun CodexApi.savedHistory(
             (emptyKnown || latest.array("items").isNotEmpty()) &&
             (!hasOlder || !one.string("nextCursor").isNullOrBlank())) return one
     }
-    val page = if (summary) historySummary(thread, cursor, limit = if (append) 8 else 4, allowFullFallback = !polling)
+    val page = if (summary) historySummary(thread, cursor, limit = if (append) 8 else latestLimit.coerceIn(4, 16), allowFullFallback = !polling)
         else history(thread, cursor)
     // A missing body is not an authoritative deletion of the cached conversation.
     val turns = page["data"] as? JsonArray ?: error("Missing saved turns")

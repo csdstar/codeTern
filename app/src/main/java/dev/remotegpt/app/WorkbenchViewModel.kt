@@ -285,6 +285,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun message(text: String?) { mutable.update { it.copy(message = text) } }
     fun selectTab(tab: WorkspaceTab) {
         if (state.value.workspace.selectedProject == null) return
+        if (tab != WorkspaceTab.SESSIONS) state.value.activeHost?.let(::cancelPageReads)
         mutable.update { it.copy(tab = tab) }
         if (tab == WorkspaceTab.SESSIONS) state.value.activeHost?.let(::wakeObserver)
         if (tab == WorkspaceTab.FILES && state.value.workspace.files.isEmpty()) listFiles()
@@ -469,7 +470,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun theme(value: String) { launchStorage { app.settings.theme(value) } }
     fun terminalFontSize(value: Float) { launchStorage { app.settings.terminalFontSize(value) } }
     fun terminalExtraKeys(value: Boolean) { launchStorage { app.settings.terminalExtraKeys(value) } }
+    private fun cancelPageReads(host: String) {
+        runtimes[host]?.detailReads?.values?.toList()?.forEach { it.cancel() }
+    }
+
     fun selectHost(id: String) {
+        state.value.activeHost?.takeUnless { it == id }?.let(::cancelPageReads)
         mutable.update { it.copy(activeHost = id, tab = WorkspaceTab.SESSIONS) }
         wakeObserver(id)
         launchStorage { app.settings.activeHost(id) }
@@ -951,6 +957,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun onBackground() {
         foreground = false
+        runtimes.keys.toList().forEach(::cancelPageReads)
         visible.value = false
         backgroundRelease.update(connectionActive)
         runtimes.values.forEach { it.syncWake.trySend(Unit) }
@@ -2248,7 +2255,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 // Older reads must never turn an unverified cursor into a new latest-page baseline.
                 if (more && (!append || current.nextCursor == null)) return@history false
                 val beforeReceipt = ui(host).results[thread]
-                val response = rt.historyWindow.read(current, append, observing, polling, full)
+                val position = if (reset && ui(host).selectedThread == thread) ui(host).readingAnchors[thread]?.turnId else null
+                val response = rt.historyWindow.read(current, append, observing, polling, full, position)
                 rt.rpc.awaitEventsApplied()
                 if (!currentAccess()) return@history false
                 val page = response.body
@@ -2291,7 +2299,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     if (!polling && latest?.summary == true &&
                         latest.status in setOf("inProgress", "failed", "interrupted")) recoverDetails = latest.id
                 }
-                persistConversation(host, thread, immediate = page.activeTurn == null)
+                persistConversation(host, thread, immediate = !append && page.activeTurn == null)
                 timing(if (append) "history_older" else "history_latest", started)
                 true
             }
@@ -2342,6 +2350,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     /** One owner per thread. A user can cancel a large download between pages or during an RPC. */
     private fun readHistory(
         host: String, thread: String, request: DetailRequest? = null, full: Boolean = false, automatic: Boolean = false,
+        locate: ReadingAnchor? = null,
     ) {
         val rt = runtimes[host] ?: return
         val subscription = rt.sessions.subscriptionVersion(thread)
@@ -2350,7 +2359,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         fun valid(): Boolean {
             val ws = ui(host)
             return runtimes[host] === rt && ws.connection == ConnectionStatus.ONLINE && rt.rpc.isConnected &&
-                state.value.activeHost == host && ws.selectedThread == thread && thread !in ws.staleHistory &&
+                state.value.chatVisible(host, foreground) && ws.selectedThread == thread && thread !in ws.staleHistory &&
+                (locate == null || ws.readingAnchors[thread] == locate) &&
                 generation == historyEpochs[host] && observer == ws.observing(thread) &&
                 subscription == rt.sessions.subscriptionVersion(thread) && rt.historyWindow.sameGeneration(thread, subscription)
         }
@@ -2361,7 +2371,22 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 val cursors = mutableSetOf<String>()
                 while (isActive && valid()) {
                     val current = ui(host).conversations[thread] ?: break
+                    if (locate != null && current.historyTurns.any { it.id == locate.turnId }) break
                     val next = if (full) current.nextDetail() else request
+                    if (next == null && current.nextCursor == null) {
+                        if (locate != null) message(tr(R.string.history_anchor_gone))
+                        break
+                    }
+                    if (full || locate != null) {
+                        val withinBudget = withContext(Dispatchers.Default) {
+                            current.withinBulkBudget(java.lang.Runtime.getRuntime().maxMemory())
+                        }
+                        if (!valid()) break
+                        if (!withinBudget) {
+                            message(tr(R.string.history_bulk_limit))
+                            break
+                        }
+                    }
                     update(host) { ws -> ws.copy(loadingDetails = ws.loadingDetails + (thread to next?.turn.orEmpty()),
                         loadingFullHistory = if (full) ws.loadingFullHistory + thread else ws.loadingFullHistory) }
                     if (next != null) {
@@ -2373,7 +2398,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         synchronizeHistory(host, thread, rt, more = true, observing = observer, full = full)
                         if (ui(host).conversations[thread]?.nextCursor == cursor) break
                     }
-                    if (!full) break
+                    if (!full && locate == null) break
                     yield()
                 }
             } catch (e: Exception) {
@@ -2401,6 +2426,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val thread = ui(host).selectedThread ?: return
         val request = ui(host).conversations[thread]?.detailRequest(turn, item) ?: return
         readHistory(host, thread, request)
+    }
+
+    internal fun locateReadingPosition() {
+        val host = state.value.activeHost ?: return
+        val thread = ui(host).selectedThread ?: return
+        val anchor = ui(host).readingAnchors[thread]?.takeIf { !it.turnId.isNullOrBlank() } ?: return
+        readHistory(host, thread, locate = anchor)
     }
 
     fun loadOlder(full: Boolean = false) {

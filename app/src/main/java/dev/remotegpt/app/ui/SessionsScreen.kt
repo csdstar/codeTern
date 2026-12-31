@@ -156,6 +156,8 @@ import dev.remotegpt.client.*
     val busyTurn = ws.loadingDetails[thread]
     val full = thread in ws.loadingFullHistory
     val historyReady = outputConnected && !cached && !outputSyncing && (problem == null || observing)
+    val missingPosition = !cached && earlier && savedAnchor?.turnId != null &&
+        headers.none { it.id == savedAnchor.turnId }
     val historyActions = HistoryActions(historyReady, busyTurn) { turn, item ->
         followingLatest = false
         vm.loadTurnDetails(turn, item)
@@ -303,12 +305,12 @@ import dev.remotegpt.client.*
     val host = state.activeHost.orEmpty()
     val firstRow = rows.firstOrNull()?.key
     val parsing = assistantItems.any { it.identityKey !in markdownBlocks }
-    LaunchedEffect(thread, firstRow, savedAnchor, parsing, cached, ws.loadingHistory) {
+    LaunchedEffect(thread, firstRow, savedAnchor, parsing, cached, ws.loadingHistory, missingPosition) {
         if (!restoringAnchor || rows.isEmpty() || userScrolling) return@LaunchedEffect
         if (savedAnchor != null) {
             followingLatest = false
             val index = rows.resolveAnchor(savedAnchor, parsing)
-            if (index < 0 && (parsing || ws.loadingHistory || cached)) return@LaunchedEffect
+            if (index < 0 && (parsing || ws.loadingHistory || cached || missingPosition)) return@LaunchedEffect
             if (index >= 0) {
                 withFrameNanos { }
                 if (!userScrolling && restoringAnchor) listState.scrollToItem(rowsOffset + index,
@@ -428,15 +430,23 @@ import dev.remotegpt.client.*
                 dock = {
                     if (editingQuestion == null) {
                         val backdrop = MaterialTheme.colorScheme.surface
-                        if (full || cached) Row(Modifier.fillMaxWidth().background(backdrop).padding(horizontal = 12.dp),
+                        if (full || cached || missingPosition) Row(Modifier.fillMaxWidth().background(backdrop).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(tr(when {
                                 full -> R.string.history_loading_all
+                                missingPosition && busyTurn == "" -> R.string.history_fetching
+                                missingPosition -> R.string.history_anchor_earlier
                                 state.conversation?.historyTruncated == true -> R.string.history_truncated
                                 else -> R.string.history_local
                             }), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (full) TextButton(onClick = vm::cancelHistoryLoad) { Text(tr(R.string.history_cancel)) }
+                            if (full || missingPosition && busyTurn == "") {
+                                TextButton(onClick = vm::cancelHistoryLoad) { Text(tr(R.string.history_cancel)) }
+                            } else if (missingPosition) TextButton(enabled = historyReady && busyTurn == null, onClick = {
+                                followingLatest = false
+                                restoringAnchor = true
+                                vm.locateReadingPosition()
+                            }) { Text(tr(R.string.history_return_to_anchor)) }
                         }
                         CodexStatusChip(state, onClick = { showStatus = true },
                             modifier = Modifier.background(backdrop, MaterialTheme.shapes.large))
@@ -541,7 +551,7 @@ import dev.remotegpt.client.*
                             TimelineCard(row.item, vm::previewImage, imagePreviews = ws.imagePreviews,
                                 imageLoading = ws.imageLoading, onLoadImage = vm::loadImagePreview, questionContent = {
                                     AsyncQuestionContent(row, active, draft.asyncQuestions,
-                                        enabled = outputConnected && !outputSyncing && problem == null && thread in ws.drafts &&
+                                        enabled = outputConnected && !cached && !outputSyncing && problem == null && thread in ws.drafts &&
                                             thread !in ws.stoppingTurns && thread !in ws.archivingThreads,
                                         onEditing = { questionFocus(row.key, it) },
                                         onUnlock = { batch, id -> vm.unlockAsyncAnswer(host, thread, batch, id) },
@@ -588,7 +598,7 @@ import dev.remotegpt.client.*
                 RiseIn(!selection.active && !followingLatest && !nearBottom && timeline.isNotEmpty(),
                     Modifier.align(Alignment.BottomEnd).padding(bottom = dockHeight).padding(12.dp)) {
                     FilledTonalButton(
-                        onClick = { userScrolling = false; followingLatest = true },
+                        onClick = { userScrolling = false; restoringAnchor = false; followingLatest = true },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Icon(WorkbenchIcons.ExpandMore, null, Modifier.size(18.dp))

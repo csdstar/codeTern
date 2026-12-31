@@ -8,6 +8,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HistoryWindowTest {
+    @Test fun firstPageRemainsSmallAndADeepAnchorRequiresExplicitPaging() {
+        val base = Conversation("t", historyTurns = List(80) { HistoryTurn("t-$it", "completed", true) })
+        assertEquals(4, base.initialPageLimit(null))
+        assertEquals(4, base.initialPageLimit("t-79"))
+        assertEquals(4, base.initialPageLimit("t-76"))
+        assertEquals(7, base.initialPageLimit("t-75"))
+        assertEquals(16, base.initialPageLimit("t-64"))
+        assertEquals(4, base.initialPageLimit("t-63"))
+        assertEquals(4, base.initialPageLimit("removed"))
+        assertTrue(base.withinBulkBudget(64L shl 20))
+        val large = base.copy(items = List(8) { TimelineItem("i-$it", "t-$it", "agentMessage", "a".repeat(550_000)) })
+        assertFalse(large.withinBulkBudget(48L shl 20))
+        assertTrue(large.withinBulkBudget(256L shl 20))
+    }
+
+    @Test fun recheckingAnAnchorUsesSummariesOnlyForOwnersAndObservers() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            val cached = Timeline.history("t", fixture(true), summary = true).copy(
+                historyTurns = List(12) { HistoryTurn("t-$it", "completed", true) })
+            mock.page = fixture(true)
+            for (observe in listOf(true, false)) window.read(cached, false, observe, false, false, "t-3")
+            assertEquals(listOf("11", "11"), mock.sent.map { it.obj("params").string("limit") })
+            assertTrue(mock.sent.all {
+                it.string("method") == "thread/turns/list" && it.obj("params").string("itemsView") == "summary"
+            })
+        }
+    }
+
     private class Replies : MessageTransport {
         lateinit var incoming: (String) -> Unit
         val sent = mutableListOf<JsonObject>()

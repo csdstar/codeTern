@@ -17,4 +17,8 @@
     <string name="history_truncated">Some history is available offline · sync to see more</string>
     <string name="history_account_unverified">Unable to verify the Codex account. Local history is offline. Reconnect before sending.</string>
     <string name="history_account_changed">The Codex account changed. Reconnect to confirm the active account.</string>
+    <string name="history_anchor_earlier">Your reading position is on an earlier page.</string>
+    <string name="history_return_to_anchor">Find position</string>
+    <string name="history_anchor_gone">The saved turn is no longer in this history.</string>
+    <string name="history_bulk_limit">Bulk loading paused for memory safety. Read earlier pages or individual outputs separately.</string>
 </resources>

@@ -42,7 +42,7 @@ private fun JsonElement.payloadChars(depth: Int = 0): Long = when {
     else -> MAX_CACHE_CHARS + 1
 }
 
-private fun TimelineItem.payloadChars(): Long {
+internal fun TimelineItem.payloadChars(): Long {
     val command = commandExecution
     val tool = dynamicToolCall
     return text.length.toLong() + id.length + turnId.length + kind.length + executionStatus.orEmpty().length +

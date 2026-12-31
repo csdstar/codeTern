@@ -1,6 +1,7 @@
 package dev.remotegpt.app
 
 import dev.remotegpt.client.Conversation
+import dev.remotegpt.app.data.payloadChars
 
 /** Budgets inactive history only; active work and unsent drafts must never be discarded. */
 internal class ConversationMemoryBudget {
@@ -18,12 +19,18 @@ internal class ConversationMemoryBudget {
             } else false
         }
     }
-    private fun size(c: Conversation): Long = c.items.sumOf { item ->
-        128L + item.text.length + item.imagePaths.sumOf { it.length.toLong() } +
-            (item.commandExecution?.command?.length ?: 0) + (item.commandExecution?.workingDirectory?.length ?: 0) +
-            (item.dynamicToolCall?.let { call -> call.tool.length.toLong() + (call.namespace?.length ?: 0) +
-                call.arguments.toString().length + call.contentItems.orEmpty().sumOf { it.toString().length.toLong() } } ?: 0L) +
-            item.fileEdits.sumOf { it.path.length.toLong() + it.diff.length } +
-            item.questions.sumOf { it.title.length.toLong() + it.options.sumOf { option -> option.length.toLong() } }
+    private fun size(c: Conversation) = c.items.sumOf { 128L + it.payloadChars() }
+}
+
+/** Bound automatic multi-page reads without removing visible turns. Leave headroom for
+ * transport strings, parsed JSON, Markdown spans, Compose and other active workspaces.
+ * A user can always request a single page or a single saved output independently. */
+internal fun Conversation.withinBulkBudget(maxHeap: Long): Boolean {
+    val allowance = (maxHeap / 12).coerceIn(4L shl 20, 24L shl 20)
+    var used = historyTurns.size * 160L
+    for (item in items) {
+        used += 384L + item.payloadChars()
+        if (used >= allowance) return false
     }
+    return used < allowance
 }
