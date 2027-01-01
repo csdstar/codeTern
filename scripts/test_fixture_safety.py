@@ -2,7 +2,7 @@ import io
 import unittest
 from cleanup_test_threads import identified
 from codex_fixture import require_fixture
-from ssh_fixture import NON_PTY_CASES, TRANSPORT_CASES, jvm_selectors, verify_transport_report
+from ssh_fixture import ALL_SSH_CASES, NON_PTY_CASES, TRANSPORT_CASES, jvm_selectors, verify_transport_report
 
 
 class FixtureSafetyTest(unittest.TestCase):
@@ -27,6 +27,20 @@ class FixtureSafetyTest(unittest.TestCase):
                         report(cases[:-1] + ["unrelated"])]:
             with self.assertRaises(RuntimeError):
                 verify_transport_report(invalid, TRANSPORT_CASES)
+
+    def test_full_ssh_run_must_exercise_lost_ack_and_all_transport_cases(self):
+        def report(exclude=None, skip=None):
+            body = ''.join(f'<testcase name="{name.rstrip("*")}()">' +
+                           ('<skipped/>' if name == skip else '') + '</testcase>'
+                           for name in ALL_SSH_CASES if name != exclude)
+            return io.StringIO(f'<testsuite>{body}</testsuite>')
+
+        verify_transport_report(report(), ALL_SSH_CASES)
+        for test in ("lost permission acknowledgement*", "project PTY starts*"):
+            with self.assertRaises(RuntimeError):
+                verify_transport_report(report(exclude=test), ALL_SSH_CASES)
+            with self.assertRaises(RuntimeError):
+                verify_transport_report(report(skip=test), ALL_SSH_CASES)
 
     def test_tmp_alone_never_identifies_a_test(self):
         row = dict(cwd='/tmp', model_provider='openai', archived=1, first_user_message='', tokens_used=0)

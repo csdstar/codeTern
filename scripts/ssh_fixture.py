@@ -19,6 +19,10 @@ from codex_fixture import isolated_codex, require_fixture
 
 NON_PTY_CASES = ("SFTP uploads*", "SFTP creates*", "wrong private key passphrase*", "host key rejection*")
 TRANSPORT_CASES = NON_PTY_CASES + ("project PTY starts*",)
+ALL_SSH_CASES = TRANSPORT_CASES + (
+    "two SSH hops carry*", "lost permission acknowledgement*", "missing custom control socket*",
+    "default socket setup*", "PTY can run commands*", "encrypted OpenSSH Ed25519*",
+)
 
 
 def jvm_selectors(cases):
@@ -35,7 +39,7 @@ def verify_transport_report(report, expected):
     if (not expected or len(cases) != len(expected)
             or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error"))
             or any(sum(fnmatchcase(name, pattern) for name in names) != 1 for pattern in expected)):
-        raise RuntimeError("Expected all SSH transport tests to run and pass")
+        raise RuntimeError("Expected every selected SSH integration test to run and pass exactly once")
 
 
 def permission_thread(fixture):
@@ -164,9 +168,8 @@ if __name__ == "__main__":
             subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test",
                             *jvm_selectors(selected), "--rerun" if args.transport_only else "--rerun-tasks"],
                            env=env, check=True)
-            if args.transport_only:
-                verify_transport_report("codex-client/build/test-results/test/TEST-dev.remotegpt.client.SshIntegrationTest.xml",
-                                        selected)
+            verify_transport_report("codex-client/build/test-results/test/TEST-dev.remotegpt.client.SshIntegrationTest.xml",
+                                    selected or ALL_SSH_CASES)
         else:
             subprocess.run([sys.executable, "scripts/probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"], "--exercise"], check=True)
             subprocess.run([sys.executable, "scripts/question_probe.py", "--ssh-config", fixture["config"], "--codex", fixture["codex"]], check=True)
