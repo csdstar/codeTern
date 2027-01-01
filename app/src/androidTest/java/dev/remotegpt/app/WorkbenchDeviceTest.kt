@@ -13,6 +13,7 @@ import dev.remotegpt.app.data.HostProfileBackup
 import dev.remotegpt.client.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.jsonObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -171,9 +172,14 @@ class WorkbenchDeviceTest {
             override suspend fun keyboard(prompt: KeyboardPrompt): List<String> = error("Unexpected keyboard prompt")
         }
         SshConnection.connect(profile, prompts).use { ssh ->
-            assertTrue(Regex("\\\"appServerVersion\\\"\\s*:\\s*\\\"0\\.\\d+\\.\\d+\\\"").containsMatchIn(ssh.version()))
+            val info = wireJson.parseToJsonElement(ssh.version()).jsonObject
+            val version = checkNotNull(info.string("appServerVersion"))
+            assertTrue(CodexCompatibility.isSupported(version))
+            assertEquals(version, CodexCompatibility.versionText(version))
             RpcClient(ProxyTransport(ssh)).use { rpc ->
-                assertNotNull(rpc.connect().string("userAgent"))
+                val initialized = rpc.connect()
+                assertNotNull(initialized.string("userAgent"))
+                assertEquals(version, CodexCompatibility.versionText(CodexCompatibility.reportedServerVersion(initialized)))
                 assertNotNull(rpc.request("thread/loaded/list")["data"])
             }
             val files = RemoteFiles(ssh)
