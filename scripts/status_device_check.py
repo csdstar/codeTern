@@ -7,6 +7,9 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
+import socket
+import socketserver
 import subprocess
 import threading
 import time
@@ -74,13 +77,73 @@ class DelayedAnswer(ModelFixture):
 
 
 @contextlib.contextmanager
-def delayed_model():
+def delayed_model(fixture):
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), DelayedAnswer) as model:
         threading.Thread(target=model.serve_forever, daemon=True).start()
         try:
-            yield model
+            yield model, fixture["ports"][-1]
         finally:
             model.shutdown()
+
+
+@contextlib.contextmanager
+def reader_link(port):
+    """Cut only the reader's SSH stream. The second stream carries the test barriers."""
+    online = threading.Event()
+    online.set()
+    lock = threading.Lock()
+    first = None
+    dropped = False
+    totals = {"open": 0, "reconnect": 0}
+
+    class Relay(socketserver.BaseRequestHandler):
+        def handle(self):
+            nonlocal first
+            with lock:
+                # Count only encrypted stream lengths, excluding the barrier connection.
+                phase = "reconnect" if dropped else None
+                if first is None:
+                    first, phase = self.request, "open"
+            if not online.wait(30):
+                return
+            with socket.create_connection(("127.0.0.1", port)) as remote:
+                streams = {self.request: remote, remote: self.request}
+                try:
+                    while True:
+                        for source in select.select(list(streams), [], [])[0]:
+                            data = source.recv(65536)
+                            if not data:
+                                return
+                            streams[source].sendall(data)
+                            if phase:
+                                with lock:
+                                    totals[phase] += len(data)
+                except ConnectionError:
+                    return  # A dropped stream is part of this test.
+
+    def disconnect():
+        nonlocal dropped
+        with lock:
+            if first is None or dropped:
+                raise RuntimeError("No active test reader")
+            dropped = True
+            online.clear()
+            first.shutdown(socket.SHUT_RDWR)
+
+    def report():
+        with lock:
+            print("Reader SSH bytes including setup", dict(totals), flush=True)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Relay) as relay:
+        relay.daemon_threads = True
+        task = threading.Thread(target=relay.serve_forever, daemon=True)
+        task.start()
+        try:
+            yield relay.server_address[1], disconnect, online.set, report
+        finally:
+            online.set()
+            relay.shutdown()
+            task.join()
 
 
 @contextlib.contextmanager
@@ -121,16 +184,21 @@ def writer_model(fixture):
             reply(writer, thread, ids[-1], 8)
             assert model.reached.get(timeout=20) == 9
             wait_for('observer-second')
+            disconnect()
+            wait_for('observer-offline')
             model.release[9].set()
             completed(writer, ids[-1])
+            reconnect()
             wait_for('observer-final')
+            report()
             assert model.requests == 10 and model.reached.empty()
         (root / 'observer-released').touch()
 
-    with model_server() as model, ThreadPoolExecutor(max_workers=1) as worker:
+    with reader_link(fixture["ports"][-1]) as (port, disconnect, reconnect, report), \
+            model_server() as model, ThreadPoolExecutor(max_workers=1) as worker:
         task = worker.submit(serve, model)
         try:
-            yield model
+            yield model, port
             task.result(timeout=10)
         finally:
             stop.set()
@@ -145,16 +213,16 @@ def main():
     case = os.environ.get('DEVICE_TEST_CLASS', 'dev.remotegpt.app.SessionStatusDeviceTest')
     observer = case.split('#')[0] == 'dev.remotegpt.app.WriterSyncDeviceTest'
     with servers(model_provider="remote_gpt_status_fixture") as fixture, \
-            (writer_model(fixture) if observer else delayed_model()) as model:
+            (writer_model(fixture) if observer else delayed_model(fixture)) as (model, port):
         subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'mkdir', '-p', 'files'], check=True)
         subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'sh', '-c', "'cat > files/device-test-key'"],
                        input=Path(fixture['encrypted_ed25519']).read_bytes(), check=True)
         try:
-            subprocess.run(adb + ['reverse', f'tcp:{fixture["ports"][-1]}', f'tcp:{fixture["ports"][-1]}'], check=True)
+            subprocess.run(adb + ['reverse', f'tcp:{port}', f'tcp:{port}'], check=True)
             result = subprocess.run(adb + ['shell', 'am', 'instrument', '-w', '-r',
                 '-e', 'class', case,
                 '-e', 'statusFixturePort', str(model.server_port),
-                '-e', 'fixtureRoot', fixture['root'], '-e', 'sshPort', str(fixture['ports'][-1]), '-e', 'sshHost', '127.0.0.1',
+                '-e', 'fixtureRoot', fixture['root'], '-e', 'sshPort', str(port), '-e', 'sshHost', '127.0.0.1',
                 '-e', 'sshUser', getpass.getuser(), '-e', 'fingerprint', fixture['fingerprint'],
                 '-e', 'codexPath', fixture["codex"], QA_INSTRUMENTATION],
                 text=True, capture_output=True, timeout=180)
@@ -163,7 +231,7 @@ def main():
                     'INSTRUMENTATION_STATUS_CODE: 0' not in result.stdout:
                 raise SystemExit('Status synchronization verification failed')
         finally:
-            subprocess.run(adb + ['reverse', '--remove', f'tcp:{fixture["ports"][-1]}'], check=False)
+            subprocess.run(adb + ['reverse', '--remove', f'tcp:{port}'], check=False)
             subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'rm', '-f', 'files/device-test-key'], check=False)
 
 

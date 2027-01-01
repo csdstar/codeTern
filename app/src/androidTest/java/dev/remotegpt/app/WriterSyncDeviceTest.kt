@@ -80,8 +80,25 @@ class WriterSyncDeviceTest {
                 assertEquals(2, tools().map { it.id }.distinct().size)
                 assertTrue(tools().all { it.turnId == first.turnId && it.dynamicToolCall?.success == true })
                 assertEquals(prior + 1, count("thread/resume"))
+                val beforeLoss = items().map { it.id }
+                val lossAt = android.os.SystemClock.elapsedRealtime()
                 signal("second")
-                compose.waitUntil(30_000) { idle() && items().lastOrNull()?.text == "Reply 7" }
+                // The fixture drops our SSH stream and holds the next connection until
+                // we acknowledge the offline state. The writer completes during this gap.
+                compose.waitUntil(20_000) { ws().connection != ConnectionStatus.ONLINE }
+                val detectedAt = android.os.SystemClock.elapsedRealtime()
+                assertTrue(ws().observing(thread))
+                assertEquals(thread, ws().selectedThread)
+                assertEquals(beforeLoss, items().map { it.id })
+                assertEquals("Do not send", vm.state.value.draft.text)
+                assertEquals(prior + 1, count("thread/resume"))
+                signal("offline")
+                compose.waitUntil(50_000) {
+                    ws().connection == ConnectionStatus.ONLINE && idle() && items().lastOrNull()?.text == "Reply 7"
+                }
+                val restoredAt = android.os.SystemClock.elapsedRealtime()
+                println("Reader recovery detected_ms=${detectedAt - lossAt} ready_ms=${restoredAt - lossAt}")
+                assertEquals(beforeLoss, items().take(beforeLoss.size).map { it.id })
                 assertReadOnly()
                 assertEquals("completed", ws().results[thread]?.status)
                 assertEquals(listOf("userMessage", "dynamicToolCall", "dynamicToolCall", "agentMessage"),
