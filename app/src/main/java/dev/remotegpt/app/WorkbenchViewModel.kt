@@ -1252,6 +1252,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         is RpcException -> when (restoreFailure(e)) {
             RestoreFailure.WRITER -> tr(R.string.ui_thread_active_writer)
             RestoreFailure.MISSING -> tr(R.string.ui_thread_unavailable_detail)
+            RestoreFailure.PROVIDER -> tr(R.string.session_provider_missing)
             RestoreFailure.PROTOCOL -> tr(R.string.session_protocol) + " (${e.code}) " + e.message.orEmpty().take(240)
             else -> e.message.orEmpty().take(500)
         }
@@ -2071,7 +2072,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val writerConflict = category == RestoreFailure.WRITER
         if (!writerConflict && ui(host).observing(thread)) {
             // A failed manual retry is not evidence that the writer was released.
-            message(if (unavailable) errorText(error) else tr(R.string.observer_retry_failed))
+            message(when {
+                category == RestoreFailure.PROVIDER -> tr(R.string.session_provider_missing)
+                unavailable -> errorText(error)
+                else -> tr(R.string.observer_retry_failed)
+            })
             record("writer_retry_failed", error.javaClass.simpleName)
             return
         }
@@ -2080,6 +2085,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             RestoreFailure.MISSING -> R.string.ui_thread_unavailable_detail
             RestoreFailure.NETWORK -> R.string.session_network
             RestoreFailure.SERVER -> R.string.session_server
+            RestoreFailure.PROVIDER -> R.string.session_provider_missing
             RestoreFailure.PROTOCOL -> R.string.session_protocol
             RestoreFailure.OTHER -> R.string.session_unknown
         })

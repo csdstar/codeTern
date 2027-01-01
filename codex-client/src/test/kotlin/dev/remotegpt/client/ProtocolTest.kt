@@ -260,6 +260,9 @@ class ProtocolTest {
     }
 
     @Test fun restoreFailuresRetainTheirRecoveryCategory() {
+        val provider = "This chat uses model provider “local”, which is no longer configured."
+        assertEquals(RestoreFailure.PROVIDER, restoreFailure(Exception(RpcException(-32600, provider, "thread/resume"))))
+        assertEquals(RestoreFailure.PROTOCOL, restoreFailure(RpcException(-32600, provider, "initialize")))
         assertEquals(RestoreFailure.NETWORK, restoreFailure(java.net.SocketException()))
         assertEquals(RestoreFailure.SERVER, restoreFailure(DaemonNotRunning()))
         for (error in listOf(SharedSocketUnavailable(), SharedSocketAccessDenied(), SharedSocketInUse(), SharedSocketNotReady())) {

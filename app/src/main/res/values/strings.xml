@@ -669,6 +669,7 @@
     <string name="session_snapshot_failed">Refresh failed. Showing cached messages. Check the connection or retry.</string>
     <string name="session_network">SSH or network interrupted. Check connectivity and reconnect.</string>
     <string name="session_server">Codex App Server unavailable. Check the remote path, daemon and socket.</string>
+    <string name="session_provider_missing">The model provider used by this session is no longer configured. Check the remote Codex configuration and executable path, then restore the provider and retry. Drafts and cached history are preserved.</string>
     <string name="session_protocol">Check CLI and App Server versions and supported protocol options.</string>
     <string name="session_unknown">Could not restore this session. Check the details and retry. Your local draft is preserved.</string>
     <string name="session_error_details">Technical details</string>
