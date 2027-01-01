@@ -189,7 +189,7 @@ class SessionStatusDeviceTest {
                     val expected = (0 until 640).joinToString("") { "SYNC_${it.toString().padStart(3, '0')}\n" }
                     assertEquals(expected, partial())
                     withContext(Dispatchers.Main) { vm.flush() }.join()
-                    val checkpoint = checkNotNull(disk.load(offline, thread))
+                    val checkpoint = checkNotNull(disk.load(offline, thread)) { "Missing final stream checkpoint" }
                     assertFalse(checkpoint.legacy)
                     val cached = checkpoint.conversation
                     val space = checkNotNull(dao.historySource(profile.id)?.owner)

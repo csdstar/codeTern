@@ -311,6 +311,11 @@ class HistoryStoreDeviceTest {
             result.await()
         }
 
+        val complete = body.copy(items = listOf(question, answer.copy(text = "Complete checkpoint")))
+        val latest = race({ it.load(offline, "thread") }) { assertNotNull(writer.save(account, "thread", body, complete)) }
+        assertEquals(complete, latest?.conversation)
+        assertEquals(account, latest?.activeScope)
+        assertNotNull(writer.save(account, "thread", complete, body))
         val other = ConversationScope.forProfile(profile, "other")
         assertNull(race({ it.load(offline, "thread") }) { assertTrue(writer.activate(other)) })
         assertTrue(writer.activate(account))

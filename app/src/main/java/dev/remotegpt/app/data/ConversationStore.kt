@@ -152,7 +152,7 @@ internal class ConversationStore(
         writes.withLock { loadLocked(scope, thread) }
     }
 
-    private suspend fun loadLocked(scope: ConversationScope, thread: String): CachedHistory? {
+    private suspend fun loadLocked(scope: ConversationScope, thread: String, retry: Boolean = true): CachedHistory? {
         val time = now()
         val saved = try {
             database.withTransaction {
@@ -186,10 +186,18 @@ internal class ConversationStore(
         }
         if (result.conversation.threadId != thread) return null
         val current = database.withTransaction {
-            if (saved.source != source(scope) || !unchanged(entry.space, thread, entry)) false
+            if (saved.source != source(scope)) return@withTransaction null
+            if (!unchanged(entry.space, thread, entry)) false
             else { dao.touchHistory(entry.space, thread, time); true }
+        } ?: return null
+        if (!current) {
+            // A final stream checkpoint can replace a partial one during decryption.
+            // Retry once with the original owner pinned even for offline lookups.
+            // Revocation, account changes and unreadable payloads never enter this path.
+            if (!retry) return null
+            val pinned = scope.active(saved.source) ?: return null
+            return loadLocked(pinned, thread, retry = false)
         }
-        if (!current) return null
         if (!result.legacy) baselines[id] = Baseline(entry, result.conversation)
         return result
     }
