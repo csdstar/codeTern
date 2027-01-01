@@ -41,6 +41,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val observedThreads = mutableMapOf<String, ThreadSummary>()
         val persistedThreads = mutableMapOf<String, ThreadSummary>()
         val polls = SessionPollSchedule()
+        val savedDetails = SavedDetailPoll()
+        var savedCheck: Job? = null
         val sessions = SessionSync()
         val historyWindow = HistoryWindow(api)
         val detailReads = mutableMapOf<String, Job>()
@@ -2518,11 +2520,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 } else rt.historyReaders[thread] = left
             }
         }
-        if (currentAccess() && ui(host).selectedThread == thread && state.value.chatVisible(host, foreground))
-            recoverDetails?.let { turn ->
-                val request = ui(host).conversations[thread]?.detailRequest(turn) as? DetailRequest.Items
-                if (request != null && request.cursor == null) readHistory(host, thread, request, automatic = true)
-            }
+        if (!currentAccess() || ui(host).selectedThread != thread || !state.value.chatVisible(host, foreground)) return
+        val current = ui(host).conversations[thread] ?: return
+        val request = if (polling && observing && rt.detailReads[thread]?.isActive != true) {
+            rt.savedDetails.next(current, SystemClock.elapsedRealtime())
+        } else recoverDetails?.let { current.detailRequest(it) as? DetailRequest.Items }
+        if (request != null && request.cursor == null) readHistory(host, thread, request, automatic = true)
     }
 
     private suspend fun readDetailPage(host: String, thread: String, rt: Runtime, request: DetailRequest,
@@ -2532,7 +2535,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             if (!valid()) return@history false
             val current = ui(host).conversations[thread] ?: return@history false
             val check = when (request) {
-                is DetailRequest.Items -> current.detailRequest(request.turn, defer = request.defer)
+                is DetailRequest.Items -> if (request.savedCheck) current.savedCheck()
+                    else current.detailRequest(request.turn, defer = request.defer)
                 is DetailRequest.Output -> current.detailRequest(request.turn, request.item)
             }
             if (check != request) return@history false
@@ -2570,7 +2574,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 generation == historyEpochs[host] && observer == ws.observing(thread) &&
                 subscription == rt.sessions.subscriptionVersion(thread) && rt.historyWindow.sameGeneration(thread, subscription)
         }
-        if (!valid() || rt.detailReads[thread]?.isActive == true) return
+        if (!valid()) return
+        val running = rt.detailReads[thread]
+        if (running?.isActive == true) {
+            if (automatic || running !== rt.savedCheck) return
+            running.cancel() // Reader actions take precedence over a background detail check.
+        }
+        val silent = request is DetailRequest.Items && request.savedCheck
         val job = rt.scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val seen = mutableSetOf<DetailRequest>()
@@ -2593,7 +2603,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             break
                         }
                     }
-                    update(host) { ws -> ws.copy(loadingDetails = ws.loadingDetails + (thread to next?.turn.orEmpty()),
+                    if (!silent) update(host) { ws -> ws.copy(loadingDetails = ws.loadingDetails + (thread to next?.turn.orEmpty()),
                         loadingFullHistory = if (full) ws.loadingFullHistory + thread else ws.loadingFullHistory) }
                     if (next != null) {
                         check(seen.add(next)) { "Repeated detail cursor" }
@@ -2610,19 +2620,22 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: Exception) {
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 if (valid()) {
+                    if (silent && e is RpcException && e.code == -32601) rt.savedDetails.unsupported()
                     record("history_detail_failed", e.javaClass.simpleName)
                     if (!automatic) message(tr(R.string.history_read_failed))
                     if (e is TimeoutCancellationException) checkConnection(host)
                 }
             } finally {
+                if (rt.savedCheck === currentCoroutineContext()[Job]) rt.savedCheck = null
                 if (rt.detailReads[thread] === currentCoroutineContext()[Job]) {
                     rt.detailReads.remove(thread)
-                    if (runtimes[host] === rt) update(host) {
+                    if (!silent && runtimes[host] === rt) update(host) {
                         it.copy(loadingDetails = it.loadingDetails - thread, loadingFullHistory = it.loadingFullHistory - thread)
                     }
                 }
             }
         }
+        if (silent) rt.savedCheck = job
         rt.detailReads[thread] = job
         job.start()
     }

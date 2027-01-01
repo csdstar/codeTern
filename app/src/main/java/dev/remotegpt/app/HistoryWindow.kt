@@ -1,5 +1,6 @@
 package dev.remotegpt.app
 
+import dev.remotegpt.app.data.payloadChars
 import dev.remotegpt.client.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -137,10 +138,56 @@ internal class HistoryWindow(private val api: CodexApi) {
     }
 }
 
+/**
+ * A second server can report a live writer as interrupted and leave the summary unchanged
+ * while tools arrive. Re-read at most one small page on a foreground poll. A manual
+ * continuation belongs to the reader, and large turns must not be downloaded on a timer.
+ */
+internal fun Conversation.savedCheck(): DetailRequest.Items? {
+    if (!baselineLoaded || historyTruncated) return null
+    val last = historyTurns.lastOrNull() ?: return null
+    if (last.nextCursor != null || last.detailCount != 0 ||
+        last.status != "interrupted" && last.status != "inProgress" && !last.recheckingDetails) return null
+    var size = 0L
+    var count = 0
+    for (i in items.indices.reversed()) {
+        val row = items[i]
+        if (row.turnId != last.id) break
+        size += row.payloadChars()
+        if (++count > 16 || size > 12 * 1024) return null
+    }
+    return DetailRequest.Items(last.id, cursor = null, defer = true, savedCheck = true)
+}
+
+internal class SavedDetailPoll {
+    private data class Stamp(val thread: String, val turn: String, val status: String, val lastItem: String?)
+    private var previous: Stamp? = null
+    private var checked = 0L
+    private var interval = 0L
+    private var unsupported = false
+    fun unsupported() { unsupported = true }
+
+    fun next(current: Conversation, now: Long): DetailRequest.Items? {
+        if (unsupported) return null
+        val request = current.savedCheck() ?: return null
+        val status = current.historyTurns.last().status
+        val stamp = Stamp(current.threadId, request.turn, status, current.items.lastOrNull()?.id)
+        // One last look when a reply follows a tool. Otherwise completed turns stay manual.
+        if (status != "interrupted" && status != "inProgress" &&
+            (previous?.thread != stamp.thread || previous?.turn != stamp.turn || previous?.status == status)) return null
+        if (stamp == previous && now - checked < interval) return null
+        interval = if (stamp != previous) 12_000L else minOf(interval * 2, 60_000L)
+        checked = now
+        previous = stamp
+        return request
+    }
+}
+
 /** One explicit read. Only identifiers from the selected, synchronized snapshot are accepted. */
 internal sealed interface DetailRequest {
     val turn: String
-    data class Items(override val turn: String, val cursor: String?, val defer: Boolean) : DetailRequest
+    data class Items(override val turn: String, val cursor: String?, val defer: Boolean,
+        val savedCheck: Boolean = false) : DetailRequest
     data class Output(override val turn: String, val item: String) : DetailRequest
 }
 

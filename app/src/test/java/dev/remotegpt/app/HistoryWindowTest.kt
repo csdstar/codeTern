@@ -226,6 +226,61 @@ class HistoryWindowTest {
         }
     }
 
+    @Test fun savedDetailPollBacksOffUntilAChangeAndNeverRestartsAnExistingCursor() {
+        val first = TimelineItem("tool1", "last", "dynamicToolCall", "", true)
+        val base = Conversation("t", listOf(first), historyTurns = listOf(HistoryTurn("last", "interrupted", false)))
+        val poll = SavedDetailPoll()
+        assertNull(base.detailRequest("last"))
+        val request = DetailRequest.Items("last", cursor = null, defer = true, savedCheck = true)
+        assertEquals(request, poll.next(base, 0))
+        assertNull(poll.next(base, 6_000))
+        assertEquals(request, poll.next(base, 12_000))
+        assertNull(poll.next(base, 24_000))
+        val changed = base.copy(items = listOf(first, first.copy(id = "tool2")))
+        assertEquals(request, poll.next(changed, 24_001))
+        val completed = changed.copy(historyTurns = listOf(HistoryTurn("last", "completed", true, recheckingDetails = true)))
+        assertEquals(request, poll.next(completed, 25_000))
+        assertNull(poll.next(completed, 125_000))
+        assertNull(SavedDetailPoll().next(completed, 200_000))
+        poll.unsupported()
+        assertNull(poll.next(changed, 300_000))
+        assertNull(base.copy(historyTruncated = true).savedCheck())
+        assertNull(base.copy(baselineLoaded = false).savedCheck())
+        assertNull(base.copy(historyTurns = listOf(HistoryTurn("last", "interrupted", true,
+            nextCursor = "keep", detailCount = 1))).savedCheck())
+        assertNull(base.copy(items = List(17) { first.copy(id = "tool$it") }).savedCheck())
+        assertNull(base.copy(items = listOf(first.copy(text = "x".repeat(13_000)))).savedCheck())
+    }
+
+    @Test fun savedDetailProbeAddsNewItemsWithoutCollapsingOrDuplicatingExistingTools() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            val old = TimelineItem("tool1", "last", "dynamicToolCall", "", true)
+            val base = Conversation("t", listOf(old), historyTurns = listOf(HistoryTurn("last", "interrupted", false)))
+            val check = requireNotNull(base.savedCheck())
+            mock.page = buildJsonObject {
+                putJsonArray("data") {
+                    for (id in listOf("tool1", "tool2")) addJsonObject {
+                        put("turnId", "last")
+                        putJsonObject("item") {
+                            put("id", id); put("type", "dynamicToolCall"); put("tool", "fixture"); put("success", true)
+                        }
+                    }
+                }
+            }
+            val page = api.readDetail(base, check, automatic = true)
+            val next = check.merge(base, base, page)
+            assertEquals(listOf("tool1", "tool2"), next.items.map { it.id })
+            assertFalse(next.historyTurns.single().summary)
+            assertEquals(next, check.merge(next, next, page))
+            val params = mock.sent.single().obj("params")
+            assertEquals("16", params.string("limit"))
+            assertEquals("true", params.obj("deferOutput").string("commandExecution"))
+        }
+    }
+
     @Test fun manualObserverRefreshFindsNewToolsBehindAnUnchangedSummaryAndCanRetry() = runTest {
         val mock = Replies()
         RpcClient(mock).use { rpc ->
