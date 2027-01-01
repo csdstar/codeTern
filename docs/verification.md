@@ -123,11 +123,14 @@ python3 scripts/probe.py                  # 检查当前 daemon 的握手
 python3 scripts/probe.py --exercise       # 独立 daemon：审批、接续和断线恢复
 python3 scripts/question_probe.py         # 独立 daemon：提问、回答、重连和多端同步
 python3 -B scripts/saved_turn_probe.py --codex /path/to/native/codex  # 两个独立 App Server 的只读冲突
+python3 -B scripts/saved_turn_probe.py --codex /path/to/native/codex --early-stop  # 停止时原文是否已保存
 python3 scripts/ssh_fixture.py            # 经两级 SSH 跳板运行协议流程
 python3 scripts/ssh_fixture.py --jvm      # Kotlin SSH、SFTP、PTY 集成测试
 python3 scripts/ssh_fixture.py --jvm --transport-only  # 无 Codex daemon 时的 SSH 子集
 python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 ```
+
+快速停止实验只启动一个隔离的 stdio 服务端，模拟模型不会执行任何任务。每次新建会话，收到 `turn/started` 后分别等 0、5、50、150 毫秒，再调用一次 `turn/interrupt`。每种时间间隔测三次。脚本核对完成事件和历史轮次的 ID 与 `interrupted` 状态，报告摘要、全文及随后 250 毫秒重读摘要时缺少 `userMessage` 的次数。缺行与调度有关，不能固定断言出现比例，也不能把本机保留的输入算作服务端历史。
 
 `saved_turn_probe.py` 创建两个独立的 stdio App Server。它们共用新建的临时目录，使用本机合成模型响应和固定的动态工具结果，不启动真实命令。观察端只尝试一次 `thread/resume`，确认写入冲突后仅翻页读取。脚本检查第 8 轮的工具数量从 1 增至 2、最终回复、回翻顺序和唯一性。0.165.0 与 0.180.0-alpha.5.1 实测均在写入端仍运行时返回过 `interrupted`。此时只读端将最新一轮显示为待确认，手动刷新可核对该轮已保存的工具。请使用原生可执行文件，不要用 npm 启动脚本。此实验不衡量 SSH 性能。
 

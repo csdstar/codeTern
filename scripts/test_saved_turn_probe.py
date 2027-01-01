@@ -86,6 +86,18 @@ class SavedTurnProbeTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             verify(rows)
 
+    def test_stopped_prompt_must_belong_to_the_expected_interrupted_turn(self):
+        turn = dict(id="last", status="interrupted", itemsView="summary", items=[])
+        with patch("saved_turn_probe.page", return_value=dict(data=[turn])) as request:
+            self.assertFalse(probe.prompt_present(None, "session", "last", "summary"))
+            request.assert_called_once_with(None, "session", "summary", 4)
+            turn["items"].append(dict(type="userMessage"))
+            self.assertTrue(probe.prompt_present(None, "session", "last", "summary"))
+            for different in (dict(id="other"), dict(status="completed"), dict(itemsView="full")):
+                request.return_value = dict(data=[{**turn, **different}])
+                with self.assertRaises(AssertionError):
+                    probe.prompt_present(None, "session", "last", "summary")
+
     def test_existing_home_is_rejected_before_any_start(self):
         with tempfile.TemporaryDirectory() as root, patch("saved_turn_probe.Stdio") as start, \
                 patch("saved_turn_probe.http.server.ThreadingHTTPServer") as server:

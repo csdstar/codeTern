@@ -4,6 +4,8 @@
 Eight synthetic turns use a loopback Responses fixture. The last turn pauses after
 each of two fixed dynamic tool results. Only the writer starts work. No rollout
 is edited, no commands are approved, and stdout contains aggregate checks only.
+Use --early-stop to measure prompt availability after an immediate interruption
+instead of starting the observer scenario.
 """
 import contextlib
 import http.server
@@ -87,6 +89,9 @@ class Model(LocalResponse):
         size = int(self.headers["Content-Length"])
         assert 0 < size <= 16 * 1024 * 1024
         self.rfile.read(size)
+        if self.server.pause_response:
+            self.server.pause_response.wait(30)
+            return
         n = self.server.requests
         self.server.requests += 1
         assert n < 10
@@ -115,9 +120,10 @@ class Model(LocalResponse):
 
 
 @contextlib.contextmanager
-def model_server():
+def model_server(*, pause=False):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
         model.requests, model.reached = 0, queue.Queue()
+        model.pause_response = threading.Event() if pause else None
         model.release = {i: threading.Event() for i in (8, 9)}
         # Never let an HTTP worker print requests or tracebacks to stderr.
         model.handle_error = lambda *_: model.reached.put(None)
@@ -125,15 +131,17 @@ def model_server():
         try:
             yield model
         finally:
+            if model.pause_response:
+                model.pause_response.set()
             for gate in model.release.values():
                 gate.set()
             model.shutdown()
 
 
 @contextlib.contextmanager
-def fixture(home):
+def fixture(home, *, pause=False):
     assert not any(home.iterdir())
-    with model_server() as model:
+    with model_server(pause=pause) as model:
         (home / "config.toml").write_text(f'''check_for_update_on_startup = false
 project_doc_max_bytes = 0
 sandbox_mode = "read-only"
@@ -263,10 +271,48 @@ def run(home, executable):
                         saved_tools=[len(first) - 1, len(second) - 1, len(final) - 2], completed=True, ordered=True)
 
 
+def prompt_present(writer, thread, turn, view):
+    rows = page(writer, thread, view, 4)["data"]
+    assert len(rows) == 1 and rows[0]["id"] == turn and rows[0]["status"] == "interrupted"
+    assert rows[0]["itemsView"] == view
+    return any(item["type"] == "userMessage" for item in rows[0]["items"])
+
+
+def early_stop(home, executable):
+    """Compare summary and full immediately and after 250 ms, without assuming a missing prompt is an error."""
+    with fixture(home, pause=True), contextlib.closing(Stdio(executable, home)) as writer:
+        writer.allowed = {"thread/start", "turn/start", "turn/interrupt", "thread/turns/list"}
+        rows = []
+        for delay in (0, 5, 50, 150):
+            row = dict(delay_ms=delay, attempts=3, missing_summary=0, missing_full=0, missing_later=0)
+            for _ in range(row["attempts"]):
+                thread = writer.request("thread/start", dict(cwd=str(home), approvalPolicy="never",
+                                        sandbox="read-only", model="gpt-5.4"))["thread"]["id"]
+                turn = writer.request("turn/start", dict(threadId=thread, input=[
+                    dict(type="text", text="Synthetic stopped input")]))["turn"]["id"]
+
+                def event(method):
+                    return writer.wait(lambda msg: msg.get("method") == method and
+                                       msg["params"]["turn"]["id"] == turn)["params"]["turn"]
+
+                event("turn/started")
+                if delay:
+                    time.sleep(delay / 1000)
+                writer.request("turn/interrupt", dict(threadId=thread, turnId=turn))
+                assert event("turn/completed")["status"] == "interrupted"
+                row["missing_summary"] += not prompt_present(writer, thread, turn, "summary")
+                row["missing_full"] += not prompt_present(writer, thread, turn, "full")
+                time.sleep(.25)
+                row["missing_later"] += not prompt_present(writer, thread, turn, "summary")
+            rows.append(row)
+        return dict(ok=True, stopped=rows)
+
+
 def main():
     parser = SafeParser(description=__doc__)
     parser.add_argument("--codex", required=True, type=Path, help="Existing native Codex CLI executable")
     parser.add_argument("--temp-root", type=Path, help="Existing parent for an isolated temporary home")
+    parser.add_argument("--early-stop", action="store_true", help="Measure availability of stopped input")
     options = parser.parse_args()
     try:
         if not __debug__:
@@ -277,7 +323,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=parent, prefix="st") as directory:
             home = Path(directory).resolve()
             assert home.parent == parent
-            result = run(home, str(executable))
+            result = (early_stop if options.early_stop else run)(home, str(executable))
     except Exception as error:
         trace, check = error.__traceback__, 0
         while trace:
