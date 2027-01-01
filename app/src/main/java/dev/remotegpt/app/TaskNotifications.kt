@@ -170,7 +170,7 @@ internal class TaskNotificationTracker {
             // replay/history events have been applied, not merely when the transport is online.
             if (ws.connection == ConnectionStatus.ONLINE) {
                 val prefix = TaskNotice.attentionTag(host, "")
-                // There is no replay on this connection when another client holds the writer.
+                // A read-only connection cannot replay the request.
                 // Replace obsolete notification actions without keeping the old command or request key.
                 for ((tag, thread) in knownAttention) {
                     if (!tag.startsWith(prefix) || tag in currentTags || thread !in ws.attentionSyncingThreads ||
@@ -282,9 +282,9 @@ internal class TaskNotifier(private val context: Context) {
 
     internal fun attention(notice: TaskNotice.Attention): android.app.Notification {
         if (notice.requestKey == null) {
-            val text = tr(R.string.observer_detail)
+            val text = tr(R.string.observer_request_retired)
             return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName, notice.nonce)
-                .setContentTitle(notice.title.ifBlank { tr(R.string.ui_session_active_on_another_client) })
+                .setContentTitle(notice.title.ifBlank { tr(R.string.observer_label) })
                 .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setPublicVersion(publicVersion(CHANNEL_ATTENTION, text)).setSilent(true).build()
         }

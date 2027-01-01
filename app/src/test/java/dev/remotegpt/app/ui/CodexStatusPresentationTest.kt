@@ -82,6 +82,16 @@ class CodexStatusPresentationTest {
         }
     }
 
+    @Test fun providerRefusalKeepsSavedDataStaleWithItsOwnRecoveryAdvice() {
+        val problem = ThreadProblem("missing", providerConflict = true)
+        val saved = online.copy(threadProblems = mapOf("a" to problem))
+        assertTrue(saved.staleSessionStatus("a"))
+        assertEquals(R.string.session_provider_missing, saved.observerStatusNote("a"))
+        assertEquals(R.string.observer_offline, saved.copy(connection = ConnectionStatus.OFFLINE).observerStatusNote("a"))
+        val failed = saved.copy(threadProblems = mapOf("a" to problem.copy(syncFailed = true)))
+        assertEquals(R.string.observer_sync_failed, failed.observerStatusNote("a"))
+    }
+
     @Test fun onlyCurrentAndSubscribedSamplesAppearAsLive() {
         assertSame(usage, online.statusContext())
         assertNull(online.copy(selectedThread = "b").statusContext())

@@ -12,11 +12,13 @@ fun RpcException.isThreadWriterConflict(): Boolean {
 
 private val missingProvider = Regex("""failed to load configuration: Model provider `[^`\r\n]+` not found""")
 
+internal fun String.isProviderRejection() = this == "modelProviderMismatch" || this == "modelProviderNotConfigured"
+
 /** Provider rejection leaves the saved history readable even without a live subscription. */
 fun RpcException.isThreadProviderConflict(): Boolean {
     if (code != -32600) return false
     if (method !in setOf("thread/resume", "turn/start", "turn/steer", "thread/queue/add")) return false
-    if (errorType == "modelProviderMismatch" || errorType == "modelProviderNotConfigured") return true
+    if (errorType?.isProviderRejection() == true) return true
     if (method != "thread/resume") return false
     val detail = message?.trim().orEmpty()
     return missingProvider.matches(detail) || detail.startsWith("This chat uses model provider ") &&

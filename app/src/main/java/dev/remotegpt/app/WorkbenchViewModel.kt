@@ -2704,7 +2704,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         check(runtimes[host] === rt && rt.rpc.isConnected && !rt.switchingAccount) {
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
-        check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
+        ui(host).threadProblems[thread]?.takeIf { it.readOnly }?.let { error(it.detail) }
         if (subscription != null) check(thread !in ui(host).staleHistory && thread !in ui(host).updatingPermissions &&
             rt.sessions.canSend(thread, subscription, firstMessage && summary(host, thread)?.awaitingFirstMessage == true)) {
             tr(R.string.ui_restore_this_session_before_sending_your_draft)

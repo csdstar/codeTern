@@ -70,7 +70,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
                     code.intOrNull != null && message?.isString == true) { "Invalid RPC rejection" }
                 // Keep only recognized discriminators. Error data may contain account or routing details.
                 val type = ((error["data"] as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
-                    ?.takeIf { it == "modelProviderMismatch" || it == "modelProviderNotConfigured" }
+                    ?.takeIf { it.isProviderRejection() }
                 throw RpcException(code?.intOrNull ?: -1, message?.contentOrNull ?: "Request failed", errorType = type)
             }
             if (requireObjectResult) check("error" !in reply && reply["result"] is JsonObject) {

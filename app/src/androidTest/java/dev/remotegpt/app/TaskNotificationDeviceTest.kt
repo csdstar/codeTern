@@ -20,6 +20,15 @@ class TaskNotificationDeviceTest {
     @get:Rule val compose = createComposeRule()
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as RemoteApplication
 
+    @Test fun retiredRequestHidesObsoleteActionsAndDoesNotAssumeAnotherWriter() {
+        val notice = TaskNotice.Attention("test-host", "saved", "", "Fixture", null, "item",
+            question = false, detail = "obsolete", silent = true, canApproveDirectly = false)
+        val notification = TaskNotifier(app).attention(notice)
+        assertNull(notification.actions)
+        assertEquals(tr(R.string.observer_label), notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+        assertEquals(tr(R.string.observer_request_retired), notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+    }
+
     @Test fun approvalActionsRequireUnlock() {
         val notice = TaskNotice.Attention("review-host", "review-thread", "Review", "Fixture", "epoch:1", "review-item", false, "echo review", false)
         val notification = TaskNotifier(app).attention(notice)
