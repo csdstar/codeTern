@@ -40,7 +40,7 @@ class ConversationStorageDeviceTest {
             }
         }
         val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
         try {
             val dao = database.workbench()
             assertEquals(original, decodeStoredConversation(dao.conversationSnapshot("host", "thread")))

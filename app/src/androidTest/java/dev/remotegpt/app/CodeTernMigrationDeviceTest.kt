@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,10 +39,11 @@ class CodeTernMigrationDeviceTest {
         "queued":[{"id":"q","input":{"text":"queued"},"remoteId":"remote-q"}]
     }"""
 
-    private fun seedVersionThree(name: String) {
+    private fun seedLegacy(name: String, source: HistorySourceRow? = null) {
+        val version = if (source == null) 3 else 5
         val file = context.getDatabasePath(name)
         file.parentFile!!.mkdirs()
-        val schema = JSONObject(HistoryTestPlatform.schema("dev.remotegpt.app.data.AppDatabase/3.json")
+        val schema = JSONObject(HistoryTestPlatform.schema("dev.remotegpt.app.data.AppDatabase/$version.json")
             .bufferedReader().use { it.readText() }).getJSONObject("database")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             val entities = schema.getJSONArray("entities")
@@ -51,10 +53,16 @@ class CodeTernMigrationDeviceTest {
             }
             val setup = schema.getJSONArray("setupQueries")
             repeat(setup.length()) { db.execSQL(setup.getString(it)) }
-            db.version = 3
+            db.version = version
             db.execSQL("INSERT INTO hosts VALUES (?, ?)", arrayOf("demo", hostJson))
             db.execSQL("INSERT INTO threads VALUES (?, ?, ?)", arrayOf("demo", "thread", threadJson))
             db.execSQL("INSERT INTO drafts VALUES (?, ?, ?)", arrayOf("demo", "thread", draftJson))
+
+            if (source != null) {
+                db.execSQL("INSERT INTO history_sources (hostId, target, owner, legacyOwner) VALUES (?, ?, ?, ?)",
+                    arrayOf(source.hostId, source.target, source.owner, source.legacyOwner))
+                return
+            }
 
             // The item cache format was already v4 in the v3 database. Sort by manifest, not by item key.
             val manifest = "remote-gpt-cache-v4\n" + """{
@@ -122,14 +130,14 @@ class CodeTernMigrationDeviceTest {
         }""")
         val legacy = mutableMapOf("demo" to receipts)
         try {
-            seedVersionThree(name)
+            seedLegacy(name)
             repeat(2) { pass ->
                 val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
                 try {
                     val dao = database.workbench()
                     verifyWorkspace(dao)
-                    assertEquals(5, database.openHelper.readableDatabase.version)
+                    assertEquals(6, database.openHelper.readableDatabase.version)
                     if (pass == 0) assertTrue(dao.results("demo").isEmpty())
                     val store = ResultReceiptStore(dao, readLegacy = { legacy[it].orEmpty() }, clearLegacy = { legacy.remove(it) })
                     assertEquals(receipts, store.loadHost("demo"))
@@ -156,9 +164,9 @@ class CodeTernMigrationDeviceTest {
         val other = ConversationScope.forProfile(profile, "second")
         val edited = profile.copy(socketPath = "/run/user/other.sock")
         try {
-            seedVersionThree(name)
+            seedLegacy(name)
             val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
             try {
                 val dao = database.workbench()
                 val store = ConversationStore(database, keyProvider = HistoryTestPlatform::masterKey)
@@ -194,8 +202,62 @@ class CodeTernMigrationDeviceTest {
                 assertFalse(saved.legacy)
                 assertEquals(verified, saved.conversation)
                 assertEquals(owner, saved.activeScope)
-                assertEquals(DraftRow("demo", "thread", draftJson), dao.draft("demo", "thread"))
+                val login = requireNotNull(owner.owner)
+                assertEquals(DraftRow("demo", "thread", draftJson, login), dao.draft("demo", "thread", login))
+                assertNull(dao.draft("demo", "thread"))
+                assertNull(dao.draft("demo", "thread", requireNotNull(other.owner)))
             } finally { database.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun draftsStayWithTheLogin() = runBlocking {
+        val name = migrationDatabaseName()
+        val profile = wireJson.decodeFromString<HostProfile>(hostJson)
+        val first = ConversationScope.forProfile(profile, "first")
+        val second = ConversationScope.forProfile(profile, "second")
+        val offline = ConversationScope.forProfile(profile, null)
+        val a = requireNotNull(first.owner)
+        val b = requireNotNull(second.owner)
+        val separate = wireJson.encodeToString(Draft("Separate draft"))
+        try {
+            seedLegacy(name, HistorySourceRow("demo", first.target, a, null))
+            repeat(2) { pass ->
+                val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                    .addMigrations(MIGRATION_5_6).build()
+                try {
+                    val dao = db.workbench()
+                    val store = ConversationStore(db, keyProvider = HistoryTestPlatform::masterKey)
+                    fun expected(login: String) = if (login == b) separate else draftJson
+                    suspend fun checkActive(login: String) {
+                        val verified = requireNotNull(offline.offlineDraftOwner(dao.historySource("demo")))
+                        assertEquals(login, verified)
+                        assertEquals(expected(login), dao.draft("demo", "thread", verified)?.json)
+                    }
+                    if (pass == 0) {
+                        checkActive(a)
+                        store.deactivate("demo")
+                        assertNull(offline.offlineDraftOwner(dao.historySource("demo")))
+                        store.activate(second)
+                        assertNull(dao.draft("demo", "thread", b))
+                        dao.putDraft(DraftRow("demo", "thread", separate, b))
+                    }
+                    checkActive(b)
+                    if (pass == 1) {
+                        store.activate(first)
+                        checkActive(a)
+                        val restored = checkNotNull(restoreStoredDraft(dao.draft("demo", "thread", a)?.json))
+                        assertEquals("uncertain", restored.delivery)
+                        assertEquals("data.csv", restored.attachments.single().name)
+                        assertEquals("queued", restored.queued.single().input.text)
+                        dao.deleteDraft("demo", "thread", b)
+                        checkActive(a)
+                        val routed = ConversationScope.forProfile(profile, "first+route")
+                        store.activate(routed, routedFrom = first)
+                        checkActive(requireNotNull(routed.owner))
+                        assertNull(dao.draft("demo", "thread", a))
+                    }
+                } finally { db.close() }
+            }
         } finally { context.deleteDatabase(name) }
     }
 
@@ -207,10 +269,10 @@ class CodeTernMigrationDeviceTest {
         for (previouslyBound in listOf(false, true)) {
             val name = migrationDatabaseName()
             try {
-                seedVersionThree(name)
+                seedLegacy(name)
                 repeat(2) { pass ->
                     val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                        .addMigrations(MIGRATION_3_4, MIGRATION_4_5).build()
+                        .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
                     try {
                         val dao = database.workbench()
                         val store = ConversationStore(database, keyProvider = HistoryTestPlatform::masterKey)
@@ -220,10 +282,12 @@ class CodeTernMigrationDeviceTest {
                             store.deactivate(profile.id)
                         }
                         assertNull(store.load(offline, "thread"))
-                        assertEquals(DraftRow("demo", "thread", draftJson), dao.draft("demo", "thread"))
+                        val login = if (previouslyBound) requireNotNull(first.owner) else ""
+                        assertEquals(DraftRow("demo", "thread", draftJson, login), dao.draft("demo", "thread", login))
                         assertTrue(dao.hasConversationRows("demo", "thread"))
                         if (pass == 1) {
                             store.activate(replacement)
+                            assertNull(dao.draft("demo", "thread", requireNotNull(replacement.owner)))
                             assertNull(store.load(offline, "thread"))
                             assertNull(store.load(replacement, "thread"))
                             store.activate(first)

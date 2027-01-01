@@ -17,8 +17,9 @@ data class ConversationChunkRow(val hostId: String, val threadId: String, val ch
 @Entity(tableName = "conversation_items", primaryKeys = ["hostId", "threadId", "itemKey", "chunkIndex"])
 data class ConversationItemRow(val hostId: String, val threadId: String, val itemKey: String, val chunkIndex: Int, val json: String)
 data class ConversationCacheRows(val header: List<ConversationChunkRow>, val items: List<ConversationItemRow>)
-@Entity(tableName = "drafts", primaryKeys = ["hostId", "threadId"])
-data class DraftRow(val hostId: String, val threadId: String, val json: String)
+// Empty owner is reserved for local drafts from versions without account binding.
+@Entity(tableName = "drafts", primaryKeys = ["hostId", "threadId", "owner"])
+data class DraftRow(val hostId: String, val threadId: String, val json: String, val owner: String = "")
 @Entity(tableName = "thread_results", primaryKeys = ["hostId", "threadId"])
 data class ThreadResultRow(val hostId: String, val threadId: String, val json: String)
 
@@ -137,11 +138,17 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
         deleteHistoryEntry(space, thread)
     }
 
-    @Query("SELECT * FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun draft(host: String, thread: String): DraftRow?
+    @Query("SELECT * FROM drafts WHERE hostId = :host AND threadId = :thread AND owner = :owner")
+    suspend fun draft(host: String, thread: String, owner: String = ""): DraftRow?
+
+    // A stronger identity can already have a draft. Never overwrite it with a different one.
+    @Query("UPDATE OR IGNORE drafts SET owner = :owner WHERE hostId = :host AND owner = :previous")
+    suspend fun bindDrafts(host: String, previous: String, owner: String)
     @Query("SELECT EXISTS(SELECT 1 FROM drafts WHERE hostId = :host) OR EXISTS(SELECT 1 FROM threads WHERE hostId = :host) OR EXISTS(SELECT 1 FROM history_entries WHERE hostId = :host) OR EXISTS(SELECT 1 FROM thread_results WHERE hostId = :host)")
     suspend fun hasWorkspaceData(host: String): Boolean
     @Upsert suspend fun putDraft(row: DraftRow)
-    @Query("DELETE FROM drafts WHERE hostId = :host AND threadId = :thread") suspend fun deleteDraft(host: String, thread: String)
+    @Query("DELETE FROM drafts WHERE hostId = :host AND threadId = :thread AND owner = :owner")
+    suspend fun deleteDraft(host: String, thread: String, owner: String)
     @Query("SELECT * FROM thread_results WHERE hostId = :host") suspend fun results(host: String): List<ThreadResultRow>
     @Upsert suspend fun putResult(row: ThreadResultRow)
     @Upsert suspend fun putResults(rows: List<ThreadResultRow>)
@@ -168,7 +175,7 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
     @Query("DELETE FROM drafts") suspend fun clearDrafts()
 }
 
-@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class, ThreadResultRow::class, HistorySourceRow::class, HistoryEntryRow::class], version = 5, exportSchema = true)
+@Database(entities = [HostRow::class, ThreadRow::class, ConversationRow::class, ConversationChunkRow::class, ConversationItemRow::class, DraftRow::class, ThreadResultRow::class, HistorySourceRow::class, HistoryEntryRow::class], version = 6, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() { abstract fun workbench(): WorkbenchDao }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -216,5 +223,19 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
                 UNION ALL SELECT hostId, threadId, SUM(length(CAST(json AS BLOB))) FROM conversation_chunks GROUP BY hostId, threadId
                 UNION ALL SELECT hostId, threadId, SUM(length(CAST(json AS BLOB))) FROM conversation_items GROUP BY hostId, threadId
             ) GROUP BY hostId, threadId""", arrayOf(now, now))
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""CREATE TABLE drafts_v6 (hostId TEXT NOT NULL, threadId TEXT NOT NULL, json TEXT NOT NULL,
+            owner TEXT NOT NULL, PRIMARY KEY(hostId, threadId, owner))""")
+        // An active source identifies the last verified login. Never infer an owner from a new login
+        // after revocation. Unbound v4 rows can only be claimed once on the frozen original route.
+        db.execSQL("""INSERT INTO drafts_v6(hostId, threadId, json, owner)
+            SELECT d.hostId, d.threadId, d.json, COALESCE(s.owner, '')
+            FROM drafts d LEFT JOIN history_sources s ON s.hostId = d.hostId""")
+        db.execSQL("DROP TABLE drafts")
+        db.execSQL("ALTER TABLE drafts_v6 RENAME TO drafts")
     }
 }

@@ -47,7 +47,7 @@ class RecoveryProcessDeviceTest {
         val body = Conversation(thread, listOf(answer), historyTurns = listOf(HistoryTurn("turn", "completed", false)))
         checkNotNull(disk.save(scope, thread, null, body))
         disk.savePosition(scope, thread, ReadingPosition(anchor.itemKey, anchor.offset, anchor.turnId))
-        dao.putDraft(DraftRow(id, thread, wireJson.encodeToString(draft)))
+        dao.putDraft(DraftRow(id, thread, wireJson.encodeToString(draft), requireNotNull(scope.owner)))
         dao.putThreads(listOf(ThreadRow(id, thread, wireJson.encodeToString(summary))))
         dao.putResult(ThreadResultRow(id, thread, wireJson.encodeToString(ResultReceipt("turn", "completed"))))
         app.settings.location(id, profile.defaultCwd, thread)
@@ -153,7 +153,10 @@ class RecoveryProcessDeviceTest {
                 assertTrue(old.threads.isEmpty() && old.results.isEmpty() && old.conversations.isEmpty())
                 assertFalse(dao.historySource(removed)?.cleanupPending == true)
                 assertNull(app.settings.lastThread(removed))
-                assertNotNull(dao.draft(removed, thread))
+                val prior = state.profiles.single { it.id == removed }
+                val previousOwner = requireNotNull(ConversationScope.forProfile(prior, "synthetic-owner").owner)
+                assertNotNull(dao.draft(removed, thread, previousOwner))
+                assertTrue(old.drafts.isEmpty())
             }
             return ws
         } finally { withContext(Dispatchers.Main) { owners.clear() } }

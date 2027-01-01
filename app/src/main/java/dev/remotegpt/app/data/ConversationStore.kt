@@ -80,7 +80,7 @@ internal class ConversationStore(
     private val baselines = mutableMapOf<Pair<String, String>, Baseline>()
 
     /** No authenticated identity means no mutation, including when account/read failed. */
-    suspend fun activate(scope: ConversationScope): Boolean = writes.withLock {
+    suspend fun activate(scope: ConversationScope, routedFrom: ConversationScope? = null): Boolean = writes.withLock {
         val owner = scope.owner ?: return@withLock false
         database.withTransaction {
             val old = dao.historySource(scope.hostId)
@@ -88,6 +88,12 @@ internal class ConversationStore(
             // An old plaintext cache knows its original SSH route, but no account. Bind
             // it once, never to a replacement endpoint or a second login.
             val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null
+            if (firstLogin) dao.bindDrafts(scope.hostId, "", owner)
+            if (routedFrom != null && owner != routedFrom.owner) {
+                // workspaceRoutingReady is the only same-login identity upgrade.
+                require(old != null && routedFrom.active(old) == routedFrom && routedFrom.target == scope.target)
+                dao.bindDrafts(scope.hostId, requireNotNull(routedFrom.owner), owner)
+            }
             val legacy = if (firstLogin) owner else old?.legacyOwner
             val source = HistorySourceRow(scope.hostId, scope.target, owner, legacy)
             if (source != old) dao.putHistorySource(source)

@@ -112,7 +112,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     )
     private val resultStore = ResultReceiptStore(dao, app.settings)
     private val dirtyResults = mutableSetOf<Pair<String, String>>()
-    private val dirtyDrafts = mutableSetOf<Pair<String, String>>()
+    private val localDrafts = DraftWrites()
     private val dirtyEditors = mutableSetOf<String>()
     private val editorDrafts = EditorDraftStore(File(app.filesDir, "editor-drafts"))
     private val imageCache = RemoteImageCache(File(app.cacheDir, "remote-images"))
@@ -591,7 +591,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         memoryBudgets.remove(profile.id)
         renderPending.remove(profile.id)
         dirtyResults.removeAll { it.first == profile.id }
-        dirtyDrafts.removeAll { it.first == profile.id }
+        localDrafts.forget(profile.id)
         dirtyEditors.remove(profile.id)
         editorDrafts.write(profile.id, null)
         persistence.keys.filter { it.contains(":${profile.id}:") }.forEach { persistence.remove(it)?.cancel() }
@@ -605,7 +605,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         mutable.update { it.withoutArchiveUndo(profile.id).copy(workspaces = it.workspaces - profile.id) }
         cacheWrites.withLock {
             savedConversations.keys.removeAll { it.first == profile.id }
-            dao.deleteWorkspace(profile.id)
+            draftWrites.withLock { dao.deleteWorkspace(profile.id) }
             accountCleanup.forget(profile.id)
         }
         app.settings.removeHost(profile.id, unusedHostKeys)
@@ -1428,13 +1428,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun forgetAccountIndex(host: String) {
         revokeAttachmentUploads(host)
+        localDrafts.detach(host)
         dirtyResults.removeAll { it.first == host }
         persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         revokedHistory += host
         invalidateHistory(host)
         retireHostImages(host)
-        // Leave drafts and delivery fences untouched. A restored draft has no authority to send.
+        // Keep pending writes under the old owner. A new login must reload its own drafts.
         update(host) { it.resetUsage().copy(
+            drafts = emptyMap(), draftReadFailures = emptySet(),
             notificationNonce = UUID.randomUUID().toString(),
             selectedThread = null, selectedSummary = null, threads = emptyList(), projectThreads = emptyMap(),
             threadListRevision = it.threadListRevision + 1, nextThreads = null,
@@ -1478,6 +1480,25 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         scheduleReconnect(host)
     }
 
+    /** Caller holds cacheWrites. Bind a pre-account draft only on its original route. */
+    private suspend fun activateHistory(
+        scope: ConversationScope, routedFrom: ConversationScope? = null, valid: () -> Boolean,
+    ) = draftWrites.withLock {
+        if (!valid()) return@withLock
+        val owner = requireNotNull(scope.owner)
+        val host = scope.hostId
+        val old = dao.historySource(host)
+        if (!valid()) return@withLock
+        val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null
+        val previous = if (firstLogin) "" else routedFrom?.owner
+        historyStore.activate(scope, routedFrom)
+        if (!valid()) return@withLock
+        localDrafts.bind(host, owner, previous)
+        if (previous != null && previous != owner) {
+            localDrafts.dirty(host).forEach(::scheduleDraft)
+        }
+    }
+
     private suspend fun establishAccount(host: String, rt: Runtime, profile: HostProfile) {
         fun current() = runtimes[host] === rt && rt.rpc.isConnected
         val verified = rt.account.verify(read = {
@@ -1518,7 +1539,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 // Room collector. Check durable write markers before going online.
                 val checks = app.settings.permissionChecks(host)
                 if (!valid()) return@withLock
-                historyStore.activate(confirmed)
+                activateHistory(confirmed, valid = ::valid)
                 if (!valid()) return@withLock
                 rt.historyScope = confirmed
                 rt.allowOfflineHistory = false
@@ -1561,7 +1582,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 cacheWrites.withLock {
                     if (runtimes[host] !== rt || rt.historyScope != previous) return@launch
-                    historyStore.activate(routed)
+                    activateHistory(routed, previous) { runtimes[host] === rt && rt.account.ready }
                     if (runtimes[host] !== rt || !rt.account.ready) return@launch
                     savedConversations.keys.removeAll { it.first == host }
                     activeHistory[host] = routed
@@ -2248,12 +2269,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         cacheWrites.withLock {
             if (epoch !== historyEpochs[host] || !canRemoveEmptyRecord(ui(host), thread)) return@launchStorage
             val original = summary(host, thread)
+            val key = draftAddress(host, thread) ?: return@launchStorage
             // Read persisted data conservatively. A failed read/parse is not evidence
             // that a record is empty. Do not touch populated drafts or history.
             val empty = runCatching {
                 val scope = requireNotNull(profileScope(host))
                 val emptyHistory = historyStore.isEmpty(scope, thread)
-                val draft = dao.draft(host, thread)?.let { wireJson.decodeFromString<Draft>(it.json) } ?: Draft()
+                val draft = localDrafts.staged(key)
+                    ?: dao.draft(host, thread, key.owner)?.let { wireJson.decodeFromString<Draft>(it.json) } ?: Draft()
                 emptyHistory && draft.lastSubmission == null && draft.edit == null && draft.asyncQuestions == null &&
                     draft.text.isEmpty() && draft.attachments.isEmpty() && draft.delivery == "draft" && draft.pendingId == null && draft.queued.isEmpty()
             }.getOrElse { error ->
@@ -2276,10 +2299,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             if (!stillEmpty()) return@launchStorage
             resultStore.delete(host, thread)
             if (!stillEmpty()) return@launchStorage
-            dao.deleteDraft(host, thread)
+            draftWrites.withLock {
+                if (!stillEmpty()) return@launchStorage
+                dao.deleteDraft(host, thread, key.owner)
+            }
             if (!stillEmpty()) return@launchStorage
             dirtyResults.remove(host to thread)
-            dirtyDrafts.remove(host to thread)
+            localDrafts.discard(key)
             val selected = ui(host).selectedThread == thread
             update(host) { ws -> ws.copy(threads = ws.threads.filterNot { it.id == thread },
                 selectedThread = if (selected) null else ws.selectedThread,
@@ -2351,19 +2377,38 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** Called under cacheWrites so a saved owner cannot race activation on reconnect. */
+    private suspend fun draftAddress(host: String, thread: String): DraftAddress? {
+        if (host in revokedHistory) return null
+        localDrafts.address(host, thread)?.let { return it }
+        val scope = profileScope(host) ?: return null
+        val owner = scope.offlineDraftOwner(dao.historySource(host)) ?: return null
+        return DraftAddress(host, thread, owner)
+    }
+
     private suspend fun loadLocalDraft(host: String, thread: String) {
-        if (thread in ui(host).drafts) return
-        val restored = try {
-            val json = dao.draft(host, thread)?.json
-            withContext(Dispatchers.Default) { restoreStoredDraft(json) }
-        } catch (e: android.database.SQLException) {
-            storageFailed(e)
-            null
-        } catch (e: java.io.IOException) {
-            storageFailed(e)
-            null
+        val epoch = historyEpochs[host]
+        fun current() = host in state.value.workspaces && epoch === historyEpochs[host] && host !in revokedHistory
+        cacheWrites.withLock {
+            if (!current() || thread in ui(host).drafts) return@withLock
+            val restored = try {
+                val key = draftAddress(host, thread) ?: return@withLock
+                if (!current()) return@withLock
+                localDrafts.attach(host, key.owner)
+                val pending = localDrafts.staged(key)
+                if (pending != null) pending.restored() else {
+                    val json = dao.draft(host, thread, key.owner)?.json
+                    withContext(Dispatchers.Default) { restoreStoredDraft(json) }
+                }
+            } catch (e: android.database.SQLException) {
+                storageFailed(e)
+                null
+            } catch (e: java.io.IOException) {
+                storageFailed(e)
+                null
+            }
+            if (current()) update(host) { it.installRestoredDraft(thread, restored) }
         }
-        if (host in state.value.workspaces) update(host) { it.installRestoredDraft(thread, restored) }
     }
 
     fun retryLocalDraft() {
@@ -3747,20 +3792,29 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         job.start()
     }
     private fun persistDraft(host: String, thread: String) {
-        dirtyDrafts += host to thread
-        val key = "draft:${host}:${thread}"
-        persistLater(key, 200) { flushDraft(host, thread) }
+        val draft = ui(host).drafts[thread] ?: return
+        scheduleDraft(localDrafts.stage(host, thread, draft))
     }
-    private suspend fun flushDraft(host: String, thread: String) = draftWrites.withLock {
-        dirtyDrafts.flushLatest(host to thread, { ui(host).drafts[thread] }) { draft ->
-            if (draft != null) dao.putDraft(DraftRow(host, thread, wireJson.encodeToString(draft)))
+
+    private fun scheduleDraft(key: DraftAddress) {
+        persistLater("draft:${key.host}:${key.owner}:${key.thread}", 200) { flushDraft(key) }
+    }
+
+    private suspend fun flushDraft(host: String, thread: String) {
+        val draft = ui(host).drafts[thread] ?: return
+        flushDraft(localDrafts.stage(host, thread, draft))
+    }
+
+    private suspend fun flushDraft(key: DraftAddress) = draftWrites.withLock {
+        localDrafts.flush(key) { draft ->
+            dao.putDraft(DraftRow(key.host, key.thread, wireJson.encodeToString(draft), key.owner))
         }
     }
     fun flush() = launchStorage {
         // Flush only entries with pending local mutations rather than rewriting every host unconditionally.
         dirtyEditors.toList().forEach { host -> flushEditor(host) }
         dirtyResults.toList().forEach { (host, thread) -> flushResult(host, thread) }
-        dirtyDrafts.toList().forEach { (host, thread) -> flushDraft(host, thread) }
+        localDrafts.dirty().forEach { flushDraft(it) }
         state.value.workspaces.forEach { (host, ws) ->
             ws.conversations.keys.forEach { thread -> writeConversation(host, thread) }
         }
