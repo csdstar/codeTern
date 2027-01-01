@@ -28,6 +28,19 @@ internal fun MessageInput.resolveSettings(options: List<ModelOption>, session: T
     return ModelSettings(option, id, override ?: inherited ?: default ?: option?.efforts?.singleOrNull(), override)
 }
 
+/**
+ * A receipt snapshots the resolved model even when the original request inherited
+ * it. A custom provider can omit that live model from model/list. Only reuse the
+ * exact active session settings, without sending an unavailable override.
+ */
+internal fun InterruptedInputEdit.forResend(options: List<ModelOption>, session: ThreadSummary?): MessageInput {
+    if (session == null || input.mode != null || input.model == null || input.model != session.model ||
+        input.effort != null && input.effort != session.reasoningEffort) return input
+    val advertised = options.firstOrNull { it.id == input.model }
+    if (advertised != null && (input.effort == null || input.effort in advertised.efforts)) return input
+    return input.copy(model = null, effort = null)
+}
+
 /** Check the same inputs for immediate sends, interrupted edits and locally queued turns. */
 internal fun MessageInput.settingsProblem(settings: ModelSettings, ws: HostWorkspace): Int? = when {
     mode != null && mode !in ws.collaborationModes -> R.string.ui_mode_unavailable

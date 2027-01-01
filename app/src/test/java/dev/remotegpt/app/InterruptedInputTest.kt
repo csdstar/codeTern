@@ -59,6 +59,24 @@ class InterruptedInputTest {
         assertEquals(original, inputForInterruptedMessage(ws, "thread", prompt))
     }
 
+    @Test fun resendInheritsUnlistedSettingsOnlyFromTheExactCurrentSession() {
+        val session = ThreadSummary("thread", "Test", "/tmp", model = original.model, reasoningEffort = original.effort)
+        val choices = listOf(ModelOption("another", "Other", listOf("low"), "low", true))
+        val edit = InterruptedInputEdit("edit", "turn", "item", original)
+        val inherited = edit.forResend(choices, session)
+        assertEquals(original.copy(model = null, effort = null), inherited)
+        val settings = inherited.resolveSettings(choices, session)
+        assertNull(inherited.settingsProblem(settings, workspace().copy(modelOptions = choices)))
+        assertNull(settings.effortOverride)
+        assertEquals(original, inherited.submission(settings))
+        assertSame(original, edit.forResend(choices, null))
+        assertSame(original, edit.forResend(choices, session.copy(model = "another")))
+        assertSame(original, edit.forResend(choices, session.copy(reasoningEffort = "low")))
+        assertSame(original, edit.forResend(listOf(ModelOption("model-a", "A", listOf("high"), null, false)), session))
+        val plan = original.copy(mode = "plan")
+        assertSame(plan, edit.copy(input = plan).forResend(choices, session))
+    }
+
     @Test fun onlyConfirmedLatestInterruptedPromptIsEditable() {
         val ws = workspace()
         assertEquals(prompt, editableInterruptedMessage(ws, "thread"))

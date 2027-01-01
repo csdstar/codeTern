@@ -90,7 +90,8 @@ class InterruptedInputSyncDeviceTest {
                         ssh.command("rm -- " + shellQuote(path))
                         withContext(Dispatchers.Main) { vm.resendInterruptedInput() }.join()
                         assertEquals(sends, vm.syncTimings.count("rpc.turn/start.ok"))
-                        assertNotNull(vm.state.value.draft.edit!!.error)
+                        assertEquals(app.getString(R.string.ui_edit_attachment_unavailable, "revision-note.txt"),
+                            vm.state.value.draft.edit!!.error)
                         assertEquals("draft", vm.state.value.draft.edit!!.delivery)
                         ssh.command("printf fixture > " + shellQuote(path))
                         withContext(Dispatchers.Main) { vm.resendInterruptedInput(); vm.resendInterruptedInput() }

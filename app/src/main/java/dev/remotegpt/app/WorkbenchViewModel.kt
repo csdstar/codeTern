@@ -3190,14 +3190,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (edited && editableInterruptedMessage(ws, thread)?.let { it.id == edit!!.itemId && it.turnId == edit.turnId } != true) {
             message(tr(R.string.ui_edit_task_changed)); return
         }
-        val input = if (edited) edit!!.input else queued?.input ?: draft.input()
+        val session = summary(host, thread)
+        val input = if (edited) edit!!.forResend(ws.modelOptions, session) else queued?.input ?: draft.input()
         if (sessionCommand(input.text) != null) {
             val detail = tr(if (edited) R.string.ui_edit_command_hint else R.string.history_command_local)
             if (queued != null) updateDraft(host, thread) { it.blockQueuedSend(queued, detail) }
             message(detail)
             return
         }
-        val settings = input.resolveSettings(ws.modelOptions, summary(host, thread))
+        val settings = input.resolveSettings(ws.modelOptions, session)
         val problem = when {
             input.attachments.any { it.state != "ready" } -> R.string.ui_upload_interrupted_select_the_file_again
             input.text.isBlank() && input.attachments.isEmpty() -> if (queued != null) R.string.ui_queue_empty else return
