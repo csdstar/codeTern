@@ -115,13 +115,25 @@ class Model(LocalResponse):
 
 
 @contextlib.contextmanager
-def fixture(home):
-    assert not any(home.iterdir())
+def model_server():
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
         model.requests, model.reached = 0, queue.Queue()
         model.release = {i: threading.Event() for i in (8, 9)}
         # Never let an HTTP worker print requests or tracebacks to stderr.
         model.handle_error = lambda *_: model.reached.put(None)
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        try:
+            yield model
+        finally:
+            for gate in model.release.values():
+                gate.set()
+            model.shutdown()
+
+
+@contextlib.contextmanager
+def fixture(home):
+    assert not any(home.iterdir())
+    with model_server() as model:
         (home / "config.toml").write_text(f'''check_for_update_on_startup = false
 project_doc_max_bytes = 0
 sandbox_mode = "read-only"
@@ -137,13 +149,7 @@ enabled = false
 [features]
 plugins = false
 ''', encoding="utf8")
-        threading.Thread(target=model.serve_forever, daemon=True).start()
-        try:
-            yield model
-        finally:
-            for gate in model.release.values():
-                gate.set()
-            model.shutdown()
+        yield model
 
 
 def completed(writer, turn):
@@ -221,20 +227,26 @@ def check_history(observer, thread, ids, latest):
     return count
 
 
+def start_saved_turn(writer, home, model, **settings):
+    """Leave the last turn paused after one saved tool. The caller controls the next two responses."""
+    tool = dict(type="function", name=TOOL, description="Return a synthetic value",
+                inputSchema=dict(type="object", properties={}, additionalProperties=False))
+    thread = writer.request("thread/start", dict(cwd=str(home), dynamicTools=[tool], **settings))["thread"]["id"]
+    ids = []
+    for i in range(8):
+        args = dict(threadId=thread, input=[dict(type="text", text=f"Input {i}")])
+        ids.append(writer.request("turn/start", args)["turn"]["id"])
+        if i < 7:
+            completed(writer, ids[-1])
+    assert len(set(ids)) == 8 and all(isinstance(key, str) and key for key in ids)
+    reply(writer, thread, ids[-1], 7)
+    assert model.reached.get(timeout=20) == 8
+    return thread, ids
+
+
 def run(home, executable):
     with fixture(home) as model, contextlib.closing(Stdio(executable, home)) as writer:
-        tool = dict(type="function", name=TOOL, description="Return a synthetic value",
-                    inputSchema=dict(type="object", properties={}, additionalProperties=False))
-        thread = writer.request("thread/start", dict(cwd=str(home), dynamicTools=[tool]))["thread"]["id"]
-        ids = []
-        for i in range(8):
-            args = dict(threadId=thread, input=[dict(type="text", text=f"Input {i}")])
-            ids.append(writer.request("turn/start", args)["turn"]["id"])
-            if i < 7:
-                completed(writer, ids[-1])
-        assert len(set(ids)) == 8 and all(isinstance(key, str) and key for key in ids)
-        reply(writer, thread, ids[-1], 7)
-        assert model.reached.get(timeout=20) == 8
+        thread, ids = start_saved_turn(writer, home, model)
         with contextlib.closing(Stdio(executable, home, observer=True)) as observer:
             observer.expect_conflict(thread)
             first = check_stage(observer, thread, ids, [])

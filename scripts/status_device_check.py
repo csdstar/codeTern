@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Verify unopened-session status sync on a disposable emulator with local SSH/model fixtures."""
+import contextlib
 import getpass
 import http.server
 import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import threading
 import time
@@ -73,32 +73,96 @@ class DelayedAnswer(ModelFixture):
               'usage': {'input_tokens': 1, 'output_tokens': 640, 'total_tokens': 641}}})
 
 
+@contextlib.contextmanager
+def delayed_model():
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), DelayedAnswer) as model:
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        try:
+            yield model
+        finally:
+            model.shutdown()
+
+
+@contextlib.contextmanager
+def writer_model(fixture):
+    """A second process owns the thread. Only its private SSH fixture can advance the gates."""
+    from concurrent.futures import ThreadPoolExecutor
+    from codex_fixture import require_fixture
+    from saved_turn_probe import Stdio, completed, model_server, reply, start_saved_turn
+
+    require_fixture(fixture['codex'])
+    if not __debug__:
+        raise RuntimeError('Saved-turn checks require Python assertions')
+    root, data = Path(fixture['root']), Path(fixture['codex_data'])
+    if data.resolve() != Path(fixture['codex']).resolve().parent / 'data':
+        raise RuntimeError('Unexpected test home')
+    stop = threading.Event()
+
+    def wait_for(name):
+        deadline = time.monotonic() + 60
+        while not (root / name).is_file():
+            if stop.wait(0.1) or time.monotonic() >= deadline:
+                raise RuntimeError(f'Emulator did not reach {name}')
+
+    def serve(model):
+        wait_for('observer-ready')
+        provider = dict(name='Local', base_url=f'http://127.0.0.1:{model.server_port}/v1',
+                        wire_api='responses', requires_openai_auth=False, supports_websockets=False)
+        with contextlib.closing(Stdio(fixture['codex'], data)) as writer:
+            thread, ids = start_saved_turn(
+                writer, root, model, modelProvider="remote_gpt_status_fixture", sandbox="read-only",
+                config={"model_providers.remote_gpt_status_fixture": provider})
+            (root / 'thread.tmp').write_text(thread, encoding='ascii')
+            (root / 'thread.tmp').rename(root / 'observer-thread')
+            wait_for('observer-first')
+            model.release[8].set()
+            reply(writer, thread, ids[-1], 8)
+            assert model.reached.get(timeout=20) == 9
+            wait_for('observer-second')
+            model.release[9].set()
+            completed(writer, ids[-1])
+            wait_for('observer-final')
+            assert model.requests == 10 and model.reached.empty()
+        (root / 'observer-released').touch()
+
+    with model_server() as model, ThreadPoolExecutor(max_workers=1) as worker:
+        task = worker.submit(serve, model)
+        try:
+            yield model
+            task.result(timeout=10)
+        finally:
+            stop.set()
+            for gate in model.release.values():
+                gate.set()
+
+
 def main():
     serial = os.environ.get('ANDROID_SERIAL', 'emulator-5570')
     adb = emulator_adb(serial)
     install_qa_debug(adb)
-    with servers(model_provider="remote_gpt_status_fixture") as fixture:
-        model = http.server.ThreadingHTTPServer(('127.0.0.1', 0), DelayedAnswer)
-        threading.Thread(target=model.serve_forever, daemon=True).start()
+    case = os.environ.get('DEVICE_TEST_CLASS', 'dev.remotegpt.app.SessionStatusDeviceTest')
+    observer = case.split('#')[0] == 'dev.remotegpt.app.WriterSyncDeviceTest'
+    with servers(model_provider="remote_gpt_status_fixture") as fixture, \
+            (writer_model(fixture) if observer else delayed_model()) as model:
         subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'mkdir', '-p', 'files'], check=True)
         subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'sh', '-c', "'cat > files/device-test-key'"],
                        input=Path(fixture['encrypted_ed25519']).read_bytes(), check=True)
         try:
             subprocess.run(adb + ['reverse', f'tcp:{fixture["ports"][-1]}', f'tcp:{fixture["ports"][-1]}'], check=True)
             result = subprocess.run(adb + ['shell', 'am', 'instrument', '-w', '-r',
-                '-e', 'class', os.environ.get('DEVICE_TEST_CLASS', 'dev.remotegpt.app.SessionStatusDeviceTest'),
+                '-e', 'class', case,
                 '-e', 'statusFixturePort', str(model.server_port),
                 '-e', 'fixtureRoot', fixture['root'], '-e', 'sshPort', str(fixture['ports'][-1]), '-e', 'sshHost', '127.0.0.1',
                 '-e', 'sshUser', getpass.getuser(), '-e', 'fingerprint', fixture['fingerprint'],
                 '-e', 'codexPath', fixture["codex"], QA_INSTRUMENTATION],
                 text=True, capture_output=True, timeout=180)
             print(result.stdout, flush=True)
-            if result.returncode or 'FAILURES!!!' in result.stdout or 'OK (' not in result.stdout:
+            if result.returncode or 'FAILURES!!!' in result.stdout or 'OK (1 test)' not in result.stdout or \
+                    'INSTRUMENTATION_STATUS_CODE: 0' not in result.stdout:
                 raise SystemExit('Status synchronization verification failed')
         finally:
             subprocess.run(adb + ['reverse', '--remove', f'tcp:{fixture["ports"][-1]}'], check=False)
             subprocess.run(adb + ['shell', 'run-as', QA_PACKAGE, 'rm', '-f', 'files/device-test-key'], check=False)
-            model.shutdown()
 
 
 if __name__ == '__main__':
