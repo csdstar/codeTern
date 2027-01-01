@@ -45,6 +45,7 @@ jobs:
           python3 scripts/test_qa_apks.py
           python3 scripts/test_history_benchmark.py
           python3 scripts/test_restart_qa.py
+          python3 scripts/test_saved_turn_probe.py
       - name: Test, lint and build the disposable client
         run: |
           ./gradlew -PappVariant=qa :codex-client:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest

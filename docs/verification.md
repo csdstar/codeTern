@@ -122,11 +122,14 @@ Linux 测试主机需要 Python 3、OpenSSH 客户端和服务端，以及兼容
 python3 scripts/probe.py                  # 检查当前 daemon 的握手
 python3 scripts/probe.py --exercise       # 独立 daemon：审批、接续和断线恢复
 python3 scripts/question_probe.py         # 独立 daemon：提问、回答、重连和多端同步
+python3 -B scripts/saved_turn_probe.py --codex /path/to/native/codex  # 两个独立 App Server 的只读冲突
 python3 scripts/ssh_fixture.py            # 经两级 SSH 跳板运行协议流程
 python3 scripts/ssh_fixture.py --jvm      # Kotlin SSH、SFTP、PTY 集成测试
 python3 scripts/ssh_fixture.py --jvm --transport-only  # 无 Codex daemon 时的 SSH 子集
 python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 ```
+
+`saved_turn_probe.py` 创建两个独立的 stdio App Server。它们共用新建的临时目录，使用本机合成模型响应和固定的动态工具结果，不启动真实命令。观察端只尝试一次 `thread/resume`，确认写入冲突后仅翻页读取。脚本检查第 8 轮的工具数量从 1 增至 2、最终回复、回翻顺序和唯一性。0.165.0 与 0.180.0-alpha.5.1 实测均在写入端仍运行时返回过 `interrupted`。此时只读端将最新一轮显示为待确认，手动刷新可核对该轮已保存的工具。请使用原生可执行文件，不要用 npm 启动脚本。此实验不衡量 SSH 性能。
 
 若运行环境无法创建 Unix Socket，可单独使用 `--jvm --transport-only`。该模式在回环地址上启动三个临时 OpenSSH 服务，无需 Codex CLI。仅选择两个 SFTP 用例、项目目录 PTY 用例、错误口令和拒绝主机密钥用例。如果系统 OpenSSH 本身也无法分配伪终端，可显式运行 `python3 scripts/ssh_fixture.py --jvm --transport-only --no-pty` 单独检查剩下的 4 项。两个子集都会检查 XML 报告，缺项、失败或跳过均会报错。子集不会自动降级。其余 5 项依赖守护进程或代理，发布前还需运行完整 `--jvm`。
 
