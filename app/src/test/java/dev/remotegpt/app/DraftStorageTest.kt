@@ -67,6 +67,29 @@ class DraftStorageTest {
         assertEquals(Draft("second"), writes.staged(requireNotNull(writes.address("h", "thread"))))
     }
 
+    @Test fun routingKeepsBothCopiesWhenAWorkspaceAlreadyHasAProtectedDraft() = runBlocking {
+        val writes = DraftWrites()
+        val uncertain = Draft("Check the server", delivery = "uncertain", pendingId = "sent-once")
+        writes.attach("h", "routed")
+        val target = writes.stage("h", "pending", uncertain)
+        writes.detach("h")
+        writes.attach("h", "preliminary")
+        val disk = writes.stage("h", "saved", Draft("Keep separate"))
+        val delayed = writes.stage("h", "pending", Draft("Newer text"))
+        writes.stage("h", "move", Draft("Free"))
+        writes.bind("h", "routed", "preliminary", existing = setOf("saved"))
+        assertEquals(uncertain, writes.staged(target))
+        assertEquals("Keep separate", writes.staged(disk)?.text)
+        assertEquals("Newer text", writes.staged(delayed)?.text)
+        assertNull(writes.staged(requireNotNull(writes.address("h", "saved"))))
+        assertEquals("Free", writes.staged(requireNotNull(writes.address("h", "move")))?.text)
+        val saved = mutableMapOf<DraftAddress, Draft>()
+        writes.dirty().forEach { key -> writes.flush(key) { saved[key] = it } }
+        assertEquals(4, saved.size)
+        assertEquals(uncertain, saved[target])
+        assertFalse(saved.containsKey(disk.copy(owner = "routed")))
+    }
+
     @Test fun newerDraftSurvivesFailedAndConcurrentWrites() = runBlocking {
         val writes = DraftWrites()
         writes.attach("h", "a")

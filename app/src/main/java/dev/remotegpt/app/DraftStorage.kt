@@ -49,13 +49,18 @@ internal class DraftWrites {
     fun discard(key: DraftAddress) { pending.remove(key) }
 
     /** The caller serializes this with the matching Room transaction and all disk writes. */
-    fun bind(host: String, owner: String, previous: String?) {
+    fun bind(host: String, owner: String, previous: String?, existing: Set<String> = emptySet()) {
         require(owner.isNotEmpty())
         val current = owners[host]
         check(current == null || current == owner || current == previous)
         if (previous != null && previous != owner) {
             for (key in dirty(host).filter { it.owner == previous }) {
-                pending[key.copy(owner = owner)] = requireNotNull(pending.remove(key))
+                val destination = key.copy(owner = owner)
+                // Mirror UPDATE OR IGNORE. A debounced edit cannot overwrite a routed
+                // account's saved draft or replace a delivery fence still in memory.
+                if (key.thread !in existing && destination !in pending) {
+                    pending[destination] = requireNotNull(pending.remove(key))
+                }
             }
         }
         owners[host] = owner

@@ -43,6 +43,23 @@ class AttachmentOwnershipTest {
         assertNull(transfers.pick(state(initial.copy(notificationNonce = ""))))
     }
 
+    @Test fun replacingARoutedDraftOnlyRevokesTransfersInThatThread() {
+        val transfers = AttachmentTransfers()
+        val current = requireNotNull(state().attachmentTarget())
+        val selected = Job()
+        val other = Job()
+        val ticket = requireNotNull(transfers.pick(state()))
+        transfers.register("selected", current, selected)
+        transfers.register("other", current.copy(thread = "different"), other)
+        val interrupted = mutableListOf<String>()
+        transfers.revoke(host, setOf(current.thread)) { _, id -> interrupted += id }
+        assertNull(transfers.take(ticket, state()))
+        assertEquals(listOf("selected"), interrupted)
+        assertTrue(selected.isCancelled)
+        assertTrue(other.isActive)
+        other.cancel()
+    }
+
     @Test fun revocationCancelsOnlyTheAffectedHostAndRejectsLateUploadCompletions() {
         val transfers = AttachmentTransfers()
         val a = requireNotNull(state().attachmentTarget())

@@ -141,6 +141,8 @@ data class HistoryBudgetRow(val space: String, val threadId: String, val savedAt
     @Query("SELECT * FROM drafts WHERE hostId = :host AND threadId = :thread AND owner = :owner")
     suspend fun draft(host: String, thread: String, owner: String = ""): DraftRow?
 
+    @Query("SELECT threadId FROM drafts WHERE hostId = :host AND owner = :owner")
+    suspend fun draftThreads(host: String, owner: String): List<String>
     // A stronger identity can already have a draft. Never overwrite it with a different one.
     @Query("UPDATE OR IGNORE drafts SET owner = :owner WHERE hostId = :host AND owner = :previous")
     suspend fun bindDrafts(host: String, previous: String, owner: String)

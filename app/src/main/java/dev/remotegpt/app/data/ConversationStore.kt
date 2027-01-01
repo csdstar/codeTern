@@ -54,6 +54,13 @@ internal data class HistoryLimits(
     }
 }
 
+/** In-memory draft rebinding must make the same decision as the Room transaction. */
+internal data class HistoryActivation(
+    val switched: Boolean,
+    val previousDraftOwner: String? = null,
+    val existingDrafts: Set<String> = emptySet(),
+)
+
 /** The only writer of conversation bodies. Route + account select a namespace, while
  * a null account is a read-only lookup of the last activated identity on that route.
  * Neither thread lists, results, drafts nor credentials are cache eviction targets. */
@@ -80,25 +87,31 @@ internal class ConversationStore(
     private val baselines = mutableMapOf<Pair<String, String>, Baseline>()
 
     /** No authenticated identity means no mutation, including when account/read failed. */
-    suspend fun activate(scope: ConversationScope, routedFrom: ConversationScope? = null): Boolean = writes.withLock {
-        val owner = scope.owner ?: return@withLock false
+    suspend fun activate(scope: ConversationScope, routedFrom: ConversationScope? = null): HistoryActivation = writes.withLock {
+        val owner = scope.owner ?: return@withLock HistoryActivation(switched = false)
         database.withTransaction {
             val old = dao.historySource(scope.hostId)
             check(old?.cleanupPending != true) { "Account cleanup must finish before activation" }
             // An old plaintext cache knows its original SSH route, but no account. Bind
             // it once, never to a replacement endpoint or a second login.
             val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null
-            if (firstLogin) dao.bindDrafts(scope.hostId, "", owner)
-            if (routedFrom != null && owner != routedFrom.owner) {
+            val previous = when {
                 // workspaceRoutingReady is the only same-login identity upgrade.
-                require(old != null && routedFrom.active(old) == routedFrom && routedFrom.target == scope.target)
-                dao.bindDrafts(scope.hostId, requireNotNull(routedFrom.owner), owner)
+                routedFrom != null && owner != routedFrom.owner -> {
+                    require(old != null && routedFrom.active(old) == routedFrom && routedFrom.target == scope.target)
+                    requireNotNull(routedFrom.owner)
+                }
+                firstLogin -> ""
+                else -> null
             }
+            val existing = if (previous == null) emptySet() else dao.draftThreads(scope.hostId, owner).toSet()
+            if (previous != null) dao.bindDrafts(scope.hostId, previous, owner)
             val legacy = if (firstLogin) owner else old?.legacyOwner
             val source = HistorySourceRow(scope.hostId, scope.target, owner, legacy)
             if (source != old) dao.putHistorySource(source)
             prune(now())
-            old != null && (old.target != scope.target || old.owner != null && old.owner != owner)
+            val switched = old != null && (old.target != scope.target || old.owner != null && old.owner != owner)
+            HistoryActivation(switched, previous, existing)
         }
     }
 

@@ -1494,15 +1494,28 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (!valid()) return@withLock
         val owner = requireNotNull(scope.owner)
         val host = scope.hostId
-        val old = dao.historySource(host)
+        if (routedFrom != null) {
+            // Make a pending destination visible to Room before UPDATE OR IGNORE.
+            localDrafts.dirty(host).filter { it.owner == owner }.forEach { flushDraftLocked(it) }
+            if (!valid()) return@withLock
+        }
+        val binding = historyStore.activate(scope, routedFrom)
         if (!valid()) return@withLock
-        val firstLogin = old != null && old.target == scope.target && old.owner == null && old.legacyOwner == null
-        val previous = if (firstLogin) "" else routedFrom?.owner
-        historyStore.activate(scope, routedFrom)
-        if (!valid()) return@withLock
-        localDrafts.bind(host, owner, previous)
-        if (previous != null && previous != owner) {
-            localDrafts.dirty(host).forEach(::scheduleDraft)
+        val preserved = binding.existingDrafts
+        val visible = ui(host).drafts
+        val replace = if (preserved.isEmpty()) emptySet() else visible.keys.intersect(preserved)
+        if (replace.isNotEmpty()) {
+            // In-flight writes and pickers still belong to the former editor.
+            uploads.revoke(host, replace) { _, _ -> }
+            replace.forEach { runtimes[host]?.localQueue?.pause(it) }
+            update(host) { it.copy(drafts = it.drafts - replace) }
+        }
+        localDrafts.bind(host, owner, binding.previousDraftOwner, preserved)
+        if (binding.previousDraftOwner != null) localDrafts.dirty(host).forEach(::scheduleDraft)
+        // This read acquires cacheWrites after activation. Inactive threads reload on open.
+        ui(host).selectedThread?.takeIf { it in replace }?.let { selected ->
+            launchStorage { loadLocalDraft(host, selected) }
+            if (state.value.activeHost == host && visible[selected] != Draft()) message(tr(R.string.history_existing_draft))
         }
     }
 
@@ -3829,7 +3842,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         flushDraft(localDrafts.stage(host, thread, draft))
     }
 
-    private suspend fun flushDraft(key: DraftAddress) = draftWrites.withLock {
+    private suspend fun flushDraft(key: DraftAddress) = draftWrites.withLock { flushDraftLocked(key) }
+
+    private suspend fun flushDraftLocked(key: DraftAddress) {
         localDrafts.flush(key) { draft ->
             dao.putDraft(DraftRow(key.host, key.thread, wireJson.encodeToString(draft), key.owner))
         }
@@ -4090,9 +4105,10 @@ internal class AttachmentTransfers {
     fun finish(id: String, job: Job) { if (current(id, job)) active.remove(id) }
     fun cancel(id: String) { active.remove(id)?.job?.cancel() }
 
-    fun revoke(host: String, interrupt: (AttachmentTarget, String) -> Unit) {
-        pending = pending?.takeUnless { it.second.host == host }
-        active.filterValues { it.target.host == host }.forEach { (id, transfer) ->
+    fun revoke(host: String, threads: Set<String>? = null, interrupt: (AttachmentTarget, String) -> Unit) {
+        fun matches(target: AttachmentTarget) = target.host == host && (threads == null || target.thread in threads)
+        pending = pending?.takeUnless { matches(it.second) }
+        active.filterValues { matches(it.target) }.forEach { (id, transfer) ->
             cancel(id)
             interrupt(transfer.target, id)
         }
