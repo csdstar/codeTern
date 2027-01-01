@@ -660,7 +660,7 @@
     <string name="session_network">SSH 或网络连接中断，请检查网络、SSH 地址及认证后重新连接。</string>
     <string name="session_server">Codex App Server 不可用，请检查远端 Codex 路径、后台服务与套接字。</string>
     <string name="history_existing_draft">当前账号已有草稿，先前的编辑仍单独保留。</string>
-    <string name="session_provider_missing">远端 Codex 缺少此会话使用的模型提供方配置。请核对服务端配置和启动路径，恢复原提供方后重试。草稿和缓存已保留。</string>
+    <string name="session_provider_missing">此会话原用的模型提供方未配置或与当前设置不同。可查看已保存的历史，恢复远端原提供方后再重试读写。</string>
     <string name="session_protocol">协议或版本不兼容，请检查 CLI 与 App Server 版本及支持的参数。</string>
     <string name="session_unknown">无法恢复此会话，请查看详情后重试。已保留本地草稿。</string>
     <string name="session_error_details">错误详情</string>

@@ -219,7 +219,8 @@ data class RemoteFile(val name: String, val path: String, val directory: Boolean
 data class TextFile(val path: String, val text: String, val sha256: String)
 class FileConflict : Exception("Remote file changed since it was opened; reload or overwrite.")
 class UnsupportedServer(message: String) : Exception(message)
-class RpcException(val code: Int, message: String, val method: String? = null) : Exception(message)
+class RpcException(val code: Int, message: String, val method: String? = null,
+    val errorType: String? = null) : Exception(message)
 class ThreadUnavailable(val threadId: String, cause: Throwable) : Exception(
     "Session not found on remote host; local draft and cache remain intact.", cause)
 class UncertainDelivery(val method: String, cause: Throwable) : Exception("Delivery status uncertain; refresh the session before retrying.", cause)

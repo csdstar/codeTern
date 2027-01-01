@@ -121,7 +121,7 @@ internal fun HostWorkspace.restorePermissionChecks(threads: Set<String>, detail:
         val problem = ws.threadProblems[thread]
         when {
             problem?.recheckPermissions == true -> ws
-            problem?.writerConflict == true -> ws.copy(threadProblems = ws.threadProblems +
+            problem?.readOnly == true -> ws.copy(threadProblems = ws.threadProblems +
                 (thread to problem.copy(recheckPermissions = true)))
             else -> ws.pendingPolicyUnknown(thread, detail)
         }

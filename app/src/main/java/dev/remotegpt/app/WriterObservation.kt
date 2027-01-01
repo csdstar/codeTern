@@ -2,8 +2,8 @@ package dev.remotegpt.app
 
 import dev.remotegpt.client.*
 
-/** The existing writer conflict is the only access flag. Never infer it from a cached body. */
-internal fun HostWorkspace.observing(thread: String) = threadProblems[thread]?.writerConflict == true
+/** Only the current thread problem can grant observer access. Never infer it from a cached body. */
+internal fun HostWorkspace.observing(thread: String) = threadProblems[thread]?.readOnly == true
 
 internal fun WorkbenchState.chatVisible(host: String, foreground: Boolean) =
     foreground && activeHost == host && tab == WorkspaceTab.SESSIONS
@@ -40,7 +40,7 @@ internal suspend fun SessionSync.subscribeThread(
     try {
         attach()
     } catch (error: RpcException) {
-        if (!error.isThreadWriterConflict()) throw error
+        if (!error.requiresReadOnlyAccess()) throw error
         onConflict(error)
         false
     }

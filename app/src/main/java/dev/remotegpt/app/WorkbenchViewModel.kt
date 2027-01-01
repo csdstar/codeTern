@@ -1193,7 +1193,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                                     if (completed != null) drainQueued(host, rt, thread, completed)
                                 } catch (e: CancellationException) { throw e }
                                 catch (e: RpcException) {
-                                    if (e.isThreadWriterConflict() && runtimes[host] === rt) threadProblem(host, thread, e)
+                                    if (e.requiresReadOnlyAccess() && runtimes[host] === rt) threadProblem(host, thread, e)
                                     else record("history_sync_failed", e.javaClass.simpleName)
                                 }
                                 catch (e: Exception) { record("history_sync_failed", e.javaClass.simpleName) }
@@ -1883,7 +1883,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: TimeoutCancellationException) { record("result_sync_failed", "timeout") }
             catch (e: CancellationException) { canceled = true; throw e }
             catch (e: RpcException) {
-                if (e.isThreadWriterConflict() && runtimes[host] === rt && !ui(host).observing(id)) threadProblem(host, id, e)
+                if (e.requiresReadOnlyAccess() && runtimes[host] === rt && !ui(host).observing(id)) threadProblem(host, id, e)
                 else record("result_sync_failed", e.javaClass.simpleName)
             }
             catch (e: Exception) { record("result_sync_failed", e.javaClass.simpleName) }
@@ -2087,13 +2087,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val unavailable = category == RestoreFailure.MISSING
         val rpc = generateSequence(error) { it.cause }.take(8).filterIsInstance<RpcException>().firstOrNull()
         val writerConflict = category == RestoreFailure.WRITER
-        if (!writerConflict && ui(host).observing(thread)) {
-            // A failed manual retry is not evidence that the writer was released.
-            message(when {
-                category == RestoreFailure.PROVIDER -> tr(R.string.session_provider_missing)
-                unavailable -> errorText(error)
-                else -> tr(R.string.observer_retry_failed)
-            })
+        val providerConflict = category == RestoreFailure.PROVIDER
+        val readOnly = writerConflict || providerConflict
+        if (!readOnly && ui(host).observing(thread)) {
+            // A failed manual retry is not evidence that the session is writable.
+            message(if (unavailable) errorText(error) else tr(R.string.observer_retry_failed))
             record("writer_retry_failed", error.javaClass.simpleName)
             return
         }
@@ -2109,7 +2107,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         // Raw errors are available on demand only in the current process.
         val diagnostic = if (rpc != null) "${rpc.method} (${rpc.code}) ${rpc.message.orEmpty().take(500)}"
             else errorText(error).take(500)
-        if (writerConflict) runtimes[host]?.let { rt ->
+        if (readOnly) runtimes[host]?.let { rt ->
             rt.sessions.closed(thread)
             rt.historyWindow.invalidate(thread)
             rt.detailReads[thread]?.cancel()
@@ -2119,9 +2117,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
         update(host) { ws ->
             val problem = ThreadProblem(detail, unavailable, writerConflict, diagnostic,
-                recheckPermissions = ws.requiresPermissionCheck(thread) || writerConflict && thread in ws.updatingPermissions)
+                recheckPermissions = ws.requiresPermissionCheck(thread) || readOnly && thread in ws.updatingPermissions,
+                providerConflict = providerConflict)
             val next = ws.withStaleThread(thread).copy(threadProblems = ws.threadProblems + (thread to problem))
-            if (!writerConflict) next else next.copy(
+            if (!readOnly) next else next.copy(
                 updatingPermissions = ws.updatingPermissions - thread,
                 stoppingTurns = ws.stoppingTurns - thread,
                 goalEditorThread = ws.goalEditorThread?.takeUnless { it == thread },
@@ -2129,9 +2128,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 modePickerThread = ws.modePickerThread?.takeUnless { it == thread },
             )
         }
-        if (writerConflict) runtimes[host]?.syncWake?.trySend(Unit)
+        if (readOnly) runtimes[host]?.syncWake?.trySend(Unit)
         val kind = when {
             writerConflict -> "active_writer"
+            providerConflict -> "provider"
             unavailable -> "unavailable"
             else -> "request"
         }
@@ -2153,7 +2153,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     onConflict = { error ->
                         if (runtimes[host] === rt) {
                             threadProblem(host, thread, error)
-                            if (retryWriterConflict) message(tr(R.string.observer_still_busy))
+                            if (retryWriterConflict) message(tr(if (error.isThreadProviderConflict())
+                                R.string.session_provider_missing else R.string.observer_still_busy))
                         }
                     },
                 ) {
@@ -2263,8 +2264,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (runtimes[host] !== rt || rt.switchingAccount || historyEpochs[host] !== identity ||
             rt.sessions.isSubscribed(thread) || rt.sessions.subscriptionVersion(thread) != subscription) return false
         // A preceding poll may have changed the error message while this request waited for the history lock.
-        val problem = ui(host).threadProblems[thread]?.takeIf { it.writerConflict } ?: return false
-        val detail = tr(if (failure == null) R.string.observer_detail else R.string.observer_sync_failed)
+        val problem = ui(host).threadProblems[thread]?.takeIf { it.readOnly } ?: return false
+        val detail = tr(when {
+            failure != null -> R.string.observer_sync_failed
+            problem.providerConflict -> R.string.session_provider_missing
+            else -> R.string.observer_detail
+        })
         val diagnostic = problem.diagnostic.substringBefore("\n") + (failure?.let { "\n" + errorText(it).take(320) } ?: "")
         val updated = problem.copy(detail = detail, syncFailed = failure != null, diagnostic = diagnostic)
         if (updated != problem || failure != null) update(host) {
@@ -2705,7 +2710,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             tr(R.string.ui_restore_this_session_before_sending_your_draft)
         }
         return try { write() } catch (e: RpcException) {
-            if (runtimes[host] === rt && e.isThreadWriterConflict() &&
+            if (runtimes[host] === rt && e.requiresReadOnlyAccess() &&
                 (subscription == null || subscription == rt.sessions.subscriptionVersion(thread))) {
                 threadProblem(host, thread, e)
             }
@@ -2774,7 +2779,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(goalSupported = true, goals = if (goal == null) it.goals - thread else it.goals + (thread to goal))
             }
         } catch (e: RpcException) {
-            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            if (runtimes[host] === rt && e.requiresReadOnlyAccess()) threadProblem(host, thread, e)
             else if (runtimes[host] === rt && e.code == -32601) update(host) { it.copy(goalSupported = false) }
         } catch (e: TimeoutCancellationException) { record("goal_sync_failed", "timeout") }
         catch (e: CancellationException) { throw e }
@@ -3069,7 +3074,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         rt.queueSupported = true
                         response.obj("queuedSubmission").getValue("id").jsonPrimitive.content
                     } catch (e: RpcException) {
-                        if (e.isThreadWriterConflict() || !queueApiUnavailable(e)) throw e
+                        if (e.requiresReadOnlyAccess() || !queueApiUnavailable(e)) throw e
                         rt.queueSupported = false
                         check(ui(host).drafts[thread]?.queueRoute(false) == QueueRoute.LOCAL) {
                             tr(R.string.ui_queue_wait_for_remote)
@@ -3196,7 +3201,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         } catch (e: CancellationException) { throw e }
         catch (e: RpcException) {
             if (!current()) return
-            if (e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            if (e.requiresReadOnlyAccess()) threadProblem(host, thread, e)
             else if (queueApiUnavailable(e)) rt.queueSupported = false else record("queue_sync_failed", e.javaClass.simpleName)
         } catch (e: Exception) { record("queue_sync_failed", e.javaClass.simpleName) }
     }

@@ -68,7 +68,10 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
                 val message = error["message"] as? JsonPrimitive
                 if (requireObjectResult) check("result" !in reply && code?.isString == false &&
                     code.intOrNull != null && message?.isString == true) { "Invalid RPC rejection" }
-                throw RpcException(code?.intOrNull ?: -1, message?.contentOrNull ?: "Request failed")
+                // Keep only recognized discriminators. Error data may contain account or routing details.
+                val type = ((error["data"] as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it == "modelProviderMismatch" || it == "modelProviderNotConfigured" }
+                throw RpcException(code?.intOrNull ?: -1, message?.contentOrNull ?: "Request failed", errorType = type)
             }
             if (requireObjectResult) check("error" !in reply && reply["result"] is JsonObject) {
                 "Expected a JSON object result"
@@ -76,7 +79,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
             outcome = "ok"
             return reply.obj("result")
         } catch (e: RpcException) {
-            throw RpcException(e.code, e.message.orEmpty(), method)
+            throw RpcException(e.code, e.message.orEmpty(), method, e.errorType)
         } catch (e: TimeoutCancellationException) {
             if (mutation) throw UncertainDelivery(method, e)
             throw e

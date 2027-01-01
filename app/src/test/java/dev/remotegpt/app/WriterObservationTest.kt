@@ -13,6 +13,26 @@ class WriterObservationTest {
     private val watching = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = "a",
         threadProblems = mapOf("a" to conflict, "b" to ThreadProblem("unavailable", unavailable = true)))
 
+    @Test fun providerRefusalReadsSnapshotsWithoutAutomaticReattach() = runTest {
+        var ws = HostWorkspace(selectedThread = "a")
+        val sync = SessionSync()
+        var attempts = 0
+        suspend fun open() = sync.subscribeThread("a", false, { ws.observing("a") }, {
+            ws = ws.copy(threadProblems = mapOf("a" to ThreadProblem("provider", providerConflict = true)))
+        }) {
+            attempts++
+            throw RpcException(-32600, "Rejected", "thread/resume", "modelProviderMismatch")
+        }
+        open()
+        open()
+        assertEquals(1, attempts)
+        assertFalse(sync.isSubscribed("a"))
+        assertTrue(ws.observing("a"))
+        assertFalse(ws.threadProblems.getValue("a").writerConflict)
+        assertEquals(ResultRead.SNAPSHOT, ws.resultRead("a", subscribed = false))
+        assertFalse(ws.observing("b"))
+    }
+
     @Test fun concurrentOpenAndReconnectRequireExplicitRetryToAttach() = runTest {
         var workspace = HostWorkspace()
         var attempts = 0

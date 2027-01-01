@@ -392,7 +392,7 @@ import dev.remotegpt.client.*
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (problem != null) Spacer(Modifier.height(LocalWorkbenchTopInset.current))
-            if (problem?.writerConflict == true) {
+            if (problem?.readOnly == true) {
                 Row(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
                     Box(Modifier.weight(1f)) {
                         ObserverBar(problem.detail, ws.connection, busy = ws.loadingHistory || thread in ws.historySyncingThreads,

@@ -56,6 +56,7 @@ internal fun HostWorkspace.statusPanelTask(thread: String, status: String?): Tas
 internal fun HostWorkspace.observerStatusNote(thread: String) = when {
     connection != ConnectionStatus.ONLINE -> R.string.observer_offline
     threadProblems[thread]?.syncFailed == true -> R.string.observer_sync_failed
+    threadProblems[thread]?.providerConflict == true -> R.string.session_provider_missing
     else -> R.string.observer_detail
 }
 

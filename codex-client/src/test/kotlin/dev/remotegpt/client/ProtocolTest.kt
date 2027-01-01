@@ -276,6 +276,38 @@ class ProtocolTest {
         assertEquals(RestoreFailure.OTHER, restoreFailure(Exception("unknown")))
     }
 
+    @Test fun `provider refusals are scoped to their operation and never keep arbitrary error data`() = runTest {
+        val t = FixtureTransport()
+        val rpc = RpcClient(t)
+        rpc.connect()
+        val api = CodexApi(rpc)
+        for (type in listOf("modelProviderMismatch", "modelProviderNotConfigured", "unknownProviderError")) {
+            val request = async { runCatching { api.resumeOrReadEmpty("t") } }
+            yield()
+            t.incoming(jsonObject("id" to t.sent.last()["id"], "error" to buildJsonObject {
+                put("code", -32600)
+                put("message", "Rejected")
+                put("data", buildJsonObject { put("type", type); put("routing", "private-value") })
+            }).toString())
+            val failure = assertIs<RpcException>(request.await().exceptionOrNull())
+            val known = type != "unknownProviderError"
+            assertEquals(if (known) type else null, failure.errorType)
+            assertEquals(known, failure.requiresReadOnlyAccess())
+            assertFalse(failure.isThreadWriterConflict())
+            assertEquals(if (known) RestoreFailure.PROVIDER else RestoreFailure.PROTOCOL, restoreFailure(failure))
+            assertFalse(failure.toString().contains("private-value"))
+            assertEquals(known, RpcException(-32600, "Denied", "turn/start", type).requiresReadOnlyAccess())
+            assertFalse(RpcException(-32600, "Denied", "initialize", type).requiresReadOnlyAccess())
+            assertFalse(RpcException(-32603, "Denied", "thread/resume", type).requiresReadOnlyAccess())
+        }
+        val legacy = "failed to load configuration: Model provider `fixture` not found"
+        assertTrue(RpcException(-32600, legacy, "thread/resume").requiresReadOnlyAccess())
+        assertFalse(RpcException(-32600, legacy, "turn/start").requiresReadOnlyAccess())
+        assertFalse(RpcException(-32600, "File not found", "thread/resume").requiresReadOnlyAccess())
+        assertEquals(List(3) { "thread/resume" }, t.sent.drop(2).map { it.string("method") })
+        rpc.close()
+    }
+
     @Test fun `active writer refusal keeps history readable without sending mutations`() = runTest {
         val t = FixtureTransport()
         val rpc = RpcClient(t)

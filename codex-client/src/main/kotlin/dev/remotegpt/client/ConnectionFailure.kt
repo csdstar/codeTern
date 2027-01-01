@@ -138,8 +138,7 @@ fun restoreFailure(error: Throwable): RestoreFailure {
     return when {
         causes.any { it is ThreadUnavailable } -> RestoreFailure.MISSING
         rpc?.isThreadWriterConflict() == true -> RestoreFailure.WRITER
-        rpc?.method == "thread/resume" && "uses model provider" in message &&
-            "no longer configured" in message -> RestoreFailure.PROVIDER
+        rpc?.isThreadProviderConflict() == true -> RestoreFailure.PROVIDER
         rpc != null && ("thread not found" in message || "thread does not exist" in message ||
             "no rollout found for thread" in message || "thread has been deleted" in message) -> RestoreFailure.MISSING
         causes.any { it is UnsupportedServer || it is kotlinx.serialization.SerializationException ||

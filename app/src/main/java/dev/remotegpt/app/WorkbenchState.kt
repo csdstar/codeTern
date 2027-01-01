@@ -32,7 +32,10 @@ data class ProjectFiles(val path: String, val entries: List<RemoteFile> = emptyL
 data class ThreadProblem(
     val detail: String, val unavailable: Boolean = false, val writerConflict: Boolean = false,
     val diagnostic: String = "", val syncFailed: Boolean = false, val recheckPermissions: Boolean = false,
-)
+    val providerConflict: Boolean = false,
+) {
+    val readOnly get() = writerConflict || providerConflict
+}
 /** Stable row identity, never a list index. A missing row may fall back to its turn. */
 data class ReadingAnchor(val itemKey: String, val offset: Int, val turnId: String? = null)
 
