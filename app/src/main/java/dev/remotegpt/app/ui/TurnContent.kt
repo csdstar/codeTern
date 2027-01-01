@@ -122,6 +122,11 @@ private const val EXECUTION_PAGE_SIZE = 20
 internal fun TimelineItem.isRunningCommand(): Boolean =
     kind == "commandExecution" && itemTaskStatus(this) == TaskStatus.RUNNING
 
+// Apply only to visible steps on the expanded page. Keep finished results and the cached item untouched.
+internal fun TimelineItem.displayStep(turnStatus: String?): TimelineItem =
+    if (turnStatus == "unknown" && itemTaskStatus(this) == TaskStatus.RUNNING) copy(executionStatus = "unknown")
+    else this
+
 @Composable private fun ExecutionSummary(
     steps: List<TimelineItem>,
     active: Boolean,
@@ -240,7 +245,7 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
                                     .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = .45f))
                             }
                             Box(highlight) {
-                                TimelineCard(item, preview, imagePreviews = imagePreviews, imageLoading = imageLoading,
+                                TimelineCard(item.displayStep(turnStatus), preview, imagePreviews = imagePreviews, imageLoading = imageLoading,
                                     onLoadImage = onLoadImage, revealForSearch = focused,
                                     deferredOutput = if (item.outputDeferred) ({
                                         HistoryOutputButton(item, history)

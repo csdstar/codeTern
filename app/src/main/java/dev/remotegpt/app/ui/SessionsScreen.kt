@@ -50,13 +50,8 @@ import dev.remotegpt.client.*
     val approvals = ws.approvals.filter { it.request.threadId == thread }
     val questions = ws.pendingQuestions.filter { it.request.threadId == thread }
     val turns = remember(timeline) { timeline.groupBy { it.turnId }.entries.toList() }
-    val status = ws.results[thread]?.status?.takeIf { it.isNotBlank() } ?: state.conversation?.status
-    val turnStatus = when {
-        thread in ws.staleHistory && status in setOf("inProgress", "active") -> "unknown"
-        !observing -> status
-        ws.connection != ConnectionStatus.ONLINE && status in setOf("inProgress", "active") -> "unknown"
-        else -> status?.let(::snapshotStatus)
-    }
+    val turnStatus = ws.displayTurnStatus(thread)
+    val unconfirmed = ws.unconfirmedHistoryTurn(thread)
     val completedTurn = ws.results[thread]?.completedTurnId
     val assistantItems = remember(timeline) {
         timeline.filter { it.kind in setOf("agentMessage", "plan") && it.questions.isEmpty() }
@@ -99,10 +94,10 @@ import dev.remotegpt.client.*
     // A snapshot can report a running task without a stream delivering any output to this client.
     val headers = state.conversation?.historyTurns.orEmpty()
     val cached = thread in ws.staleHistory
-    val streamingTurn = state.conversation?.activeTurn.takeUnless { observing || cached }
-    val rows = remember(timeline, markdownBlocks, streamingTurn, completedTurn, turnStatus, headers) {
+    val streamingTurn = state.conversation?.activeTurn.takeUnless { observing || cached || ws.connection != ConnectionStatus.ONLINE }
+    val rows = remember(timeline, markdownBlocks, streamingTurn, completedTurn, turnStatus, headers, unconfirmed) {
         buildConversationRowsWithAst(turns, markdownBlocks, streamingTurn,
-            completedTurn, turnStatus).withHistoryControls(headers, streamingTurn)
+            completedTurn, turnStatus).withHistoryControls(headers, streamingTurn, unconfirmed)
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // A live event is immediately useful, but a completed turn is only shown
