@@ -107,6 +107,8 @@ import dev.remotegpt.client.*
     )
     val outputConnected = ws.connection == ConnectionStatus.ONLINE
     val draft = state.draft
+    val editor = state.composerTarget()
+    fun currentEditor() = editor != null && editor == vm.state.value.composerTarget()
     val composerDraft = draft.composerDraft()
     val settings = composerDraft.input().resolveSettings(ws.modelOptions, state.thread)
     val archived = state.thread?.archived == true
@@ -139,7 +141,7 @@ import dev.remotegpt.client.*
     var searchTarget by remember(state.activeHost, thread) { mutableStateOf<ConversationHit?>(null) }
     var highlightedRow by remember(state.activeHost, thread) { mutableStateOf<String?>(null) }
     var confirmRetry by remember(thread, observing) { mutableStateOf(false) }
-    var chooseQueueOrder by remember(state.activeHost, thread, observing) { mutableStateOf(false) }
+    var chooseQueueOrder by remember(editor) { mutableStateOf(false) }
     // These values live in Workbench's per-host/per-thread SaveableStateProvider,
     // together with rememberLazyListState's saved index and pixel offset.
     val savedAnchor = ws.readingAnchors[thread]
@@ -270,10 +272,10 @@ import dev.remotegpt.client.*
     // Approvals and blocking questions follow the turns in the list (see items below).
     val editableMessage = if (observing) null else editableInterruptedMessage(ws, thread)
     val revision = MessageRevisionActions(
-        editableItemId = editableMessage?.id?.takeIf { draft.delivery == "draft" }, edit = draft.edit.takeUnless { observing },
+        editableItemKey = editableMessage?.identityKey?.takeIf { editor != null }, edit = draft.edit.takeUnless { observing },
         canResend = ws.connection == ConnectionStatus.ONLINE && editableMessage?.let { it.id == draft.edit?.itemId && it.turnId == draft.edit?.turnId } == true,
-        onBegin = { id -> followingLatest = false; vm.editInterruptedInput(id) },
-        onCancel = { vm.cancelInterruptedEdit() },
+        onBegin = { key -> if (vm.editInterruptedInput(editor, key)) followingLatest = false },
+        onCancel = { if (currentEditor()) vm.cancelInterruptedEdit() },
         onRefresh = { vm.refreshConversation() }, onResolveUncertain = { confirmRetry = true },
     )
     if (showStatus) CodexStatusSheet(state,
@@ -494,15 +496,19 @@ import dev.remotegpt.client.*
                             },
                         onExecutePlan = { vm.executePlan() },
                         onStatus = { showStatus = true },
-                        modes = ws.collaborationModes, onMode = vm::selectMode,
+                        modes = ws.collaborationModes, onMode = { if (currentEditor()) vm.selectMode(it) },
                         modeMenu = ws.modePickerThread == thread,
                         onOpenModeMenu = { vm.showModePicker() }, onDismissModeMenu = { vm.showModePicker(false) },
                         goal = ws.goals[thread], onGoal = { vm.showGoalEditor() },
                         permissions = permissions, onPermissions = { vm.showPermissionEditor() },
-                        onEffort = vm::selectEffort, onReloadModels = { vm.reloadModels() },
+                        onEffort = { if (currentEditor()) vm.selectEffort(it) }, onReloadModels = { vm.reloadModels() },
                         online = outputConnected && problem == null && !ws.loadingHistory && !cached && !updatingPolicy, archived = archived,
-                        onText = vm::draftText, onRemoveAttachment = vm::removeAttachment, onRetryAttachment = vm::retryAttachment, onModel = vm::selectModel,
-                        onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = {
+                        onText = { if (currentEditor()) vm.draftText(it) },
+                        onRemoveAttachment = { if (currentEditor()) vm.removeAttachment(it) },
+                        onRetryAttachment = { if (currentEditor()) vm.retryAttachment(it) },
+                        onModel = { if (currentEditor()) vm.selectModel(it) },
+                        onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = send@{
+                            if (!currentEditor()) return@send
                             if (draft.edit == null && draft.queued.any { it.remoteId == null } &&
                                 state.conversation?.activeTurn == null && sessionCommand(draft.text) == null) {
                                 chooseQueueOrder = true
@@ -511,8 +517,8 @@ import dev.remotegpt.client.*
                                 if (draft.edit != null) vm.resendInterruptedInput() else vm.send()
                             }
                         },
-                        onQueue = { vm.send(appendWhenIdle = true) },
-                        onSteer = { vm.steer() },
+                        onQueue = { if (currentEditor()) vm.send(appendWhenIdle = true) },
+                        onSteer = { if (currentEditor()) vm.steer() },
                         revision = revision,
                         running = streamingTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
                     )
@@ -650,12 +656,12 @@ import dev.remotegpt.client.*
         title = { Text(tr(R.string.ui_queue_order)) },
         text = { Text(tr(R.string.ui_queue_order_message)) },
         confirmButton = {
-            TextButton(onClick = { chooseQueueOrder = false; vm.send(appendWhenIdle = true) }) {
+            TextButton(onClick = { chooseQueueOrder = false; if (currentEditor()) vm.send(appendWhenIdle = true) }) {
                 Text(tr(R.string.ui_queue_append))
             }
         },
         dismissButton = {
-            TextButton(onClick = { chooseQueueOrder = false; vm.send() }) { Text(tr(R.string.ui_queue_send_first)) }
+            TextButton(onClick = { chooseQueueOrder = false; if (currentEditor()) vm.send() }) { Text(tr(R.string.ui_queue_send_first)) }
         },
     )
     if (!observing && confirmRetry) AlertDialog(onDismissRequest = { confirmRetry = false }, title = { Text(tr(R.string.ui_have_you_checked_the_remote_history)) }, text = { Text(tr(R.string.ui_unlocking_only_restores_draft_editing_it_does)) }, confirmButton = { TextButton(onClick = { vm.resolveUncertain(); confirmRetry = false }) { Text(tr(R.string.ui_unlock_draft)) } }, dismissButton = { TextButton(onClick = { confirmRetry = false }) { Text(tr(R.string.ui_cancel)) } })

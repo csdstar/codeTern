@@ -45,7 +45,7 @@ class AttachmentOwnershipTest {
 
     @Test fun replacingARoutedDraftOnlyRevokesTransfersInThatThread() {
         val transfers = AttachmentTransfers()
-        val current = requireNotNull(state().attachmentTarget())
+        val current = requireNotNull(state().composerTarget())
         val selected = Job()
         val other = Job()
         val ticket = requireNotNull(transfers.pick(state()))
@@ -62,8 +62,8 @@ class AttachmentOwnershipTest {
 
     @Test fun revocationCancelsOnlyTheAffectedHostAndRejectsLateUploadCompletions() {
         val transfers = AttachmentTransfers()
-        val a = requireNotNull(state().attachmentTarget())
-        val b = requireNotNull(state().copy(activeHost = "another").attachmentTarget())
+        val a = requireNotNull(state().composerTarget())
+        val b = requireNotNull(state().copy(activeHost = "another").composerTarget())
         val old = Job()
         val other = Job()
         val ticket = requireNotNull(transfers.pick(state()))
@@ -108,7 +108,7 @@ class AttachmentOwnershipTest {
 
     @Test fun lateProviderCannotTransferBytesOrRemoveANewerRetry() = runTest {
         val transfers = AttachmentTransfers()
-        val target = requireNotNull(state().attachmentTarget())
+        val target = requireNotNull(state().composerTarget())
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var writes = 0

@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.client.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.Assert.*
@@ -62,12 +63,36 @@ class InterruptedInputSyncDeviceTest {
                         val original = vm.state.value.draft.lastSubmission!!
                         assertEquals("Original input", original.input.text)
                         assertEquals(listOf(path), original.input.attachments.map { it.remotePath })
-                        withContext(Dispatchers.Main) { vm.draftText("Unsent next task"); vm.interrupt(); vm.interrupt() }
-                        compose.waitUntil(20_000) { editableInterruptedMessage(vm.state.value.workspace, thread) != null }
+                        suspend fun beginRevision(turn: String, text: String? = null) = withContext(Dispatchers.Main) {
+                            // Select the live row and click in one main-thread turn. A background wait
+                            // followed by a second dispatch could cross the history refresh after stop.
+                            withTimeout(20_000) {
+                                val ready = vm.state.first {
+                                    it.workspace.selectedThread == thread &&
+                                        editableInterruptedMessage(it.workspace, thread)?.turnId == turn
+                                }
+                                val prompt = requireNotNull(editableInterruptedMessage(ready.workspace, thread))
+                                val target = requireNotNull(ready.composerTarget())
+                                val stale = prompt.copy(turnId = "previous-turn")
+                                assertFalse(vm.editInterruptedInput(target, stale.identityKey))
+                                assertNull(vm.state.value.draft.edit)
+                                assertTrue("Live prompt did not open", vm.editInterruptedInput(target, prompt.identityKey))
+                                val edit = requireNotNull(vm.state.value.draft.edit)
+                                assertEquals(turn, edit.turnId)
+                                assertEquals(prompt.id, edit.itemId)
+                                assertNotEquals(target, vm.state.value.composerTarget())
+                                if (text != null) vm.draftText(text)
+                                assertEquals("Unsent next task", vm.state.value.draft.text)
+                            }
+                        }
+                        val stops = withContext(Dispatchers.Main) {
+                            vm.draftText("Unsent next task")
+                            listOf(vm.interrupt(), vm.interrupt())
+                        }
+                        stops.joinAll()
+                        beginRevision(original.turnId, "Edited input")
                         assertEquals("interrupted", vm.state.value.workspace.results[thread]?.status)
                         assertEquals(1L, vm.syncTimings.count("rpc.turn/interrupt.ok"))
-                        val prompt = editableInterruptedMessage(vm.state.value.workspace, thread)!!
-                        withContext(Dispatchers.Main) { vm.editInterruptedInput(prompt.id); vm.draftText("Edited input") }
                         val model = vm.state.value.workspace.modelOptions.first()
                         withContext(Dispatchers.Main) { vm.selectModel(model.id); vm.selectEffort(model.efforts.firstOrNull()) }
                         assertEquals(model.id, vm.state.value.draft.edit!!.input.model)
@@ -82,7 +107,8 @@ class InterruptedInputSyncDeviceTest {
                         assertEquals("Unsent next task", persisted.text)
                         assertEquals("Edited input", persisted.edit!!.input.text)
                         assertEquals(original, persisted.lastSubmission)
-                        withContext(Dispatchers.Main) { vm.cancelInterruptedEdit(); vm.editInterruptedInput(prompt.id) }
+                        withContext(Dispatchers.Main) { vm.cancelInterruptedEdit() }
+                        beginRevision(original.turnId)
                         assertEquals("Original input", vm.state.value.draft.edit!!.input.text)
                         assertEquals("Unsent next task", vm.state.value.draft.text)
                         withContext(Dispatchers.Main) { vm.draftText("Revised input") }
@@ -107,9 +133,7 @@ class InterruptedInputSyncDeviceTest {
                         assertTrue(messages[0].text.startsWith("Original input"))
                         assertTrue(messages[1].text.startsWith("Revised input"))
                         assertEquals(2, messages[1].text.split(path).size)
-                        compose.waitUntil(20_000) { editableInterruptedMessage(vm.state.value.workspace, thread) != null }
-                        val latestPrompt = editableInterruptedMessage(vm.state.value.workspace, thread)!!
-                        withContext(Dispatchers.Main) { vm.editInterruptedInput(latestPrompt.id); vm.draftText("Keep this revision") }
+                        beginRevision(messages[1].turnId, "Keep this revision")
                         val concurrent = rpc.request("turn/start", buildJsonObject {
                             put("threadId", thread)
                             putJsonArray("input") { add(buildJsonObject { put("type", "text"); put("text", "Other client task") }) }

@@ -41,13 +41,28 @@ class InterruptedInputDeviceTest {
         }
     }
 
+    @Test fun repeatedItemIdsExposeThePencilOnlyForTheConfirmedTurn() {
+        val latest = TimelineItem("prompt", "latest", "userMessage", "Latest", true)
+        val earlier = latest.copy(turnId = "earlier", text = "Earlier")
+        var clicked: String? = null
+        compose.setContent { WorkbenchTheme { Column {
+            val actions = MessageRevisionActions(latest.identityKey, null, true, { clicked = it }, {}, {}, {})
+            TurnContent(listOf(earlier), false, {}, revision = actions)
+            TurnContent(listOf(latest), false, {}, revision = actions)
+        } } }
+        val label = label(R.string.ui_edit_interrupted_input)
+        compose.onAllNodesWithContentDescription(label).assertCountEquals(1)
+        compose.onNodeWithContentDescription(label).performClick()
+        compose.runOnIdle { assertEquals(latest.identityKey, clicked) }
+    }
+
     @Test fun pencilReusesComposerAndPreservesOriginalMessageAndOrdinaryDraft() {
         val item = TimelineItem("prompt", "turn", "userMessage", "Original input", true)
         val ordinary = Draft(text = "Unsent next task", model = "next-model", effort = "low")
         var draft by mutableStateOf(ordinary)
         var sent: MessageInput? = null
         compose.setContent { WorkbenchTheme { Column(Modifier.fillMaxSize()) {
-            val actions = MessageRevisionActions(item.id, draft.edit, true,
+            val actions = MessageRevisionActions(item.identityKey, draft.edit, true,
                 onBegin = { draft = draft.copy(edit = InterruptedInputEdit("edit", item.turnId, item.id, MessageInput(item.text, model = "original-model", effort = "high"))) },
                 onCancel = { draft = draft.copy(edit = null) }, onRefresh = {}, onResolveUncertain = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { TurnContent(listOf(item), false, {}, revision = actions) }

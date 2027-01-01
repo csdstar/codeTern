@@ -2916,13 +2916,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun draftText(value: String) { val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
         updateMessageInput(host, thread, s.draft.edit?.id) { it.copy(text = value) }
     }
-    fun editInterruptedInput(itemId: String) {
-        val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
-        val item = editableInterruptedMessage(s.workspace, thread)?.takeIf { it.id == itemId } ?: return
-        val draft = s.workspace.drafts[thread] ?: return
-        if (draft.delivery != "draft" || draft.edit != null) return
-        val input = inputForInterruptedMessage(s.workspace, thread, item)
-        updateDraft(host, thread) { it.copy(edit = InterruptedInputEdit(UUID.randomUUID().toString(), item.turnId, item.id, input)) }
+    internal fun editInterruptedInput(target: ComposerTarget?, itemKey: String): Boolean {
+        if (target == null) return false
+        val current = state.value
+        val item = current.interruptedPrompt(target, itemKey) ?: return false
+        val input = inputForInterruptedMessage(current.workspace, target.thread, item)
+        val edit = InterruptedInputEdit(UUID.randomUUID().toString(), item.turnId, item.id, input)
+        updateDraft(target.host, target.thread) { it.copy(edit = edit) }
+        return state.value.draft.edit?.id == edit.id
     }
 
     fun cancelInterruptedEdit() {
@@ -3531,14 +3532,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }) { editorDrafts.write(host, it) }
     }
     fun attachRemote(file: RemoteFile) {
-        val target = state.value.attachmentTarget() ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
+        val target = state.value.composerTarget() ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
         updateMessageInput(target.host, target.thread, target.editId) { it.copy(attachments = it.attachments +
             Attachment(UUID.randomUUID().toString(), file.name, image = imageName(file.name), remotePath = file.path, state = "ready")) }
         selectTab(WorkspaceTab.SESSIONS)
     }
 
     internal fun beginAttachmentPicker(visible: WorkbenchState): String? {
-        if (visible.attachmentTarget() != state.value.attachmentTarget()) return null
+        if (visible.composerTarget() != state.value.composerTarget()) return null
         return uploads.pick(visible)
     }
 
@@ -3551,11 +3552,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Direct in-app selection. An asynchronous picker must use its original ticket instead. */
     fun upload(uri: Uri, image: Boolean) {
-        val target = state.value.attachmentTarget() ?: run { message(tr(R.string.ui_select_a_session_first)); return }
+        val target = state.value.composerTarget() ?: run { message(tr(R.string.ui_select_a_session_first)); return }
         upload(uri, image, target)
     }
 
-    private fun upload(uri: Uri, image: Boolean, target: AttachmentTarget) {
+    private fun upload(uri: Uri, image: Boolean, target: ComposerTarget) {
         val id = UUID.randomUUID().toString()
         updateMessageInput(target.host, target.thread, target.editId) { it.copy(attachments = it.attachments +
             Attachment(id, if (image) tr(R.string.ui_image) else tr(R.string.ui_attachment_57), uri.toString(), image)) }
@@ -3564,7 +3565,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun retryAttachment(id: String) {
         val s = state.value
-        val target = s.attachmentTarget() ?: return
+        val target = s.composerTarget() ?: return
         val input = s.draft.edit?.input ?: s.draft.input()
         val item = input.attachments.firstOrNull { it.id == id && it.state == "failed" } ?: return
         val uri = item.localUri.takeIf { it.isNotBlank() }?.let(Uri::parse) ?: return
@@ -3574,7 +3575,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         startAttachmentUpload(target, id, uri, item.image)
     }
 
-    private fun failAttachment(target: AttachmentTarget, id: String, reason: String) {
+    private fun failAttachment(target: ComposerTarget, id: String, reason: String) {
         if (target.uploading(state.value, id)) {
             updateMessageInput(target.host, target.thread, target.editId) { it.interruptUpload(id, reason) }
         }
@@ -3586,7 +3587,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun startAttachmentUpload(target: AttachmentTarget, id: String, uri: Uri, image: Boolean) {
+    private fun startAttachmentUpload(target: ComposerTarget, id: String, uri: Uri, image: Boolean) {
         if (!target.uploading(state.value, id)) return
         val (host, _, thread, editId) = target
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -4057,8 +4058,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
 fun imageName(name: String) = name.substringAfterLast('.').lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif")
 
-/** A picker may outlive its editor. Only its opaque ticket is saved across Activity recreation. */
-internal data class AttachmentTarget(val host: String, val nonce: String, val thread: String, val editId: String?) {
+/** Bind editor actions and delayed picker callbacks to the login, conversation and editor that created them. */
+internal data class ComposerTarget(val host: String, val nonce: String, val thread: String, val editId: String?) {
     /** A failure belongs to the original draft even if another conversation is on screen. */
     fun uploading(state: WorkbenchState, id: String): Boolean {
         val ws = state.workspaces[host]?.takeIf { it.notificationNonce == nonce } ?: return false
@@ -4069,13 +4070,13 @@ internal data class AttachmentTarget(val host: String, val nonce: String, val th
     }
 }
 
-internal fun WorkbenchState.attachmentTarget(): AttachmentTarget? {
+internal fun WorkbenchState.composerTarget(): ComposerTarget? {
     val host = activeHost ?: return null
     val ws = workspaces[host] ?: return null
     val thread = ws.selectedThread ?: return null
     val draft = ws.drafts[thread] ?: return null
     if (ws.notificationNonce.isEmpty() || ws.observing(thread) || (draft.edit?.delivery ?: draft.delivery) != "draft") return null
-    return AttachmentTarget(host, ws.notificationNonce, thread, draft.edit?.id)
+    return ComposerTarget(host, ws.notificationNonce, thread, draft.edit?.id)
 }
 
 internal fun MessageInput.interruptUpload(id: String, reason: String) = copy(attachments = attachments.map {
@@ -4084,22 +4085,22 @@ internal fun MessageInput.interruptUpload(id: String, reason: String) = copy(att
 
 /** Main-thread ownership of external picker results and uploads, including immediate retries. */
 internal class AttachmentTransfers {
-    private var pending: Pair<String, AttachmentTarget>? = null
-    private data class Transfer(val target: AttachmentTarget, val job: Job)
+    private var pending: Pair<String, ComposerTarget>? = null
+    private data class Transfer(val target: ComposerTarget, val job: Job)
     private val active = mutableMapOf<String, Transfer>()
 
     fun pick(state: WorkbenchState): String? {
-        val target = state.attachmentTarget() ?: return null
+        val target = state.composerTarget() ?: return null
         return UUID.randomUUID().toString().also { pending = it to target }
     }
 
-    fun take(ticket: String?, state: WorkbenchState): AttachmentTarget? {
+    fun take(ticket: String?, state: WorkbenchState): ComposerTarget? {
         val target = pending?.takeIf { it.first == ticket }?.second ?: return null
         pending = null
-        return target.takeIf { it == state.attachmentTarget() }
+        return target.takeIf { it == state.composerTarget() }
     }
 
-    fun register(id: String, target: AttachmentTarget, job: Job) {
+    fun register(id: String, target: ComposerTarget, job: Job) {
         cancel(id)
         active[id] = Transfer(target, job)
         job.start()
@@ -4108,13 +4109,13 @@ internal class AttachmentTransfers {
     fun current(id: String, job: Job) = active[id]?.job === job
     fun canTransfer(id: String, job: Job, state: WorkbenchState): Boolean {
         val target = active[id]?.takeIf { it.job === job && job.isActive }?.target ?: return false
-        return target == state.attachmentTarget() && target.uploading(state, id)
+        return target == state.composerTarget() && target.uploading(state, id)
     }
     fun finish(id: String, job: Job) { if (current(id, job)) active.remove(id) }
     fun cancel(id: String) { active.remove(id)?.job?.cancel() }
 
-    fun revoke(host: String, threads: Set<String>? = null, interrupt: (AttachmentTarget, String) -> Unit) {
-        fun matches(target: AttachmentTarget) = target.host == host && (threads == null || target.thread in threads)
+    fun revoke(host: String, threads: Set<String>? = null, interrupt: (ComposerTarget, String) -> Unit) {
+        fun matches(target: ComposerTarget) = target.host == host && (threads == null || target.thread in threads)
         pending = pending?.takeUnless { matches(it.second) }
         active.filterValues { matches(it.target) }.forEach { (id, transfer) ->
             cancel(id)

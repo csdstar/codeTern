@@ -74,8 +74,8 @@ import kotlinx.coroutines.flow.first
     when (row) {
         is ConversationRow.User -> Column {
             TimelineCard(row.item, preview, imagePreviews = imagePreviews, imageLoading = imageLoading, onLoadImage = onLoadImage)
-            UserMessageActions(row.item.text, if (revision?.editableItemId == row.item.id && revision.edit == null)
-                ({ revision.onBegin(row.item.id) }) else null)
+            UserMessageActions(row.item.text, if (revision?.editableItemKey == row.item.identityKey && revision.edit == null)
+                ({ revision.onBegin(row.item.identityKey) }) else null)
         }
         is ConversationRow.AssistantBlock -> CompositionLocalProvider(
             LocalChatSelection provides selection, LocalReplyId provides row.item.identityKey,

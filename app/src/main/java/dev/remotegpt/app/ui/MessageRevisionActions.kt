@@ -8,7 +8,7 @@ import dev.remotegpt.app.R
 import dev.remotegpt.app.tr
 
 class MessageRevisionActions(
-    val editableItemId: String?, val edit: InterruptedInputEdit?, val canResend: Boolean,
+    val editableItemKey: String?, val edit: InterruptedInputEdit?, val canResend: Boolean,
     val onBegin: (String) -> Unit, val onCancel: () -> Unit,
     val onRefresh: () -> Unit, val onResolveUncertain: () -> Unit,
 )

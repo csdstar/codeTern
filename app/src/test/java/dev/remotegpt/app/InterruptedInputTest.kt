@@ -77,6 +77,24 @@ class InterruptedInputTest {
         assertSame(plan, edit.copy(input = plan).forResend(choices, session))
     }
 
+    @Test fun editTargetsTheVisibleTurnAndRejectsStaleCallbacksAcrossLoginRefreshOrEditorChanges() {
+        val ws = workspace().copy(notificationNonce = "login", drafts = mapOf("thread" to Draft("unsent")))
+        fun state(workspace: HostWorkspace) = WorkbenchState(activeHost = "host", workspaces = mapOf("host" to workspace))
+        val screen = state(ws)
+        val target = requireNotNull(screen.composerTarget())
+        assertEquals(prompt, screen.interruptedPrompt(target, prompt.identityKey))
+        assertNull(screen.interruptedPrompt(target, prompt.copy(turnId = "earlier").identityKey))
+        assertNull(state(ws.copy(notificationNonce = "another")).interruptedPrompt(target, prompt.identityKey))
+        assertNull(state(ws.copy(historySyncingThreads = setOf("thread"))).interruptedPrompt(target, prompt.identityKey))
+        assertNull(state(ws.copy(selectedThread = "other")).interruptedPrompt(target, prompt.identityKey))
+        val edit = InterruptedInputEdit("e", "turn", "prompt", original)
+        val editing = state(ws.copy(drafts = mapOf("thread" to Draft("unsent", edit = edit))))
+        assertNotEquals(target, editing.composerTarget())
+        assertNull(editing.interruptedPrompt(target, prompt.identityKey))
+        assertNull(editing.interruptedPrompt(editing.composerTarget(), prompt.identityKey))
+        assertEquals("unsent", editing.draft.text)
+    }
+
     @Test fun onlyConfirmedLatestInterruptedPromptIsEditable() {
         val ws = workspace()
         assertEquals(prompt, editableInterruptedMessage(ws, "thread"))

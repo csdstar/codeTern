@@ -36,6 +36,12 @@ internal fun editableInterruptedMessage(ws: HostWorkspace, thread: String): Time
     return conversation.items.firstOrNull { it.turnId == receipt.turnId && it.kind == "userMessage" }
 }
 
+/** A row ID alone can recur in another turn, workspace or conversation. */
+internal fun WorkbenchState.interruptedPrompt(target: ComposerTarget?, itemKey: String): TimelineItem? {
+    if (target == null || target.editId != null || target != composerTarget()) return null
+    return editableInterruptedMessage(workspace, target.thread)?.takeIf { it.identityKey == itemKey }
+}
+
 internal fun inputForInterruptedMessage(ws: HostWorkspace, thread: String, item: TimelineItem): MessageInput {
     ws.drafts[thread]?.lastSubmission?.takeIf { it.turnId == item.turnId }?.let { return it.input }
     val summary = ws.threads.firstOrNull { it.id == thread } ?: ws.selectedSummary?.takeIf { it.id == thread }
