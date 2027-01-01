@@ -61,6 +61,7 @@ class HistoryCacheBenchmarkDeviceTest {
     }
 
     @Test fun coldSaveReopenWarmHydrationAndStreamingCheckpoint() = runBlocking {
+        println("BENCHMARK cache max_heap_bytes=${Runtime.getRuntime().maxMemory()}")
         for (mib in listOf(1, 10, 20)) exercise(mib)
     }
 

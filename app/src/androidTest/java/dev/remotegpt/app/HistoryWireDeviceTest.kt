@@ -178,6 +178,7 @@ class HistoryWireDeviceTest {
     }
 
     @Test fun compareFirstPageOnSimulatedMobileLink() = runBlocking {
+        println("BENCHMARK wire max_heap_bytes=${Runtime.getRuntime().maxMemory()}")
         compose.setContent {
             WorkbenchTheme("dark") {
                 val rows = displayed.value
