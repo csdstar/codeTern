@@ -109,15 +109,10 @@ class RenderedSelectionDeviceTest {
             compose.onAllNodesWithText(preview, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         val layout = compose.onNodeWithText(preview, useUnmergedTree = true).layout()
-        val first = compose.onNodeWithText("Before", useUnmergedTree = true)
-        val last = compose.onNodeWithContentDescription(formula, useUnmergedTree = true)
-        val end = last.fetchSemanticsNode().boundsInRoot.center - first.fetchSemanticsNode().boundsInRoot.topLeft
-        first.performTouchInput {
-            down(Offset(3f, center.y))
-            advanceEventTime(800)
-            moveTo(end, 80)
-            up()
-        }
+        // The chat opens at the bottom. On a short display "Before" may already
+        // be recycled. Drag from the visible formula and let the real edge scroll
+        // bring the start of the paragraph into the selection.
+        selectUpFromFormula(1200)
         assertEquals("Before\n\n" + expected(layout).removeSuffix("\n") + "\n\n$formula", copy())
         compose.onNodeWithContentDescription(app.getString(R.string.ui_copy_code)).performClick()
         compose.runOnIdle {
@@ -145,9 +140,7 @@ class RenderedSelectionDeviceTest {
         }
     }
 
-    @Test fun draggingUpPastRecycledRowsKeepsFormulaAndParagraphOrder() {
-        val lines = (1..60).map { "Paragraph $it" }
-        render(lines.joinToString("\n\n") + "\n\n$formula")
+    private fun selectUpFromFormula(durationMillis: Long) {
         val math = compose.onNodeWithContentDescription(formula, useUnmergedTree = true)
         val origin = math.fetchSemanticsNode().boundsInRoot.topLeft
         compose.mainClock.autoAdvance = false
@@ -155,11 +148,17 @@ class RenderedSelectionDeviceTest {
             math.performTouchInput {
                 down(center)
                 advanceEventTime(800)
-                moveTo(Offset(8f, 6f - origin.y), 90)
+                moveTo(Offset(1f, 6f) - origin, 90)
             }
-            compose.mainClock.advanceTimeBy(3100)
+            compose.mainClock.advanceTimeBy(durationMillis)
             compose.onRoot().performTouchInput { up() }
         } finally { compose.mainClock.autoAdvance = true }
+    }
+
+    @Test fun draggingUpPastRecycledRowsKeepsFormulaAndParagraphOrder() {
+        val lines = (1..60).map { "Paragraph $it" }
+        render(lines.joinToString("\n\n") + "\n\n$formula")
+        selectUpFromFormula(3100)
         val text = copy()
         val selected = text.split("\n\n")
         assertTrue("Expected more than a screen of paragraphs, got $text", selected.size > 18)
