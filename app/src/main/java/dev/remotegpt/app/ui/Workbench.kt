@@ -86,6 +86,7 @@ import java.util.UUID
         }
     }
     var pendingDownload by rememberSaveable { mutableStateOf("") }
+    var attachmentTicket by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -97,13 +98,29 @@ import java.util.UUID
             .onSuccess { if (!granted) vm.message(tr(R.string.ui_background_without_notifications)) }
             .onFailure { vm.message(tr(R.string.ui_cannot_keep_the_connection_active_check_notification)) }
     }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.upload(uri, true) } }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.upload(uri, false) } }
+    fun finishAttachment(uri: Uri?, image: Boolean) {
+        val ticket = attachmentTicket
+        attachmentTicket = null
+        vm.finishAttachmentPicker(ticket, uri, image)
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { finishAttachment(it, true) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { finishAttachment(it, false) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        if (success) cameraUri?.let { vm.upload(Uri.parse(it), true) }
-        else cameraFilePath?.let { path -> File(path).delete() }
+        finishAttachment(cameraUri?.takeIf { success }?.let(Uri::parse), true)
+        if (!success) cameraFilePath?.let { path -> File(path).delete() }
         cameraUri = null
         cameraFilePath = null
+    }
+    fun launchAttachment(error: Int, launch: () -> Unit) {
+        if (attachmentTicket != null) return
+        attachmentTicket = vm.beginAttachmentPicker(state) ?: return
+        runCatching { launch() }.onFailure {
+            finishAttachment(null, false)
+            cameraFilePath?.let { path -> File(path).delete() }
+            cameraFilePath = null
+            cameraUri = null
+            vm.message(tr(error))
+        }
     }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri -> if (uri != null && pendingDownload.isNotBlank()) vm.download(pendingDownload, uri) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(vm::exportDiagnostics) }
@@ -286,19 +303,15 @@ import java.util.UUID
                         onExitArchive = { vm.showArchived(false) })
                     else when (state.tab) {
                         WorkspaceTab.SESSIONS -> ChatScreen(state, vm,
-                            onImage = { imagePicker.launch(arrayOf("image/*")) }, onFile = { filePicker.launch(arrayOf("*/*")) },
-                            onCamera = {
+                            onImage = { launchAttachment(R.string.ui_cannot_open_file) { imagePicker.launch(arrayOf("image/*")) } },
+                            onFile = { launchAttachment(R.string.ui_cannot_open_file) { filePicker.launch(arrayOf("*/*")) } },
+                            onCamera = { launchAttachment(R.string.ui_no_camera_app_found_choose_an_image) {
                                 val file = File(context.cacheDir, "shared/${UUID.randomUUID()}.jpg").apply { parentFile?.mkdirs() }
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
                                 cameraFilePath = file.absolutePath
                                 cameraUri = uri.toString()
-                                runCatching { camera.launch(uri) }.onFailure {
-                                    file.delete()
-                                    cameraFilePath = null
-                                    cameraUri = null
-                                    vm.message(tr(R.string.ui_no_camera_app_found_choose_an_image))
-                                }
-                            }, optionsOpen = showConversationOptions, onOptionsChange = { showConversationOptions = it }, onBottomControls = { bottomControls = it })
+                                camera.launch(uri)
+                            } }, optionsOpen = showConversationOptions, onOptionsChange = { showConversationOptions = it }, onBottomControls = { bottomControls = it })
                         WorkspaceTab.FILES -> FilesScreen(state, vm, snackbar = snackbars) { file -> pendingDownload = file.path; saveFile.launch(file.name) }
                         WorkspaceTab.TERMINAL -> TerminalsScreen(state, vm, onWorkspace = { showWorkspace = true }, onBottomControls = { bottomControls = it })
                     }
