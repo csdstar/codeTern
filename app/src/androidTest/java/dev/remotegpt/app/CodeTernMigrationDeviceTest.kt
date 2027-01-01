@@ -110,8 +110,12 @@ class CodeTernMigrationDeviceTest {
         assertTrue(dao.conversationSnapshot("other", "thread").items.isEmpty())
     }
 
+    // Robolectric includes the test method and a unique suffix in the parent path.
+    // Keep room for SQLite's journal name on Windows hosts without long paths.
+    private fun migrationDatabaseName() = "ct-" + UUID.randomUUID().toString().take(18) + ".db"
+
     @Test fun upgradePreservesWorkspaceAndSurvivesReopen() = runBlocking {
-        val name = "codetern-upgrade-" + UUID.randomUUID() + ".db"
+        val name = migrationDatabaseName()
         val receipts = wireJson.decodeFromString<Map<String, ResultReceipt>>("""{
             "thread":{"turnId":"t1","status":"completed","updatedAt":100,"completedTurnId":"t1","seenTurnId":"t0"},
             "source":{"turnId":"t0","status":"completed","updatedAt":95,"completedTurnId":"t0","seenTurnId":"t0"}
@@ -145,7 +149,7 @@ class CodeTernMigrationDeviceTest {
     }
 
     @Test fun legacyHistoryBindsOnceOnItsOriginalRouteAndRewritesAtomically() = runBlocking {
-        val name = "history-upgrade-" + UUID.randomUUID() + ".db"
+        val name = migrationDatabaseName()
         val profile = wireJson.decodeFromString<HostProfile>(hostJson)
         val offline = ConversationScope.forProfile(profile, null)
         val owner = ConversationScope.forProfile(profile, "first")
@@ -201,7 +205,7 @@ class CodeTernMigrationDeviceTest {
         val first = ConversationScope.forProfile(profile, "first")
         val replacement = ConversationScope.forProfile(profile, "second")
         for (previouslyBound in listOf(false, true)) {
-            val name = "history-legacy-logout-" + UUID.randomUUID() + ".db"
+            val name = migrationDatabaseName()
             try {
                 seedVersionThree(name)
                 repeat(2) { pass ->
