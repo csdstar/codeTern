@@ -94,7 +94,8 @@ class WriterSyncDeviceTest {
                 assertEquals(prior + 1, count("thread/resume"))
                 signal("offline")
                 compose.waitUntil(50_000) {
-                    ws().connection == ConnectionStatus.ONLINE && idle() && items().lastOrNull()?.text == "Reply 7"
+                    ws().connection == ConnectionStatus.ONLINE && idle() &&
+                        items().lastOrNull()?.text == "Reply 7" && tools().size == 2
                 }
                 val restoredAt = android.os.SystemClock.elapsedRealtime()
                 println("Reader recovery detected_ms=${detectedAt - lossAt} ready_ms=${restoredAt - lossAt}")

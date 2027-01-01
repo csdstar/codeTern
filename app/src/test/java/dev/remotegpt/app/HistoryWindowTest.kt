@@ -226,6 +226,47 @@ class HistoryWindowTest {
         }
     }
 
+    @Test fun observerRechecksOneSmallPreviouslyExpandedTurnAfterLossWithoutReusingStaleTools() = runTest {
+        val mock = Replies()
+        RpcClient(mock).use { rpc ->
+            rpc.connect()
+            val window = HistoryWindow(CodexApi(rpc))
+            val oldTool = TimelineItem("tool", "last", "dynamicToolCall", "previous", true)
+            val header = HistoryTurn("last", "interrupted", summary = false)
+            val prior = Conversation("t", listOf(oldTool), historyTurns = listOf(header))
+            fun completed(reply: String = "done") = buildJsonObject {
+                putJsonArray("data") { addJsonObject {
+                    put("id", "last"); put("itemsView", "summary"); put("status", "completed")
+                    putJsonArray("items") { addJsonObject {
+                        put("id", "reply"); put("type", "agentMessage"); put("text", reply)
+                    } }
+                } }
+            }
+            mock.page = completed()
+            for (polling in listOf(true, false)) {
+                val found = window.read(prior, false, true, polling, false, reset = true)
+                assertEquals("last", found.recoverDetails(polling))
+                val fresh = found.refresh(prior, prior, reset = true)
+                assertEquals(listOf("reply"), fresh.items.map { it.id })
+                assertEquals(DetailRequest.Items("last", null, defer = true), fresh.detailRequest("last"))
+                for (other in listOf(
+                    prior.copy(historyTruncated = true),
+                    prior.copy(historyTurns = listOf(header.copy(nextCursor = "stale", detailCount = 1))),
+                    prior.copy(historyTurns = listOf(header.copy(id = "different"))),
+                    prior.copy(items = listOf(oldTool.copy(text = "x".repeat(13_000)))),
+                    prior.copy(items = listOf(oldTool.copy(kind = "userMessage"))),
+                    prior.copy(historyTurns = listOf(header.copy(status = "completed"))),
+                )) {
+                    assertNull(window.read(other, false, true, polling, false, reset = true).recoverDetails(polling))
+                }
+                assertNull(window.read(prior, false, false, polling, false, reset = true).recoverDetails(polling))
+            }
+            mock.page = completed("x".repeat(13_000))
+            assertNull(window.read(prior, false, true, false, false, reset = true).recoverDetails(false))
+            assertTrue(mock.sent.all { it.string("method") == "thread/turns/list" && it.obj("params")["cursor"] == null })
+        }
+    }
+
     @Test fun savedDetailPollBacksOffUntilAChangeAndNeverRestartsAnExistingCursor() {
         val first = TimelineItem("tool1", "last", "dynamicToolCall", "", true)
         val base = Conversation("t", listOf(first), historyTurns = listOf(HistoryTurn("last", "interrupted", false)))

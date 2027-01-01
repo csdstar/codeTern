@@ -2532,8 +2532,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     persistResults(host, thread)
                     // Recover just one recent detail page; continue on explicit demand. Never make
                     // history errors, review prompts or a blocked turn wait for the rest of the log.
-                    if (!polling && latest?.summary == true && (response.recheckDetails == latest.id ||
-                        latest.status in setOf("inProgress", "failed", "interrupted"))) recoverDetails = latest.id
+                    recoverDetails = response.recoverDetails(polling)
                 }
                 persistConversation(host, thread, immediate = !append && page.activeTurn == null)
                 timing(if (append) "history_older" else "history_latest", started)
@@ -2550,9 +2549,13 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (!currentAccess() || ui(host).selectedThread != thread || !state.value.chatVisible(host, foreground)) return
         val current = ui(host).conversations[thread] ?: return
-        val request = if (polling && observing && rt.detailReads[thread]?.isActive != true) {
-            rt.savedDetails.next(current, SystemClock.elapsedRealtime())
-        } else recoverDetails?.let { current.detailRequest(it) as? DetailRequest.Items }
+        val recovery = recoverDetails
+        val request = when {
+            recovery != null -> current.detailRequest(recovery) as? DetailRequest.Items
+            polling && observing && rt.detailReads[thread]?.isActive != true ->
+                rt.savedDetails.next(current, SystemClock.elapsedRealtime())
+            else -> null
+        }
         if (request != null && request.cursor == null) readHistory(host, thread, request, automatic = true)
     }
 

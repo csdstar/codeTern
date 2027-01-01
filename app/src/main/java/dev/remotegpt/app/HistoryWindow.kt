@@ -27,6 +27,12 @@ internal fun Conversation.initialPageLimit(readingTurn: String?): Int {
 internal data class HistoryPage(
     val body: Conversation, val verified: Boolean = false, val recheckDetails: String? = null,
 ) {
+    fun recoverDetails(polling: Boolean): String? {
+        val latest = body.historyTurns.lastOrNull()?.takeIf { it.summary } ?: return null
+        return latest.id.takeIf { it == recheckDetails ||
+            !polling && latest.status in setOf("inProgress", "failed", "interrupted") }
+    }
+
     fun refresh(before: Conversation, live: Conversation, reset: Boolean): Conversation {
         val merged = Timeline.refresh(before, live, body, verified = verified, reset = reset)
         val last = merged.historyTurns.lastOrNull() ?: return merged
@@ -125,10 +131,16 @@ internal class HistoryWindow(private val api: CodexApi) {
             check(page.nextCursor == null) { "Incomplete empty history page" }
             check(!cached.hasKnownTurns || api.latestTurnStatus(id) == null) { "History changed during rollback" }
         }
-        val recheck = if (observing && !polling && !append && !reset) {
+        val recheck = if (observing && !append && (!polling || reset)) {
             val previous = cached.historyTurns.lastOrNull()
-            page.historyTurns.lastOrNull()?.takeIf { it.summary && previous != null &&
-                previous.id == it.id && (!previous.summary || previous.recheckingDetails) }?.id
+            page.historyTurns.lastOrNull()?.takeIf { latest ->
+                latest.summary && previous != null && previous.id == latest.id &&
+                    (!previous.summary || previous.recheckingDetails) &&
+                    // The writer may have finished offline. A new connection has no poll stamp.
+                    // Use the prior rows only to request one fresh page, never to reuse its cursor.
+                    (!reset || latest.status == "completed" && cached.savedCheck(requireTool = true) != null &&
+                        page.smallLatestPage(latest.id))
+            }?.id
         } else null
         return HistoryPage(page, recheckDetails = recheck)
     }
@@ -143,20 +155,27 @@ internal class HistoryWindow(private val api: CodexApi) {
  * while tools arrive. Re-read at most one small page on a foreground poll. A manual
  * continuation belongs to the reader, and large turns must not be downloaded on a timer.
  */
-internal fun Conversation.savedCheck(): DetailRequest.Items? {
+internal fun Conversation.savedCheck(requireTool: Boolean = false): DetailRequest.Items? {
     if (!baselineLoaded || historyTruncated) return null
     val last = historyTurns.lastOrNull() ?: return null
     if (last.nextCursor != null || last.detailCount != 0 ||
         last.status != "interrupted" && last.status != "inProgress" && !last.recheckingDetails) return null
+    if (!smallLatestPage(last.id, requireTool)) return null
+    return DetailRequest.Items(last.id, cursor = null, defer = true, savedCheck = true)
+}
+
+private fun Conversation.smallLatestPage(turn: String, requireTool: Boolean = false): Boolean {
     var size = 0L
     var count = 0
+    var hasDetails = false
     for (i in items.indices.reversed()) {
         val row = items[i]
-        if (row.turnId != last.id) break
+        if (row.turnId != turn) break
+        if (row.kind != "userMessage" && row.kind != "agentMessage") hasDetails = true
         size += row.payloadChars()
-        if (++count > 16 || size > 12 * 1024) return null
+        if (++count > 16 || size > 12 * 1024) return false
     }
-    return DetailRequest.Items(last.id, cursor = null, defer = true, savedCheck = true)
+    return !requireTool || hasDetails
 }
 
 internal class SavedDetailPoll {
