@@ -63,27 +63,51 @@ class InterruptedInputSyncDeviceTest {
                         val original = vm.state.value.draft.lastSubmission!!
                         assertEquals("Original input", original.input.text)
                         assertEquals(listOf(path), original.input.attachments.map { it.remotePath })
+                        var revisionAttempt = 0
                         suspend fun beginRevision(turn: String, text: String? = null) = withContext(Dispatchers.Main) {
+                            revisionAttempt++
                             // Select the live row and click in one main-thread turn. A background wait
                             // followed by a second dispatch could cross the history refresh after stop.
-                            withTimeout(20_000) {
-                                val ready = vm.state.first {
-                                    it.workspace.selectedThread == thread &&
-                                        editableInterruptedMessage(it.workspace, thread)?.turnId == turn
+                            // Collect only non-sensitive state flags for diagnosing a failed stop.
+                            val transitions = mutableListOf<String>()
+                            val ready = withTimeoutOrNull(20_000) {
+                                vm.state.first { state ->
+                                    val ws = state.workspace
+                                    val history = ws.conversations[thread]
+                                    val receipt = ws.results[thread]
+                                    val flags = listOf(ws.selectedThread == thread, receipt?.status, receipt?.turnId == turn,
+                                        history?.activeTurn != null, history?.baselineLoaded,
+                                        history?.items?.lastOrNull()?.turnId == turn,
+                                        history?.items?.any { it.turnId == turn && it.kind == "userMessage" },
+                                        thread in ws.stoppingTurns, thread in ws.threadProblems,
+                                        thread in ws.historySyncingThreads, ws.loadingHistory).joinToString("/")
+                                    if (flags != transitions.lastOrNull()) {
+                                        if (transitions.size == 6) transitions.removeAt(0)
+                                        transitions.add(flags)
+                                    }
+                                    ws.selectedThread == thread && editableInterruptedMessage(ws, thread)?.turnId == turn
                                 }
-                                val prompt = requireNotNull(editableInterruptedMessage(ready.workspace, thread))
-                                val target = requireNotNull(ready.composerTarget())
-                                val stale = prompt.copy(turnId = "previous-turn")
-                                assertFalse(vm.editInterruptedInput(target, stale.identityKey))
-                                assertNull(vm.state.value.draft.edit)
-                                assertTrue("Live prompt did not open", vm.editInterruptedInput(target, prompt.identityKey))
-                                val edit = requireNotNull(vm.state.value.draft.edit)
-                                assertEquals(turn, edit.turnId)
-                                assertEquals(prompt.id, edit.itemId)
-                                assertNotEquals(target, vm.state.value.composerTarget())
-                                if (text != null) vm.draftText(text)
-                                assertEquals("Unsent next task", vm.state.value.draft.text)
+                            } ?: run {
+                                val saved = runCatching {
+                                    withTimeout(5_000) { Timeline.history(thread, CodexApi(rpc).history(thread)) }
+                                }.getOrNull()
+                                throw AssertionError("Edit #$revisionAttempt unavailable. Selected/status/receipt/active/" +
+                                    "baseline/last/prompt/stopping/problem/sync/loading: $transitions. " +
+                                    "Saved status=${saved?.historyTurns?.lastOrNull()?.status}, " +
+                                    "prompt=${saved?.items?.any { it.turnId == turn && it.kind == "userMessage" }}")
                             }
+                            val prompt = requireNotNull(editableInterruptedMessage(ready.workspace, thread))
+                            val target = requireNotNull(ready.composerTarget())
+                            val stale = prompt.copy(turnId = "previous-turn")
+                            assertFalse(vm.editInterruptedInput(target, stale.identityKey))
+                            assertNull(vm.state.value.draft.edit)
+                            assertTrue("Live prompt did not open", vm.editInterruptedInput(target, prompt.identityKey))
+                            val edit = requireNotNull(vm.state.value.draft.edit)
+                            assertEquals(turn, edit.turnId)
+                            assertEquals(prompt.id, edit.itemId)
+                            assertNotEquals(target, vm.state.value.composerTarget())
+                            if (text != null) vm.draftText(text)
+                            assertEquals("Unsent next task", vm.state.value.draft.text)
                         }
                         val stops = withContext(Dispatchers.Main) {
                             vm.draftText("Unsent next task")
