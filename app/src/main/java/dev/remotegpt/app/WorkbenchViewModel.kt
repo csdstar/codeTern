@@ -580,7 +580,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 message(tr(R.string.ssh_edit_outdated))
                 return@launchStorage
             }
-            removeProfile(current)
+            replacingHosts = setOf(current.id)
+            try { removeProfile(current) }
+            finally { replacingHosts = emptySet() }
         } finally { profileWrites.unlock() }
     }
     private suspend fun removeProfile(profile: HostProfile) {
@@ -593,18 +595,20 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         memoryBudgets.remove(profile.id)
         renderPending.remove(profile.id)
         dirtyResults.removeAll { it.first == profile.id }
-        localDrafts.forget(profile.id)
+        uploads.revoke(profile.id) { _, _ -> }
         dirtyEditors.remove(profile.id)
         editorDrafts.write(profile.id, null)
         persistence.keys.filter { it.contains(":${profile.id}:") }.forEach { persistence.remove(it)?.cancel() }
-        uploads.revoke(profile.id) { _, _ -> }
         retireHostImages(profile.id)
         clearHostImages(profile.id)
         val others = savedProfiles().filter { it.id != profile.id }
         val remainingHostKeys = others.flatMapTo(HashSet(), ::profileHostKeyNames)
         val unusedSecrets = profile.credentialIds() - others.flatMap { it.credentialIds() }.toSet()
         val unusedHostKeys = profileHostKeyNames(profile) - remainingHostKeys
+        // Keep the owner bound while storage suspends and the composer is still visible.
+        // Removing the workspace and retiring its draft writer must not yield in between.
         mutable.update { it.withoutArchiveUndo(profile.id).copy(workspaces = it.workspaces - profile.id) }
+        localDrafts.forget(profile.id)
         cacheWrites.withLock {
             savedConversations.keys.removeAll { it.first == profile.id }
             draftWrites.withLock { dao.deleteWorkspace(profile.id) }
