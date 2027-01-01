@@ -109,9 +109,20 @@ class InterruptedInputSyncDeviceTest {
                             if (text != null) vm.draftText(text)
                             assertEquals("Unsent next task", vm.state.value.draft.text)
                         }
+                        // A start acknowledgement can precede both turn/started and the user row.
+                        // This scenario verifies the two *saved* messages, so stop only once visible.
+                        suspend fun visibleStop(turn: String): StopTarget = withTimeout(15_000) {
+                            val shown = vm.state.first { state ->
+                                state.stopTarget()?.turn == turn && state.conversation?.items?.any {
+                                    it.turnId == turn && it.kind == "userMessage"
+                                } == true
+                            }
+                            requireNotNull(shown.stopTarget())
+                        }
+                        val first = visibleStop(original.turnId)
                         val stops = withContext(Dispatchers.Main) {
                             vm.draftText("Unsent next task")
-                            listOf(vm.interrupt(), vm.interrupt())
+                            listOf(vm.interrupt(first), vm.interrupt(first))
                         }
                         stops.joinAll()
                         beginRevision(original.turnId, "Edited input")
@@ -149,8 +160,15 @@ class InterruptedInputSyncDeviceTest {
                         assertEquals(sends + 1, vm.syncTimings.count("rpc.turn/start.ok"))
                         assertEquals("Unsent next task", vm.state.value.draft.text)
                         assertEquals("Revised input", vm.state.value.draft.lastSubmission!!.input.text)
-                        withContext(Dispatchers.Main) { vm.interrupt() }
-                        compose.waitUntil(20_000) { vm.state.value.conversation?.activeTurn == null && !vm.state.value.workspace.loadingHistory }
+                        val second = visibleStop(vm.state.value.draft.lastSubmission!!.turnId)
+                        withContext(Dispatchers.Main) { vm.interrupt(first) }.join()
+                        assertEquals(second, vm.state.value.stopTarget())
+                        assertEquals(1L, vm.syncTimings.count("rpc.turn/interrupt.ok"))
+                        withContext(Dispatchers.Main) { vm.interrupt(second) }.join()
+                        assertEquals(2L, vm.syncTimings.count("rpc.turn/interrupt.ok"))
+                        compose.waitUntil(20_000) { vm.state.value.workspace.results[thread]?.turnId == second.turn &&
+                            vm.state.value.workspace.results[thread]?.status == "interrupted" &&
+                            vm.state.value.conversation?.activeTurn == null && !vm.state.value.workspace.loadingHistory }
                         val history = Timeline.history(thread, CodexApi(rpc).history(thread))
                         val messages = history.items.filter { it.kind == "userMessage" }
                         assertEquals(2, messages.size)

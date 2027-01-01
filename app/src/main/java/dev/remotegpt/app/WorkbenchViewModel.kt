@@ -3337,16 +3337,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun interrupt() = perform { host, rt ->
-        val thread = ui(host).selectedThread ?: return@perform
-        if (ui(host).observing(thread)) return@perform
-        val turn = ui(host).conversations[thread]?.activeTurn ?: return@perform
+    internal fun interrupt(target: StopTarget?) = perform { host, rt ->
+        if (target == null || host != target.host || target != state.value.stopTarget()) return@perform
+        val thread = target.thread
+        val turn = target.turn
         if (thread in ui(host).stoppingTurns) return@perform
         rt.localQueue.pause(thread)
         update(host) { it.copy(stoppingTurns = it.stoppingTurns + (thread to turn)) }
         try { writeThread(host, thread, rt) { rt.api.interrupt(thread, turn) } }
         catch (e: Exception) {
-            update(host) { it.copy(stoppingTurns = it.stoppingTurns - thread) }
+            update(host) { ws ->
+                if (ws.notificationNonce == target.nonce && ws.stoppingTurns[thread] == turn)
+                    ws.copy(stoppingTurns = ws.stoppingTurns - thread) else ws
+            }
             throw e
         }
     }

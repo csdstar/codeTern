@@ -24,6 +24,19 @@ internal fun Draft.composerDraft(): Draft = edit?.let {
         effort = it.input.effort, mode = it.input.mode, delivery = it.delivery, pendingId = it.pendingId)
 } ?: this
 
+/** The stop button must never interrupt a different turn that appeared before the click arrived. */
+internal data class StopTarget(val host: String, val nonce: String, val thread: String, val turn: String)
+
+internal fun WorkbenchState.stopTarget(): StopTarget? {
+    val host = activeHost ?: return null
+    val ws = workspaces[host] ?: return null
+    val thread = ws.selectedThread ?: return null
+    val turn = ws.conversations[thread]?.activeTurn?.takeIf { it.isNotBlank() } ?: return null
+    if (ws.connection != ConnectionStatus.ONLINE || ws.notificationNonce.isEmpty() ||
+        ws.observing(thread) || thread in ws.staleHistory) return null
+    return StopTarget(host, ws.notificationNonce, thread, turn)
+}
+
 /** Only the original prompt of the latest confirmed interrupted turn can be revised. */
 internal fun editableInterruptedMessage(ws: HostWorkspace, thread: String): TimelineItem? {
     val receipt = ws.results[thread] ?: return null

@@ -94,7 +94,8 @@ import dev.remotegpt.client.*
     // A snapshot can report a running task without a stream delivering any output to this client.
     val headers = state.conversation?.historyTurns.orEmpty()
     val cached = thread in ws.staleHistory
-    val streamingTurn = state.conversation?.activeTurn.takeUnless { observing || cached || ws.connection != ConnectionStatus.ONLINE }
+    val stopTarget = state.stopTarget()
+    val streamingTurn = stopTarget?.turn
     val rows = remember(timeline, markdownBlocks, streamingTurn, completedTurn, turnStatus, headers, unconfirmed) {
         buildConversationRowsWithAst(turns, markdownBlocks, streamingTurn,
             completedTurn, turnStatus).withHistoryControls(headers, streamingTurn, unconfirmed)
@@ -471,8 +472,8 @@ import dev.remotegpt.client.*
                         }
                     }
                     if (editingQuestion != null) {
-                        QuestionInputDock(state.conversation?.activeTurn != null, thread in ws.stoppingTurns,
-                            outputConnected && problem == null, vm::interrupt)
+                        QuestionInputDock(stopTarget != null, thread in ws.stoppingTurns,
+                            outputConnected && problem == null, { vm.interrupt(stopTarget) })
                         return@ConversationViewport
                     }
                     if (thread in ws.draftReadFailures) {
@@ -524,7 +525,7 @@ import dev.remotegpt.client.*
                         onQueue = { if (currentEditor()) vm.send(appendWhenIdle = true) },
                         onSteer = { if (currentEditor()) vm.steer() },
                         revision = revision,
-                        running = streamingTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt() }, modifier = Modifier,
+                        running = streamingTurn != null, stopping = thread in ws.stoppingTurns, onStop = { vm.interrupt(stopTarget) }, modifier = Modifier,
                     )
                     if (editableSession && ws.permissionEditorThread == thread) PermissionPickerSheet(permissions,
                         onApply = { approval, sandbox -> vm.applyPermissions(approval, sandbox) }, onDismiss = { vm.showPermissionEditor(false) })

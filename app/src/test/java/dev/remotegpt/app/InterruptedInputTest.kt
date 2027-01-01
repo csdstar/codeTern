@@ -77,6 +77,21 @@ class InterruptedInputTest {
         assertSame(plan, edit.copy(input = plan).forResend(choices, session))
     }
 
+    @Test fun stopTargetTracksLiveTurnAndRejectsPreviousLoginSnapshotsAndObservers() {
+        fun target(ws: HostWorkspace) = WorkbenchState(activeHost = "h", workspaces = mapOf("h" to ws)).stopTarget()
+        fun active(turn: String) = mapOf("thread" to Conversation("thread", activeTurn = turn))
+        val ws = workspace().copy(connection = ConnectionStatus.ONLINE, notificationNonce = "login",
+            conversations = active("one"))
+        val previous = requireNotNull(target(ws))
+        assertEquals("one", previous.turn)
+        assertNotEquals(previous, target(ws.copy(notificationNonce = "login-2")))
+        assertNotEquals(previous, target(ws.copy(conversations = active("two"))))
+        assertNull(target(ws.copy(staleHistory = setOf("thread"))))
+        assertNull(target(ws.copy(threadProblems = mapOf("thread" to ThreadProblem("occupied", writerConflict = true)))))
+        assertNull(target(ws.copy(connection = ConnectionStatus.OFFLINE)))
+        assertNull(target(ws.copy(conversations = active(""))))
+    }
+
     @Test fun editTargetsTheVisibleTurnAndRejectsStaleCallbacksAcrossLoginRefreshOrEditorChanges() {
         val ws = workspace().copy(notificationNonce = "login", drafts = mapOf("thread" to Draft("unsent")))
         fun state(workspace: HostWorkspace) = WorkbenchState(activeHost = "host", workspaces = mapOf("host" to workspace))
