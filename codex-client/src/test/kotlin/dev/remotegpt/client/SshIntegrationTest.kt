@@ -49,6 +49,12 @@ class SshIntegrationTest {
             private set
         var writes = 0
             private set
+        private var dropNext = false
+
+        fun arm() {
+            check(writes == 1 && requestId == null)
+            dropNext = true
+        }
 
         override suspend fun connect(onMessage: (String) -> Unit, onClosed: (Throwable?) -> Unit) =
             wire.connect({ text ->
@@ -62,8 +68,8 @@ class SshIntegrationTest {
         override fun send(text: String) {
             val request = wireJson.parseToJsonElement(text) as JsonObject
             if (request.string("method") == "thread/settings/update") {
-                check(++writes == 1 && requestId == null)
-                requestId = request.getValue("id").toString()
+                check(++writes <= 2 && requestId == null)
+                if (dropNext) requestId = request.getValue("id").toString()
             }
             wire.send(text)
         }
@@ -77,16 +83,21 @@ class SshIntegrationTest {
             RpcClient(lossy, timeoutMs = 4_000).use { rpc ->
                 rpc.connect()
                 val api = CodexApi(rpc)
+                // A cold resume may use the daemon defaults instead of the creator's
+                // sandbox. Establish and verify a known starting policy before arming.
+                api.resumeOrReadEmpty(id)
+                api.updatePermissions(id, "on-request", "workspace-write")
                 val original = api.resumeOrReadEmpty(id)
                 assertEquals("on-request", original.approvalPolicy)
                 assertEquals("workspace-write", original.sandboxPolicy)
+                lossy.arm()
                 val error = assertFailsWith<UncertainDelivery> {
                     api.updatePermissions(id, "untrusted", "read-only")
                 }
                 assertIs<TimeoutCancellationException>(error.cause)
                 assertEquals("thread/settings/update", error.method)
                 assertTrue(lossy.dropped)
-                assertEquals(1, lossy.writes)
+                assertEquals(2, lossy.writes) // One setup and one tested update, no replay.
             }
         }
         SshConnection.connect(profile, prompts).use { ssh ->
