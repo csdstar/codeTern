@@ -2944,11 +2944,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun resolveUncertain() {
-        val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
-        updateDraft(host, thread) { draft ->
-            if (draft.edit?.delivery == "uncertain") draft.copy(edit = draft.edit.copy(delivery = "draft", pendingId = null, error = null))
-            else if (draft.delivery == "uncertain") draft.copy(delivery = "draft", pendingId = null) else draft
+    internal fun resolveUncertain(request: DraftUnlock) {
+        if (state.value.pendingDraftUnlock() != request) return
+        updateDraft(request.target.host, request.target.thread) { draft ->
+            val edit = draft.edit
+            if (edit != null) draft.copy(edit = edit.copy(delivery = "draft", pendingId = null, error = null))
+            else draft.copy(delivery = "draft", pendingId = null)
         }
     }
     fun send(appendWhenIdle: Boolean = false) = perform { host, rt ->
@@ -4070,12 +4071,23 @@ internal data class ComposerTarget(val host: String, val nonce: String, val thre
     }
 }
 
-internal fun WorkbenchState.composerTarget(): ComposerTarget? {
+/** A confirmation is valid only for the delivery the user checked in the remote history. */
+internal data class DraftUnlock(val target: ComposerTarget, val pendingId: String?)
+
+internal fun WorkbenchState.pendingDraftUnlock(): DraftUnlock? {
+    val target = composerTarget("uncertain") ?: return null
+    val pending = if (target.editId != null) draft.edit?.pendingId else draft.pendingId
+    return DraftUnlock(target, pending)
+}
+
+internal fun WorkbenchState.composerTarget(): ComposerTarget? = composerTarget("draft")
+
+private fun WorkbenchState.composerTarget(delivery: String): ComposerTarget? {
     val host = activeHost ?: return null
     val ws = workspaces[host] ?: return null
     val thread = ws.selectedThread ?: return null
     val draft = ws.drafts[thread] ?: return null
-    if (ws.notificationNonce.isEmpty() || ws.observing(thread) || (draft.edit?.delivery ?: draft.delivery) != "draft") return null
+    if (ws.notificationNonce.isEmpty() || ws.observing(thread) || (draft.edit?.delivery ?: draft.delivery) != delivery) return null
     return ComposerTarget(host, ws.notificationNonce, thread, draft.edit?.id)
 }
 

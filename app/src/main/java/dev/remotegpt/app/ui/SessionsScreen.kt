@@ -140,7 +140,8 @@ import dev.remotegpt.client.*
     var query by remember(state.activeHost, thread) { mutableStateOf("") }
     var searchTarget by remember(state.activeHost, thread) { mutableStateOf<ConversationHit?>(null) }
     var highlightedRow by remember(state.activeHost, thread) { mutableStateOf<String?>(null) }
-    var confirmRetry by remember(thread, observing) { mutableStateOf(false) }
+    val unlock = state.pendingDraftUnlock()
+    var confirmRetry by remember(unlock) { mutableStateOf(false) }
     var chooseQueueOrder by remember(editor) { mutableStateOf(false) }
     // These values live in Workbench's per-host/per-thread SaveableStateProvider,
     // together with rememberLazyListState's saved index and pixel offset.
@@ -483,9 +484,9 @@ import dev.remotegpt.client.*
                     if (draft.queued.isNotEmpty()) QueuedMessages(
                         items = draft.queued,
                         canEdit = draft.canReceiveQueuedInput(),
-                        busy = draft.delivery != "draft" || archived || problem != null || thread in ws.stoppingTurns,
-                        onEdit = vm::editQueuedInput,
-                        onRemove = vm::removeQueuedInput,
+                        busy = editor == null || draft.delivery != "draft" || archived || problem != null || thread in ws.stoppingTurns,
+                        onEdit = { if (currentEditor()) vm.editQueuedInput(it) },
+                        onRemove = { if (currentEditor()) vm.removeQueuedInput(it) },
                     )
                     MessageComposer(
                         draft = draft, draftReady = thread in ws.drafts, models = ws.models, model = settings.model,
@@ -494,7 +495,7 @@ import dev.remotegpt.client.*
                             draft.edit == null && turnStatus == "completed" && timeline.any {
                                 it.kind == "plan" && it.complete && it.turnId == timeline.lastOrNull()?.turnId
                             },
-                        onExecutePlan = { vm.executePlan() },
+                        onExecutePlan = { if (currentEditor()) vm.executePlan() },
                         onStatus = { showStatus = true },
                         modes = ws.collaborationModes, onMode = { if (currentEditor()) vm.selectMode(it) },
                         modeMenu = ws.modePickerThread == thread,
@@ -507,7 +508,10 @@ import dev.remotegpt.client.*
                         onRemoveAttachment = { if (currentEditor()) vm.removeAttachment(it) },
                         onRetryAttachment = { if (currentEditor()) vm.retryAttachment(it) },
                         onModel = { if (currentEditor()) vm.selectModel(it) },
-                        onImage = onImage, onFile = onFile, onCamera = onCamera, onSend = send@{
+                        onImage = { if (currentEditor()) onImage() },
+                        onFile = { if (currentEditor()) onFile() },
+                        onCamera = { if (currentEditor()) onCamera() },
+                        onSend = send@{
                             if (!currentEditor()) return@send
                             if (draft.edit == null && draft.queued.any { it.remoteId == null } &&
                                 state.conversation?.activeTurn == null && sessionCommand(draft.text) == null) {
@@ -664,7 +668,15 @@ import dev.remotegpt.client.*
             TextButton(onClick = { chooseQueueOrder = false; if (currentEditor()) vm.send() }) { Text(tr(R.string.ui_queue_send_first)) }
         },
     )
-    if (!observing && confirmRetry) AlertDialog(onDismissRequest = { confirmRetry = false }, title = { Text(tr(R.string.ui_have_you_checked_the_remote_history)) }, text = { Text(tr(R.string.ui_unlocking_only_restores_draft_editing_it_does)) }, confirmButton = { TextButton(onClick = { vm.resolveUncertain(); confirmRetry = false }) { Text(tr(R.string.ui_unlock_draft)) } }, dismissButton = { TextButton(onClick = { confirmRetry = false }) { Text(tr(R.string.ui_cancel)) } })
+    if (!observing && unlock != null && confirmRetry) AlertDialog(
+        onDismissRequest = { confirmRetry = false },
+        title = { Text(tr(R.string.ui_have_you_checked_the_remote_history)) },
+        text = { Text(tr(R.string.ui_unlocking_only_restores_draft_editing_it_does)) },
+        confirmButton = {
+            TextButton(onClick = { vm.resolveUncertain(unlock); confirmRetry = false }) { Text(tr(R.string.ui_unlock_draft)) }
+        },
+        dismissButton = { TextButton(onClick = { confirmRetry = false }) { Text(tr(R.string.ui_cancel)) } },
+    )
 }
 
 @Composable private fun QueuedMessages(items: List<QueuedInput>, canEdit: Boolean, busy: Boolean, onEdit: (String) -> Unit, onRemove: (String) -> Unit) {

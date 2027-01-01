@@ -17,6 +17,27 @@ class AttachmentOwnershipTest {
         workspaces = mapOf(host to ws, "another" to initial))
     private fun editing(id: String) = state(initial.copy(drafts = mapOf(thread to draft.copy(edit = edit.copy(id = id)))))
 
+    @Test fun unlockConfirmationCannotCarryOverToADifferentLoginEditorOrPendingSend() {
+        val pending = draft.copy(delivery = "uncertain", pendingId = "send-one")
+        fun workspace(current: Draft) = initial.copy(drafts = mapOf(thread to current, "other" to current))
+        val ws = workspace(pending)
+        val request = requireNotNull(state(ws).pendingDraftUnlock())
+        assertEquals("send-one", request.pendingId)
+        assertNull(state(ws).composerTarget())
+        assertNull(state().pendingDraftUnlock())
+        assertNull(state(ws.copy(threadProblems = mapOf(thread to ThreadProblem("busy", writerConflict = true)))).pendingDraftUnlock())
+        val revision = draft.copy(edit = edit.copy(delivery = "uncertain", pendingId = "send-one"))
+        for (other in listOf(
+            ws.copy(notificationNonce = "replacement"), ws.copy(selectedThread = "other"),
+            workspace(pending.copy(pendingId = "send-two")), workspace(revision),
+        )) assertNotEquals(request, requireNotNull(state(other).pendingDraftUnlock()))
+        val edited = requireNotNull(state(workspace(revision)).pendingDraftUnlock())
+        assertEquals(edit.id, edited.target.editId)
+        assertEquals("send-one", edited.pendingId)
+        // Legacy drafts can be uncertain without a stored request ID.
+        assertNotNull(state(workspace(pending.copy(pendingId = null))).pendingDraftUnlock())
+    }
+
     @Test fun pickerResultMustStillBelongToTheOriginalHostLoginThreadAndEditor() {
         val transfers = AttachmentTransfers()
         val starting = state()
