@@ -91,7 +91,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     private var foreground = false
     private var backgroundKeepAlive = false
     private val connectionActive get() = foreground || backgroundKeepAlive
-    private val uploads = mutableMapOf<String, Job>()
+    private val uploads = AttachmentTransfers()
     private val persistence = mutableMapOf<String, Job>()
     private val imageLoads = mutableMapOf<Pair<String, String>, Job>()
     private val clearingHostImages = mutableSetOf<String>()
@@ -595,10 +595,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         dirtyEditors.remove(profile.id)
         editorDrafts.write(profile.id, null)
         persistence.keys.filter { it.contains(":${profile.id}:") }.forEach { persistence.remove(it)?.cancel() }
-        ui(profile.id).drafts.values.forEach { draft ->
-            (draft.attachments + draft.edit?.input?.attachments.orEmpty() + draft.queued.flatMap { it.input.attachments })
-                .forEach { uploads.remove(it.id)?.cancel() }
-        }
+        uploads.revoke(profile.id) { _, _ -> }
         retireHostImages(profile.id)
         clearHostImages(profile.id)
         val others = savedProfiles().filter { it.id != profile.id }
@@ -1430,6 +1427,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun forgetAccountIndex(host: String) {
+        revokeAttachmentUploads(host)
         dirtyResults.removeAll { it.first == host }
         persistence.keys.filter { it.startsWith("results:$host:") }.forEach { persistence.remove(it)?.cancel() }
         revokedHistory += host
@@ -2841,7 +2839,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun cancelInterruptedEdit() {
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
         val edit = s.draft.edit?.takeIf { it.delivery == "draft" } ?: return
-        edit.input.attachments.forEach { uploads.remove(it.id)?.cancel() }
+        edit.input.attachments.forEach { uploads.cancel(it.id) }
         updateDraft(host, thread) { if (it.edit?.id == edit.id) it.copy(edit = null) else it }
     }
 
@@ -3443,57 +3441,107 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }) { editorDrafts.write(host, it) }
     }
     fun attachRemote(file: RemoteFile) {
-        val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
-        val editId = s.draft.edit?.id
-        updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments + Attachment(UUID.randomUUID().toString(), file.name, image = imageName(file.name), remotePath = file.path, state = "ready")) }
+        val target = state.value.attachmentTarget() ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
+        updateMessageInput(target.host, target.thread, target.editId) { it.copy(attachments = it.attachments +
+            Attachment(UUID.randomUUID().toString(), file.name, image = imageName(file.name), remotePath = file.path, state = "ready")) }
         selectTab(WorkspaceTab.SESSIONS)
     }
 
+    internal fun beginAttachmentPicker(visible: WorkbenchState): String? {
+        if (visible.attachmentTarget() != state.value.attachmentTarget()) return null
+        return uploads.pick(visible)
+    }
+
+    internal fun finishAttachmentPicker(ticket: String?, uri: Uri?, image: Boolean) {
+        val target = uploads.take(ticket, state.value)
+        if (uri == null) return
+        if (target == null) { message(tr(R.string.ui_upload_interrupted_select_the_file_again)); return }
+        upload(uri, image, target)
+    }
+
+    /** Direct in-app selection. An asynchronous picker must use its original ticket instead. */
     fun upload(uri: Uri, image: Boolean) {
-        val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: run { message(tr(R.string.ui_select_a_session_first)); return }
-        if (s.workspace.observing(thread)) return
-        val editId = s.draft.edit?.id
-        val delivery = s.draft.edit?.delivery ?: s.draft.delivery
-        if (delivery != "draft") return
+        val target = state.value.attachmentTarget() ?: run { message(tr(R.string.ui_select_a_session_first)); return }
+        upload(uri, image, target)
+    }
+
+    private fun upload(uri: Uri, image: Boolean, target: AttachmentTarget) {
         val id = UUID.randomUUID().toString()
-        updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments + Attachment(id, if (image) tr(R.string.ui_image) else tr(R.string.ui_attachment_57), uri.toString(), image)) }
-        startAttachmentUpload(host, thread, editId, id, uri, image)
+        updateMessageInput(target.host, target.thread, target.editId) { it.copy(attachments = it.attachments +
+            Attachment(id, if (image) tr(R.string.ui_image) else tr(R.string.ui_attachment_57), uri.toString(), image)) }
+        startAttachmentUpload(target, id, uri, image)
     }
 
     fun retryAttachment(id: String) {
-        val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
-        if (s.workspace.observing(thread)) return
-        val editId = s.draft.edit?.id
+        val s = state.value
+        val target = s.attachmentTarget() ?: return
         val input = s.draft.edit?.input ?: s.draft.input()
         val item = input.attachments.firstOrNull { it.id == id && it.state == "failed" } ?: return
         val uri = item.localUri.takeIf { it.isNotBlank() }?.let(Uri::parse) ?: return
-        uploads.remove(id)?.cancel()
-        updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(state = "uploading", error = null) else a }) }
-        startAttachmentUpload(host, thread, editId, id, uri, item.image)
+        updateMessageInput(target.host, target.thread, target.editId) {
+            it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(state = "uploading", error = null) else a })
+        }
+        startAttachmentUpload(target, id, uri, item.image)
     }
 
-    private fun startAttachmentUpload(host: String, thread: String, editId: String?, id: String, uri: Uri, image: Boolean) {
-        val job = viewModelScope.launch {
-            var succeeded = false
+    private fun failAttachment(target: AttachmentTarget, id: String, reason: String) {
+        if (target.uploading(state.value, id)) {
+            updateMessageInput(target.host, target.thread, target.editId) { it.interruptUpload(id, reason) }
+        }
+    }
+
+    private fun revokeAttachmentUploads(host: String) {
+        uploads.revoke(host) { target, id ->
+            failAttachment(target, id, tr(R.string.ui_upload_interrupted_select_the_file_again))
+        }
+    }
+
+    private fun startAttachmentUpload(target: AttachmentTarget, id: String, uri: Uri, image: Boolean) {
+        if (!target.uploading(state.value, id)) return
+        val (host, _, thread, editId) = target
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext.job
             try {
-                val rt = waitForFileRuntime(host) ?: error(tr(R.string.ui_remote_files_are_temporarily_unavailable))
+                // An SSH file connection can survive a Codex logout. Require the verified runtime
+                // before transferring any bytes, including after a suspended content provider call.
+                val rt = runtimes[host] ?: error(tr(R.string.ui_remote_files_are_temporarily_unavailable))
+                fun requireTarget() {
+                    owner.ensureActive()
+                    check(uploads.canTransfer(id, owner, state.value) && runtimes[host] === rt &&
+                        !rt.switchingAccount && rt.rpc.isConnected) { tr(R.string.ui_upload_interrupted_select_the_file_again) }
+                }
+                requireTarget()
                 val name = withContext(Dispatchers.IO) {
-                    app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
                 } ?: if (image) "image.jpg" else "attachment"
-                updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(name = name) else a }) }
-                val cwd = (ui(host).threads.firstOrNull { it.id == thread } ?: ui(host).selectedSummary?.takeIf { it.id == thread })?.cwd ?: error(tr(R.string.ui_cannot_determine_the_session_working_directory))
-                check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
-                val path = withContext(Dispatchers.IO) { app.contentResolver.openInputStream(uri)?.use { rt.files.upload(cwd, name, it) } ?: error(tr(R.string.ui_cannot_open_file)) }
-                updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(remotePath = path, state = "ready", error = null) else a }) }
-                succeeded = true
+                requireTarget()
+                updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a ->
+                    if (a.id == id) a.copy(name = name) else a
+                }) }
+                val cwd = summary(host, thread)?.cwd ?: error(tr(R.string.ui_cannot_determine_the_session_working_directory))
+                val path = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { source ->
+                        withContext(Dispatchers.Main.immediate) { requireTarget() }
+                        rt.files.upload(cwd, name, source)
+                    } ?: error(tr(R.string.ui_cannot_open_file))
+                }
+                requireTarget()
+                updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a ->
+                    if (a.id == id) a.copy(remotePath = path, state = "ready", error = null) else a
+                }) }
+                deleteAppSharedCapture(uri)
+            } catch (e: CancellationException) {
+                if (uploads.current(id, owner)) failAttachment(target, id, tr(R.string.ui_upload_interrupted_select_the_file_again))
+                throw e
             } catch (e: Exception) {
-                if (e !is CancellationException) updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(state = "failed", error = errorText(e)) else a }) }
+                if (uploads.current(id, owner)) failAttachment(target, id, errorText(e))
             } finally {
-                uploads.remove(id)
-                if (succeeded) deleteAppSharedCapture(uri)
+                uploads.finish(id, owner)
             }
         }
-        uploads[id] = job
+        uploads.register(id, target, job)
     }
 
     private fun deleteAppSharedCapture(uri: Uri) {
@@ -3508,8 +3556,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
     fun removeAttachment(id: String) {
-        uploads.remove(id)?.cancel()
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
+        if (s.draft.composerDraft().attachments.none { it.id == id }) return
+        uploads.cancel(id)
         val editId = s.draft.edit?.id
         updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }) }
     }
@@ -3906,3 +3955,68 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 }
 
 fun imageName(name: String) = name.substringAfterLast('.').lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif")
+
+/** A picker may outlive its editor. Only its opaque ticket is saved across Activity recreation. */
+internal data class AttachmentTarget(val host: String, val nonce: String, val thread: String, val editId: String?) {
+    /** A failure belongs to the original draft even if another conversation is on screen. */
+    fun uploading(state: WorkbenchState, id: String): Boolean {
+        val ws = state.workspaces[host]?.takeIf { it.notificationNonce == nonce } ?: return false
+        val draft = ws.drafts[thread] ?: return false
+        val items = if (editId == null) draft.attachments else
+            draft.edit?.takeIf { it.id == editId }?.input?.attachments ?: return false
+        return items.any { it.id == id && it.state == "uploading" }
+    }
+}
+
+internal fun WorkbenchState.attachmentTarget(): AttachmentTarget? {
+    val host = activeHost ?: return null
+    val ws = workspaces[host] ?: return null
+    val thread = ws.selectedThread ?: return null
+    val draft = ws.drafts[thread] ?: return null
+    if (ws.notificationNonce.isEmpty() || ws.observing(thread) || (draft.edit?.delivery ?: draft.delivery) != "draft") return null
+    return AttachmentTarget(host, ws.notificationNonce, thread, draft.edit?.id)
+}
+
+internal fun MessageInput.interruptUpload(id: String, reason: String) = copy(attachments = attachments.map {
+    if (it.id == id && it.state == "uploading") it.copy(state = "failed", error = reason) else it
+})
+
+/** Main-thread ownership of external picker results and uploads, including immediate retries. */
+internal class AttachmentTransfers {
+    private var pending: Pair<String, AttachmentTarget>? = null
+    private data class Transfer(val target: AttachmentTarget, val job: Job)
+    private val active = mutableMapOf<String, Transfer>()
+
+    fun pick(state: WorkbenchState): String? {
+        val target = state.attachmentTarget() ?: return null
+        return UUID.randomUUID().toString().also { pending = it to target }
+    }
+
+    fun take(ticket: String?, state: WorkbenchState): AttachmentTarget? {
+        val target = pending?.takeIf { it.first == ticket }?.second ?: return null
+        pending = null
+        return target.takeIf { it == state.attachmentTarget() }
+    }
+
+    fun register(id: String, target: AttachmentTarget, job: Job) {
+        cancel(id)
+        active[id] = Transfer(target, job)
+        job.start()
+    }
+
+    fun current(id: String, job: Job) = active[id]?.job === job
+    fun canTransfer(id: String, job: Job, state: WorkbenchState): Boolean {
+        val target = active[id]?.takeIf { it.job === job && job.isActive }?.target ?: return false
+        return target == state.attachmentTarget() && target.uploading(state, id)
+    }
+    fun finish(id: String, job: Job) { if (current(id, job)) active.remove(id) }
+    fun cancel(id: String) { active.remove(id)?.job?.cancel() }
+
+    fun revoke(host: String, interrupt: (AttachmentTarget, String) -> Unit) {
+        pending = pending?.takeUnless { it.second.host == host }
+        active.filterValues { it.target.host == host }.forEach { (id, transfer) ->
+            cancel(id)
+            interrupt(transfer.target, id)
+        }
+    }
+}
