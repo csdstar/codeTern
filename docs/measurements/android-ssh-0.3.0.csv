@@ -1,0 +1,5 @@
+api,codex,detected_ms,ready_ms,open_ssh_bytes,reconnect_ssh_bytes,idle20_latest_reads,idle20_loaded_reads,idle20_rpc_bytes,idle20_process_cpu_ms,stream_events,stream_publications,stop_trials
+35,0.180.0,275,2455,35558,34790,0,1,1753,14,170,89,1
+35,0.165.0,108,2000,30118,28734,0,1,1684,17,169,90,1
+35,0.180.0-alpha.5.1,61,2151,35594,34862,1,1,2587,27,167,92,6
+29,0.180.0,99,2031,35602,34826,0,1,1753,64,181,94,1
