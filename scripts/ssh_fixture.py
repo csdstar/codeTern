@@ -52,11 +52,13 @@ def permission_thread(fixture):
         try:
             provider = dict(name="Isolated test", base_url=f"http://127.0.0.1:{mock.server_port}/v1",
                             wire_api="responses", requires_openai_auth=False, supports_websockets=False)
+            # Keep the daemon's configured provider ID. The per-thread loopback
+            # URL serves only the initial turn and is gone by the cold resume.
             with contextlib.closing(Client([fixture["codex"], "app-server", "proxy"])) as client:
                 thread = client.request("thread/start", dict(
-                    cwd=fixture["root"], modelProvider="permission_fixture", model="gpt-5",
+                    cwd=fixture["root"], modelProvider="fixture_offline", model="gpt-5",
                     approvalPolicy="on-request", sandbox="workspace-write",
-                    config={"model_providers.permission_fixture": provider}))["thread"]["id"]
+                    config={"model_providers.fixture_offline": provider}))["thread"]["id"]
                 turn = client.request("turn/start", dict(
                     threadId=thread, input=[dict(type="text", text="Offline permission check")]))["turn"]["id"]
                 saved = client.wait(lambda e: e.get("method") == "turn/completed"
