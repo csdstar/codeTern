@@ -26,10 +26,16 @@ class SshIntegrationTest {
     @Test fun `two SSH hops carry official WebSocket proxy and reconnect to same daemon`() = runBlocking {
         val (profile, prompts) = fixture()
         SshConnection.connect(profile, prompts).use { ssh ->
-            assertTrue(Regex("\\\"appServerVersion\\\"\\s*:\\s*\\\"0\\.\\d+\\.\\d+\\\"").containsMatchIn(ssh.version()))
+            val info = assertIs<JsonObject>(wireJson.parseToJsonElement(ssh.version()))
+            val version = assertNotNull(info.string("appServerVersion"))
+            assertTrue(CodexCompatibility.isSupported(version))
+            assertEquals(version, CodexCompatibility.versionText(version))
             repeat(2) {
                 RpcClient(ProxyTransport(ssh)).use { rpc ->
-                    assertNotNull(rpc.connect().string("userAgent"))
+                    val initialized = rpc.connect()
+                    assertNotNull(initialized.string("userAgent"))
+                    val reported = CodexCompatibility.reportedServerVersion(initialized)
+                    assertEquals(version, CodexCompatibility.versionText(reported))
                     assertNotNull(rpc.request("thread/loaded/list")["data"])
                 }
             }
