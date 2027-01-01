@@ -134,7 +134,17 @@ python3 -B scripts/history_device_metrics.py run1.log run2.log run3.log
 python3 -B scripts/history_device_metrics.py --api 35 --csv wire run1.log run2.log run3.log > wire.csv
 ```
 
+建议在这三个类结束后立即保存日志。若等待整套仪器测试结束，日志缓冲区可能已覆盖最早的记录。缺行时将三类作为一批重新测量，不能从其他进程拼接。
+
 每份日志应有 4 条首屏、4 条离线和 15 条缓存测量。脚本检查缺行、重复行、超出格式的字段和离线 RPC 次数。`--csv` 可取 `wire`、`offline` 或 `cache`。只导出限定的测量字段。不要提交原始设备日志。
+
+压测开始时会记录进程实际堆上限。用下面的命令单独核对，单位为字节。它不会改变测量文件的格式。
+
+```sh
+adb -s "$QA_SERIAL" logcat -d --pid="$RUN_PID" -s System.out:I | grep -E 'BENCHMARK (cache|wire) max_heap_bytes='
+```
+
+堆上限取自 `Runtime.maxMemory()`。模拟器开机完成后再查 `getprop dalvik.vm.heapsize` 可能与当前进程的上限不符。缓存压测会先在进程内构造 1、10、20 MiB 三档完整对话，再验证缓存裁剪与持久化。若发生内存不足，单独保留该批次的失败阶段、堆上限、镜像和屏幕规格。不要把部分成功的读数并入完整样本，也不要据此推断典型增量请求的内存占用。
 
 [`Debug.getRuntimeStat("art.gc.bytes-allocated")`](https://developer.android.com/reference/android/os/Debug#getRuntimeStat(java.lang.String)) 提供应用分配量计数。如果任一差值为负或读不到计数，整次运行的 `allocated_bytes` 标为 `null`，原值保留在 `allocated_raw_delta`。耗时、请求字节和堆前后读数仍独立有效。计数包含应用进程内的测试开销，不能直接用于估算单个会话的常驻内存。
 
