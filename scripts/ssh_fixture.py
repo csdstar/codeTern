@@ -4,6 +4,7 @@ import argparse
 import contextlib
 from fnmatch import fnmatchcase
 import getpass
+import http.server
 import os
 from pathlib import Path
 import shutil
@@ -11,8 +12,9 @@ import socket
 import subprocess
 import tempfile
 import time
+import threading
 from xml.etree import ElementTree
-from codex_fixture import isolated_codex
+from codex_fixture import isolated_codex, require_fixture
 
 
 NON_PTY_CASES = ("SFTP uploads*", "SFTP creates*", "wrong private key passphrase*", "host key rejection*")
@@ -34,6 +36,32 @@ def verify_transport_report(report, expected):
             or any(case.find(tag) is not None for case in cases for tag in ("skipped", "failure", "error"))
             or any(sum(fnmatchcase(name, pattern) for name in names) != 1 for pattern in expected)):
         raise RuntimeError("Expected all SSH transport tests to run and pass")
+
+
+def permission_thread(fixture):
+    """Create one durable thread only on the temporary daemon, before the JVM connects."""
+    require_fixture(fixture["codex"])
+    from history_benchmark import LocalResponse
+    from probe import Client
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalResponse) as mock:
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        try:
+            provider = dict(name="Isolated test", base_url=f"http://127.0.0.1:{mock.server_port}/v1",
+                            wire_api="responses", requires_openai_auth=False, supports_websockets=False)
+            with contextlib.closing(Client([fixture["codex"], "app-server", "proxy"])) as client:
+                thread = client.request("thread/start", dict(
+                    cwd=fixture["root"], modelProvider="permission_fixture", model="gpt-5",
+                    approvalPolicy="on-request", sandbox="workspace-write",
+                    config={"model_providers.permission_fixture": provider}))["thread"]["id"]
+                turn = client.request("turn/start", dict(
+                    threadId=thread, input=[dict(type="text", text="Offline permission check")]))["turn"]["id"]
+                saved = client.wait(lambda e: e.get("method") == "turn/completed"
+                                    and e["params"]["threadId"] == thread, timeout=30)["params"]["turn"]
+                if saved["id"] != turn or saved["status"] != "completed":
+                    raise RuntimeError("Local permission fixture was not persisted")
+                return thread
+        finally:
+            mock.shutdown()
 
 
 @contextlib.contextmanager
@@ -131,6 +159,8 @@ if __name__ == "__main__":
                        SSH_FIXTURE_FINGERPRINT=fixture["fingerprint"], SSH_FIXTURE_USER=getpass.getuser(),
                        SSH_FIXTURE_ED25519=fixture["encrypted_ed25519"], SSH_FIXTURE_RSA=fixture["encrypted_rsa"],
                        SSH_FIXTURE_CODEX=fixture["codex"], SSH_FIXTURE_ROOT=fixture["root"])
+            if not args.transport_only:
+                env["SSH_FIXTURE_PERMISSION_THREAD"] = permission_thread(fixture)
             subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test",
                             *jvm_selectors(selected), "--rerun" if args.transport_only else "--rerun-tasks"],
                            env=env, check=True)

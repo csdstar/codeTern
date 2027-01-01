@@ -42,6 +42,63 @@ class SshIntegrationTest {
         }
     }
 
+    /** Lose only the correlated success ACK, after the private daemon has already applied the write. */
+    private class LostAck(private val wire: MessageTransport) : MessageTransport by wire {
+        @Volatile private var requestId: String? = null
+        @Volatile var dropped = false
+            private set
+        var writes = 0
+            private set
+
+        override suspend fun connect(onMessage: (String) -> Unit, onClosed: (Throwable?) -> Unit) =
+            wire.connect({ text ->
+                val reply = wireJson.parseToJsonElement(text) as JsonObject
+                if (requestId != null && reply["id"]?.toString() == requestId &&
+                    "method" !in reply && "error" !in reply && reply["result"] is JsonObject) {
+                    dropped = true
+                } else onMessage(text)
+            }, onClosed)
+
+        override fun send(text: String) {
+            val request = wireJson.parseToJsonElement(text) as JsonObject
+            if (request.string("method") == "thread/settings/update") {
+                check(++writes == 1 && requestId == null)
+                requestId = request.getValue("id").toString()
+            }
+            wire.send(text)
+        }
+    }
+
+    @Test fun `lost permission acknowledgement is uncertain and a fresh SSH client reads the applied policy`() = runBlocking {
+        val (profile, prompts) = fixture()
+        val id = checkNotNull(System.getenv("SSH_FIXTURE_PERMISSION_THREAD"))
+        SshConnection.connect(profile, prompts).use { ssh ->
+            val lossy = LostAck(ProxyTransport(ssh))
+            RpcClient(lossy, timeoutMs = 4_000).use { rpc ->
+                rpc.connect()
+                val api = CodexApi(rpc)
+                val original = api.resumeOrReadEmpty(id)
+                assertEquals("on-request", original.approvalPolicy)
+                assertEquals("workspace-write", original.sandboxPolicy)
+                val error = assertFailsWith<UncertainDelivery> {
+                    api.updatePermissions(id, "untrusted", "read-only")
+                }
+                assertIs<TimeoutCancellationException>(error.cause)
+                assertEquals("thread/settings/update", error.method)
+                assertTrue(lossy.dropped)
+                assertEquals(1, lossy.writes)
+            }
+        }
+        SshConnection.connect(profile, prompts).use { ssh ->
+            RpcClient(ProxyTransport(ssh)).use { rpc ->
+                rpc.connect()
+                val observed = CodexApi(rpc).resumeOrReadEmpty(id)
+                assertEquals("untrusted", observed.approvalPolicy)
+                assertEquals("read-only", observed.sandboxPolicy)
+            }
+        }
+    }
+
     @Test fun `missing custom control socket remains distinguishable after SSH proxy exits`() = runBlocking {
         val (profile, prompts) = fixture()
         val socketPath = File(System.getenv("SSH_FIXTURE_ROOT"), "missing ' control.sock").path
