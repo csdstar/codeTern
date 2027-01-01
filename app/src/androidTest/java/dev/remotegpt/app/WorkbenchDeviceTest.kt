@@ -346,14 +346,25 @@ class WorkbenchDeviceTest {
             compose.runOnIdle { vm.selectTab(WorkspaceTab.SESSIONS) }
             assertEquals("可继续编辑的草稿", vm.state.value.draft.text)
             android.util.Log.i("WorkbenchCheck", "background release and foreground reconnect passed")
+            val dao = app.database.workbench()
+            val owner = checkNotNull(dao.historySource(profile.id)?.owner)
+            val editedThread = checkNotNull(vm.state.value.workspace.selectedThread)
             compose.runOnIdle { save = vm.saveProfile(renamed.copy(socketPath = "/tmp/changed-fixture.sock"), emptyMap(), opened = renamed) }
             save.join()
             compose.runOnIdle {
                 assertEquals(ConnectionStatus.OFFLINE, vm.state.value.workspace.connection)
                 assertTrue(vm.state.value.workspace.terminals.isEmpty())
-                assertEquals("可继续编辑的草稿", vm.state.value.draft.text)
+                // A new socket can point to a different login. Retain edits for the
+                // old owner, but expose neither the old thread nor its composer.
+                assertNull(vm.state.value.workspace.selectedThread)
+                assertTrue(vm.state.value.workspace.drafts.isEmpty())
                 assertEquals(tr(R.string.ui_connection_saved_reconnect), vm.state.value.message)
             }
+            withContext(Dispatchers.Main) { vm.flush() }.join()
+            assertNull(dao.historySource(profile.id)?.owner)
+            val retained = checkNotNull(dao.draft(profile.id, editedThread, owner))
+            assertEquals("可继续编辑的草稿", wireJson.decodeFromString<Draft>(retained.json).text)
+            assertNull(dao.draft(profile.id, editedThread, ""))
             val screenshot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
             FileOutputStream(File(app.filesDir, "device-workbench.png")).use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
             screenshot.recycle()
