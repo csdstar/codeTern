@@ -124,6 +124,57 @@ class InterruptedInputTest {
         assertNull(editableInterruptedMessage(ws.copy(conversations = mapOf("thread" to next.copy(activeTurn = "new"))), "thread"))
     }
 
+    @Test fun anEmptyStoppedTurnCanOnlyRecoverItsOwnAcknowledgedLocalCopy() {
+        val saved = SubmittedInput("turn", "client-1", original)
+        val before = prompt.copy(turnId = "before")
+        val previous = HistoryTurn("before", "completed", true)
+        val stopped = HistoryTurn("turn", "interrupted", true)
+        val history = Conversation("thread", listOf(before), historyTurns = listOf(previous, stopped))
+        fun workspaceWith(c: Conversation = history, ack: SubmittedInput? = saved) = workspace().copy(
+            connection = ConnectionStatus.ONLINE, notificationNonce = "login", conversations = mapOf("thread" to c),
+            drafts = mapOf("thread" to Draft("next", lastSubmission = ack)))
+        fun screen(ws: HostWorkspace) = WorkbenchState(activeHost = "h", workspaces = mapOf("h" to ws))
+        val firstTurn = Timeline.history("thread", wireJson.decodeFromString(
+            """{"data":[{"id":"turn","status":"interrupted","itemsView":"summary","items":[]}],"nextCursor":null}"""))
+        assertTrue(firstTurn.items.isEmpty())
+        assertEquals(saved, interruptedSource(workspaceWith(firstTurn), "thread")?.local)
+        val ws = workspaceWith()
+        val source = requireNotNull(interruptedSource(ws, "thread"))
+        assertNull(source.item)
+        assertSame(saved, source.local)
+        assertSame(before, history.items.single())
+        val target = requireNotNull(screen(ws).composerTarget())
+        assertEquals(saved, screen(ws).recoverableSubmission(target, saved))
+        assertNull(screen(ws.copy(notificationNonce = "new")).recoverableSubmission(target, saved))
+        assertNull(screen(ws).recoverableSubmission(target, saved.copy(clientMessageId = "wrong")))
+
+        val edit = InterruptedInputEdit("revision", saved.turnId, null, saved.input, localSubmissionId = saved.clientMessageId)
+        val persisted = requireNotNull(restoreStoredDraft(wireJson.encodeToString(screen(ws).draft.copy(edit = edit))))
+        assertTrue(source.matches(persisted.edit))
+        assertEquals("next", persisted.text)
+        assertEquals(original, persisted.edit!!.input)
+        assertFalse(source.matches(edit.copy(localSubmissionId = "different")))
+        assertFalse(source.matches(edit.copy(itemId = "different")))
+        assertFalse(source.matches(edit.copy(turnId = "other")))
+        assertFalse(source.matches(edit.copy(localSubmissionId = null)))
+        for (unavailable in listOf(
+            workspaceWith(ack = null), workspaceWith(ack = saved.copy(turnId = "another")),
+            workspaceWith(ack = saved.copy(clientMessageId = "")),
+            workspaceWith(history.copy(activeTurn = "later")),
+            workspaceWith(history.copy(historyTurns = listOf(previous, stopped.copy(status = "completed")))),
+            workspaceWith(history.copy(historyTurns = listOf(stopped, previous))),
+            workspaceWith(history.copy(items = listOf(prompt.copy(turnId = "later")))),
+            ws.copy(connection = ConnectionStatus.OFFLINE), ws.copy(staleHistory = setOf("thread")),
+            ws.copy(threadProblems = mapOf("thread" to ThreadProblem("busy", writerConflict = true))),
+        )) assertNull(interruptedSource(unavailable, "thread"))
+        val reloaded = workspaceWith(history.copy(items = listOf(before, prompt)))
+        assertNull(screen(reloaded).recoverableSubmission(target, saved))
+        val actual = requireNotNull(interruptedSource(reloaded, "thread"))
+        assertEquals(prompt, actual.item)
+        assertFalse(actual.matches(edit))
+        assertTrue(actual.matches(edit.copy(itemId = prompt.id, localSubmissionId = null)))
+    }
+
     @Test fun submittedSnapshotRestoresOriginalAttachmentsAndSettingsWithoutParsingWireText() {
         val draft = Draft(text = "next task", lastSubmission = SubmittedInput("turn", "client-id", original))
         val ws = workspace().copy(drafts = mapOf("thread" to draft))

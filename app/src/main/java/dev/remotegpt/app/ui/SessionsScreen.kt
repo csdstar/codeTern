@@ -272,10 +272,14 @@ import dev.remotegpt.client.*
         }
     }
     // Approvals and blocking questions follow the turns in the list (see items below).
-    val editableMessage = if (observing) null else editableInterruptedMessage(ws, thread)
+    val source = if (observing) null else interruptedSource(ws, thread)
+    val editableMessage = source?.item
     val revision = MessageRevisionActions(
         editableItemKey = editableMessage?.identityKey?.takeIf { editor != null }, edit = draft.edit.takeUnless { observing },
-        canResend = ws.connection == ConnectionStatus.ONLINE && editableMessage?.let { it.id == draft.edit?.itemId && it.turnId == draft.edit?.turnId } == true,
+        canResend = ws.connection == ConnectionStatus.ONLINE && source?.matches(draft.edit) == true,
+        onRecoverLocal = source?.local?.takeIf { editor != null && draft.edit == null }?.let { saved ->
+            { if (vm.recoverInterruptedInput(editor, saved)) followingLatest = false }
+        },
         onBegin = { key -> if (vm.editInterruptedInput(editor, key)) followingLatest = false },
         onCancel = { if (currentEditor()) vm.cancelInterruptedEdit() },
         onRefresh = { vm.refreshConversation() }, onResolveUncertain = { confirmRetry = true },

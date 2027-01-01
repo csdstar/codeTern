@@ -10,8 +10,10 @@ import kotlinx.serialization.Serializable
 )
 @Serializable data class SubmittedInput(val turnId: String, val clientMessageId: String, val input: MessageInput)
 @Serializable data class InterruptedInputEdit(
-    val id: String, val turnId: String, val itemId: String, val input: MessageInput,
+    val id: String, val turnId: String, val itemId: String?, val input: MessageInput,
     val delivery: String = "draft", val pendingId: String? = null, val error: String? = null,
+    // Only when the server returned an interrupted turn without its user row.
+    val localSubmissionId: String? = null,
 )
 
 internal fun Draft.input() = MessageInput(text, attachments, model, effort, mode)
@@ -37,22 +39,50 @@ internal fun WorkbenchState.stopTarget(): StopTarget? {
     return StopTarget(host, ws.notificationNonce, thread, turn)
 }
 
+internal data class InterruptedSource(val turnId: String, val item: TimelineItem?, val local: SubmittedInput?) {
+    fun matches(edit: InterruptedInputEdit?): Boolean {
+        if (edit == null || edit.turnId != turnId) return false
+        return if (edit.itemId != null) edit.localSubmissionId == null && item?.id == edit.itemId
+        else edit.localSubmissionId != null && local?.clientMessageId == edit.localSubmissionId
+    }
+}
+
 /** Only the original prompt of the latest confirmed interrupted turn can be revised. */
-internal fun editableInterruptedMessage(ws: HostWorkspace, thread: String): TimelineItem? {
+internal fun interruptedSource(ws: HostWorkspace, thread: String): InterruptedSource? {
     val receipt = ws.results[thread] ?: return null
     val conversation = ws.conversations[thread] ?: return null
     val summary = ws.threads.firstOrNull { it.id == thread } ?: ws.selectedSummary?.takeIf { it.id == thread }
-    if (receipt.status != "interrupted" || conversation.activeTurn != null || !conversation.baselineLoaded ||
-        conversation.items.lastOrNull()?.turnId != receipt.turnId || summary?.archived == true ||
+    val id = receipt.turnId
+    val latest = conversation.historyTurns.lastOrNull()
+    if (receipt.status != "interrupted" || id.isBlank() || conversation.activeTurn != null || !conversation.baselineLoaded ||
+        latest != null && latest.id != id || summary?.archived == true ||
         thread in ws.stoppingTurns || thread in ws.threadProblems || thread in ws.historySyncingThreads ||
         (ws.selectedThread == thread && ws.loadingHistory)) return null
-    return conversation.items.firstOrNull { it.turnId == receipt.turnId && it.kind == "userMessage" }
+    val tail = conversation.items.lastOrNull()?.turnId
+    val item = conversation.items.firstOrNull { it.turnId == id && it.kind == "userMessage" }
+    if (item != null) return if (tail == id) InterruptedSource(id, item, null) else null
+
+    // An immediate stop can leave a real, empty turn on disk. The local copy is
+    // offered separately, never injected into history or inferred from another turn.
+    if (latest?.status != "interrupted" || thread in ws.staleHistory || ws.connection != ConnectionStatus.ONLINE ||
+        tail != null && conversation.historyTurns.none { it.id == tail }) return null
+    val saved = ws.drafts[thread]?.lastSubmission?.takeIf {
+        it.turnId == id && it.clientMessageId.isNotBlank() && (it.input.text.isNotBlank() || it.input.attachments.isNotEmpty())
+    } ?: return null
+    return InterruptedSource(id, null, saved)
 }
+
+internal fun editableInterruptedMessage(ws: HostWorkspace, thread: String) = interruptedSource(ws, thread)?.item
 
 /** A row ID alone can recur in another turn, workspace or conversation. */
 internal fun WorkbenchState.interruptedPrompt(target: ComposerTarget?, itemKey: String): TimelineItem? {
     if (target == null || target.editId != null || target != composerTarget()) return null
     return editableInterruptedMessage(workspace, target.thread)?.takeIf { it.identityKey == itemKey }
+}
+
+internal fun WorkbenchState.recoverableSubmission(target: ComposerTarget?, expected: SubmittedInput): SubmittedInput? {
+    if (target == null || target.editId != null || target != composerTarget()) return null
+    return interruptedSource(workspace, target.thread)?.local?.takeIf { it == expected }
 }
 
 internal fun inputForInterruptedMessage(ws: HostWorkspace, thread: String, item: TimelineItem): MessageInput {

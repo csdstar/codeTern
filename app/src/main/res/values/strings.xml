@@ -565,6 +565,8 @@
     <string name="ui_context_compaction_running">Compacting context…</string>
     <string name="ui_context_compaction_completed">Context compacted</string>
     <string name="ui_copy_message">Copy message</string>
+    <string name="ui_recover_interrupted_input">Edit local copy of stopped input</string>
+    <string name="ui_editing_local_input">Editing a local copy</string>
     <string name="ui_edit_interrupted_input">Edit stopped task input</string>
     <string name="ui_editing_interrupted_input">Editing stopped task input</string>
     <string name="ui_edit_interrupted_text">Edit message</string>

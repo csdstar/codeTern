@@ -56,6 +56,27 @@ class InterruptedInputDeviceTest {
         compose.runOnIdle { assertEquals(latest.identityKey, clicked) }
     }
 
+    @Test fun missingPromptOffersExplicitLocalRecoveryWithoutReplacingOrSubmittingTheNextDraft() {
+        val saved = SubmittedInput("stopped", "local", MessageInput("Stopped input"))
+        val ordinary = Draft("Next draft", lastSubmission = saved)
+        var draft by mutableStateOf(ordinary)
+        var sent = 0
+        compose.setContent { WorkbenchTheme {
+            val actions = MessageRevisionActions(null, draft.edit, true, {}, { draft = ordinary }, {}, {},
+                onRecoverLocal = { draft = draft.copy(edit = InterruptedInputEdit("edit", saved.turnId, null,
+                    saved.input, localSubmissionId = saved.clientMessageId)) })
+            Composer(draft, actions, onSend = { sent++ })
+        } }
+        compose.onNodeWithText(label(R.string.ui_recover_interrupted_input)).performClick()
+        compose.onNodeWithText(label(R.string.ui_editing_local_input)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.ui_recover_interrupted_input)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.ui_edit_interrupted_text)).assertTextEquals(saved.input.text)
+        compose.runOnIdle { assertEquals(ordinary.text, draft.text); assertEquals(0, sent) }
+        compose.onNodeWithText(label(R.string.ui_cancel)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.ui_message_input)).assertTextEquals(ordinary.text)
+        compose.runOnIdle { assertEquals(0, sent) }
+    }
+
     @Test fun pencilReusesComposerAndPreservesOriginalMessageAndOrdinaryDraft() {
         val item = TimelineItem("prompt", "turn", "userMessage", "Original input", true)
         val ordinary = Draft(text = "Unsent next task", model = "next-model", effort = "low")

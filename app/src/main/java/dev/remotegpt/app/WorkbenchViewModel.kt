@@ -2921,7 +2921,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val current = state.value
         val item = current.interruptedPrompt(target, itemKey) ?: return false
         val input = inputForInterruptedMessage(current.workspace, target.thread, item)
-        val edit = InterruptedInputEdit(UUID.randomUUID().toString(), item.turnId, item.id, input)
+        return beginRevision(target, InterruptedInputEdit(UUID.randomUUID().toString(), item.turnId, item.id, input))
+    }
+
+    internal fun recoverInterruptedInput(target: ComposerTarget?, expected: SubmittedInput): Boolean {
+        if (target == null) return false
+        val saved = state.value.recoverableSubmission(target, expected) ?: return false
+        return beginRevision(target, InterruptedInputEdit(UUID.randomUUID().toString(), saved.turnId, null,
+            saved.input, localSubmissionId = saved.clientMessageId))
+    }
+
+    private fun beginRevision(target: ComposerTarget, edit: InterruptedInputEdit): Boolean {
         updateDraft(target.host, target.thread) { it.copy(edit = edit) }
         return state.value.draft.edit?.id == edit.id
     }
@@ -3233,7 +3243,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val draft = ws.drafts[thread] ?: return
         val edit = draft.edit
         if (draft.delivery != "draft" || (edited && edit?.delivery != "draft") || (!edited && edit != null)) return
-        if (edited && editableInterruptedMessage(ws, thread)?.let { it.id == edit!!.itemId && it.turnId == edit.turnId } != true) {
+        if (edited && interruptedSource(ws, thread)?.matches(edit) != true) {
             message(tr(R.string.ui_edit_task_changed)); return
         }
         val session = summary(host, thread)
@@ -3281,7 +3291,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     synchronizeHistory(host, thread, rt)
                     error(tr(R.string.ui_edit_task_changed))
                 }
-                check(editableInterruptedMessage(ui(host), thread)?.let { it.id == edit.itemId && it.turnId == edit.turnId } == true) {
+                check(interruptedSource(ui(host), thread)?.matches(edit) == true) {
                     tr(R.string.ui_edit_task_changed)
                 }
             }

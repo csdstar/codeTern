@@ -557,6 +557,8 @@
     <string name="ui_context_compaction_running">正在整理上下文…</string>
     <string name="ui_context_compaction_completed">上下文已整理</string>
     <string name="ui_copy_message">复制消息</string>
+    <string name="ui_recover_interrupted_input">从本机恢复已停止的输入</string>
+    <string name="ui_editing_local_input">正在编辑本机副本</string>
     <string name="ui_edit_interrupted_input">修改已停止任务的输入</string>
     <string name="ui_editing_interrupted_input">正在修改已停止任务的输入</string>
     <string name="ui_edit_interrupted_text">编辑消息</string>

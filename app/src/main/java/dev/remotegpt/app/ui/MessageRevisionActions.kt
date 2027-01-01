@@ -11,6 +11,7 @@ class MessageRevisionActions(
     val editableItemKey: String?, val edit: InterruptedInputEdit?, val canResend: Boolean,
     val onBegin: (String) -> Unit, val onCancel: () -> Unit,
     val onRefresh: () -> Unit, val onResolveUncertain: () -> Unit,
+    val onRecoverLocal: (() -> Unit)? = null,
 )
 
 @Composable internal fun UserMessageActions(text: String, onEdit: (() -> Unit)?) {

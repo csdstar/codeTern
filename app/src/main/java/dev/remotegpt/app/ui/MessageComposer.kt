@@ -154,13 +154,21 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
                 }
             }
+            if (edit == null && revision?.onRecoverLocal != null) {
+                TextButton(onClick = revision.onRecoverLocal, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Icon(WorkbenchIcons.Edit, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr(R.string.ui_recover_interrupted_input))
+                }
+            }
             if (edit != null) Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(WorkbenchIcons.Edit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(tr(R.string.ui_editing_interrupted_input), Modifier.weight(1f),
+                Text(tr(if (edit.localSubmissionId != null) R.string.ui_editing_local_input
+                    else R.string.ui_editing_interrupted_input), Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { revision?.onCancel?.invoke() }, enabled = edit.delivery == "draft") {
                     Text(tr(R.string.ui_cancel))
