@@ -48,7 +48,11 @@ internal data class HistoryActions(
             Icon(WorkbenchIcons.ChevronRight, null, Modifier.size(16.dp))
         }
     } else if (!hasSteps && error == null && !failed && header.status != "interrupted") {
-        Text(tr(if (header.status == "inProgress") R.string.ui_output_receiving else R.string.history_empty_turn),
+        Text(tr(when (header.status) {
+            "inProgress" -> R.string.ui_output_receiving
+            "unknown" -> R.string.task_unknown
+            else -> R.string.history_empty_turn
+        }),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

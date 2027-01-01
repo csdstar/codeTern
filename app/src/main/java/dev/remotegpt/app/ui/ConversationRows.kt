@@ -154,17 +154,19 @@ private fun buildConversationRowsFromPreparsed(
 /** Keep placeholders in the same row model used for search, selection and pending-card offsets.
  * A turn with no summary items must remain discoverable, including failed and tool-only turns. */
 internal fun List<ConversationRow>.withHistoryControls(
-    headers: List<HistoryTurn>, streaming: String?,
+    headers: List<HistoryTurn>, streaming: String?, unconfirmed: String? = null,
 ): List<ConversationRow> {
     if (headers.isEmpty()) return this
     val groups = groupBy { it.turnId }.toMutableMap()
     return buildList {
-        for (header in headers) {
-            val id = header.id
+        for (raw in headers) {
+            val id = raw.id
+            // Only adjust the presentation. Keep the original status for paging and reconciliation.
+            val header = if (id == unconfirmed) raw.copy(status = "unknown") else raw
             val group = groups.remove(id).orEmpty()
             val hasExecution = group.any { it is ConversationRow.Execution }
             val needsControl = header.summary || header.error != null ||
-                header.status == "failed" || header.status == "interrupted" || group.isEmpty()
+                header.status == "failed" || header.status == "interrupted" || (id == unconfirmed && hasExecution) || group.isEmpty()
             if (!needsControl) {
                 addAll(group)
             } else if (hasExecution) {

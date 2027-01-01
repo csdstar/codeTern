@@ -120,7 +120,7 @@ import dev.remotegpt.app.*
             listing.entries.forEachIndexed { projectIndex, (project, threads) ->
                 val open = project.path in expanded
                 val unread = threads.count { ws.results[it.id]?.unread == true }
-                val running = threads.count { ws.results[it.id]?.status == "inProgress" || it.status == "active" }
+                val running = threads.count { ws.projectTask(it) == TaskStatus.RUNNING }
                 val failures = threads.count { ws.results[it.id]?.status == "failed" }
                 val ids = threads.mapTo(mutableSetOf()) { it.id }
                 val blockingQuestions = ws.pendingQuestions.count { it.request.isBlocking && it.request.threadId in ids }
@@ -254,11 +254,10 @@ internal fun HostWorkspace.canSwipeArchive(thread: ThreadSummary): Boolean =
     val unreadResult = ws.results[thread.id]?.unread == true
     val questions = ws.pendingQuestions.filter { it.request.threadId == thread.id }
     val waiting = ws.approvals.any { it.request.threadId == thread.id }
-    val active = ws.results[thread.id]?.status == "inProgress" || thread.status == "active"
     val archiving = thread.id in ws.archivingThreads
     val unavailable = ws.threadProblems[thread.id]?.unavailable == true
     // A completed result that has been read is the normal resting state: it needs no label.
-    val status = if (unavailable) null else taskStatus(ws.results[thread.id]?.status, active, waiting, questions.any { it.request.isBlocking })
+    val status = if (unavailable) null else ws.projectTask(thread, waiting, questions.any { it.request.isBlocking })
         ?.takeUnless { it == TaskStatus.COMPLETED && !unreadResult }
     SwipeArchiveRow(archive, thread.id, enabled = ws.canSwipeArchive(thread), canOpen = !archiving,
         onOpen = { onContinue(thread.id) }, onArchive = { onArchive(thread.id) }) {

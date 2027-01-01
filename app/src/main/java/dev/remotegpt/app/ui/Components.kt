@@ -209,8 +209,13 @@ internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + set
     if (item.kind == "contextCompaction") {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TaskStatusIcon(itemTaskStatus(item))
-            Text(tr(if (item.complete) R.string.ui_context_compaction_completed else R.string.ui_context_compaction_running),
+            val status = itemTaskStatus(item)
+            TaskStatusIcon(status)
+            Text(when (status) {
+                TaskStatus.RUNNING -> tr(R.string.ui_context_compaction_running)
+                TaskStatus.COMPLETED -> tr(R.string.ui_context_compaction_completed)
+                else -> taskStatusLabel(status)
+            },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return

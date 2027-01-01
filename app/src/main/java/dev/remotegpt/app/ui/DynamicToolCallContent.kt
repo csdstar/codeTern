@@ -24,7 +24,8 @@ private val toolJson = Json { prettyPrint = true }
     }
     val arguments = remember(details.arguments) { toolJson.encodeToString(JsonElement.serializer(), details.arguments) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TaskStatusLabel(itemTaskStatus(item))
+        val status = itemTaskStatus(item)
+        TaskStatusLabel(status)
         details.durationMs?.let { ms ->
             val duration = durationText(ms)
             Text(tr(duration.id, *duration.args.toTypedArray()), style = MaterialTheme.typography.bodySmall,
@@ -32,7 +33,7 @@ private val toolJson = Json { prettyPrint = true }
         }
         CodeBlock(arguments, "json", tr(R.string.ui_tool_arguments), tr(R.string.ui_copy_tool_arguments))
         if (details.contentItems.isNullOrEmpty()) {
-            Text(tr(if (item.complete) R.string.ui_tool_no_result else R.string.ui_tool_waiting_result),
+            Text(tr(if (status == TaskStatus.RUNNING) R.string.ui_tool_waiting_result else R.string.ui_tool_no_result),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         details.contentItems.orEmpty().forEach { content ->

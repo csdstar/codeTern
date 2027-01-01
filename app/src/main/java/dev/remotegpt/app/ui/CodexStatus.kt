@@ -217,15 +217,13 @@ private fun compactStatus(
     val thread = state.thread
     val observing = ws.observing(id)
     val stale = ws.staleSessionStatus(id)
-    val status = ws.results[id]?.status?.takeIf { it.isNotBlank() } ?: state.conversation?.status ?: thread?.status
-    val task = if (stale) TaskStatus.UNKNOWN else taskStatus(status, state.conversation?.activeTurn != null,
-        approval = ws.approvals.any { it.request.threadId == id && !it.submitted },
-        question = ws.pendingQuestions.any { it.request.threadId == id && !it.submitted })
+    val status = ws.displayTurnStatus(id, thread?.status)
+    val task = ws.statusPanelTask(id, status)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         StatusHeading(R.string.codex_status_session)
         StatusLine(R.string.codex_status_server, state.profile?.name.statusText())
         StatusLine(R.string.codex_status_connection, connectionLabel(ws.connection))
-        if (observing) StatusNote(tr(R.string.observer_detail))
+        if (observing) StatusNote(tr(ws.observerStatusNote(id)))
         if (stale) StatusNote(tr(R.string.codex_status_session_snapshot))
         StatusLine(R.string.codex_status_history, statusTime(ws.lastHistorySync[id]))
         StatusLine(R.string.codex_status_state, task?.let(::taskStatusLabel)
