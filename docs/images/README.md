@@ -1,16 +1,17 @@
 # CodeTern 界面示例
 
-README 使用 CodeTern 0.2.0 的 Compose 组件及离线示例。图片由 Robolectric 模拟 Android 15、中文、392 × 830 dp、默认字体倍率。使用实色标题栏预览，不含系统状态栏或真实服务器数据。型号、档位和文件名只用于演示。实际选项由服务器返回。
+README 使用 CodeTern 0.3.0 的 Compose 组件及离线示例，选区图保留自 0.2.0。图片由 Robolectric 模拟 Android 15、中文、392 × 830 dp、默认字体倍率。使用实色标题栏预览，不含系统状态栏或真实服务器数据。型号、档位和文件名只用于演示。实际选项由服务器返回。
 
 | 文件 | 内容 |
 |---|---|
-| [codetern-chat.png](codetern-chat.png) | 浅色会话、执行摘要与补丁统计 |
+| [codetern-chat.png](codetern-chat.png) | 浅色会话、执行摘要、补丁统计与剩余量 |
+| [codetern-status.png](codetern-status.png) | 深色会话状态面板。额度、窗口、套餐和日期均为测试值 |
 | [codetern-models.png](codetern-models.png) | 在深色模型面板中将强度调至 `xhigh` |
 | [codetern-questions.png](codetern-questions.png) | 选择单题答案后，可继续填写补充说明 |
 | [codetern-questions-multi.png](codetern-questions-multi.png) | 第 2 道题，支持返回、跳过与继续 |
 | [codetern-selection.png](codetern-selection.png) | 在渲染结果中拖选中文、行内公式和两条独立公式 |
 
-前四张可用[本地界面测试](../verification.md#在电脑上检查界面)生成。选区图在 `RenderedSelectionDeviceTest` 的中文公式用例中，松开手柄后、点击复制前从测试窗口采集。Android 设备上可用该测试的 `captureSelection` 参数生成包含系统栏的截图。请核对复制结果中 LaTeX 定界符和原有换行。
+前五张可用[本地界面测试](../verification.md#在电脑上检查界面)生成。选区图在 `RenderedSelectionDeviceTest` 的中文公式用例中，松开手柄后、点击复制前从测试窗口采集。Android 设备上可用该测试的 `captureSelection` 参数生成包含系统栏的截图。请核对复制结果中 LaTeX 定界符和原有换行。
 
 ## 上游历史截图
 

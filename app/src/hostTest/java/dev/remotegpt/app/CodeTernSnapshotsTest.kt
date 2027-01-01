@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.remotegpt.app.ui.*
+import dev.remotegpt.client.*
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
@@ -59,8 +60,29 @@ class CodeTernSnapshotsTest {
         compose.onNodeWithText("独立文档").performClick()
         save("questions-multi")
     }
+    // Only test fixtures contain these numbers. Production values come from the server.
+    private fun usageExample(): WorkbenchState {
+        val profile = HostProfile(id = "host", name = "测试环境")
+        val thread = ThreadSummary("session", "优化会话体验", "/workspace", "idle",
+            model = "gpt-5.4", reasoningEffort = "high", approvalPolicy = "on-request", sandboxPolicy = "workspace-write")
+        val sample = HostWorkspace(connection = ConnectionStatus.ONLINE, selectedThread = thread.id,
+            selectedSummary = thread, serverVersion = "0.180.0", accountType = "chatgpt", accountPlanType = "pro",
+            contextUsage = mapOf(thread.id to CodexContextUsage("reference", 44_000, 112_000, 400_000)),
+            accountRateLimits = AccountRateLimits(RateLimitWindow(18, 300, 1_893_529_800L),
+                RateLimitWindow(54, 10_080, 1_893_942_000L)))
+        return WorkbenchState(listOf(profile), profile.id, mapOf(profile.id to sample))
+    }
+    @Test fun status() {
+        val state = usageExample()
+        compose.setContent { Gallery("dark") { ConversationGallery(state) } }
+        compose.onNodeWithText("68%", substring = true).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.codex_status_title)).assertIsDisplayed()
+        save("status", true)
+    }
     @Test fun chat() {
-        compose.setContent { Gallery("light") { ConversationGallery() } }
+        val state = usageExample()
+        compose.setContent { Gallery("light") { ConversationGallery(state) } }
+        compose.onNodeWithText("68%", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Components.kt").assertExists()
         save("chat")
     }

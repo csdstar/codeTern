@@ -13,6 +13,8 @@ CodeTern 通过 SSH 连接 Linux 开发机。你可以在手机上查看长时�
 ## 功能
 
 - **接续工作**　按服务器和项目管理会话。写入权被其他进程占用时，可以只读浏览已保存的历史，等原进程释放后再重试。
+- **弱网阅读**　先显示加密缓存，联网后按轮次核对最近的问答。向上翻页读取早期历史，按需展开工具与长输出。连接中断时保留已保存的内容和阅读位置。
+- **会话状态**　点输入框上方的状态栏或输入 `/status`，查看上下文、账户额度、任务进度与权限。未登录、离线或数据不足时显示相应提示。
 - **阅读与查找**　在渲染后的回复上跨段、跨屏拖选，公式复制为 LaTeX。支持原文、代码高亮、Diff、折叠执行记录与会话内搜索。[查看操作说明](docs/conversation-reading.md)
 - **模型与权限**　在同一面板切换模型和拖动选择推理强度。支持计划模式、会话目标、审批策略和沙箱设置。
 - **任务与审批**　跟踪输出和文件改动，回答交互提问，收到任务结束或待处理事项的通知。Android 12 及以上可解锁后直接处理通知中的审批。
@@ -25,10 +27,10 @@ CodeTern 通过 SSH 连接 Linux 开发机。你可以在手机上查看长时�
 <p>
   <img src="docs/images/codetern-chat.png" alt="会话中的执行摘要、正文高亮和文件增删行" width="250" />
   <img src="docs/images/codetern-models.png" alt="同一面板里的模型列表、思考强度滑杆和当前英文档位" width="250" />
-  <img src="docs/images/codetern-questions.png" alt="问题卡片的编号选项、补充回答、跳过和发送" width="250" />
+  <img src="docs/images/codetern-status.png" alt="会话状态中的上下文、账户额度与重置时间" width="250" />
 </p>
 
-这些是 CodeTern 0.2.0 在电脑上使用示例数据渲染的 Android 界面。另见[多题导航](docs/images/codetern-questions-multi.png)、[跨公式选取](docs/images/codetern-selection.png)和[生成说明](docs/images/README.md)。
+以上是 CodeTern 0.3.0 的 Android 界面。示例中的账户、额度和会话均为测试数据。另见[回答问题](docs/images/codetern-questions.png)、[多题导航](docs/images/codetern-questions-multi.png)、[跨公式选取](docs/images/codetern-selection.png)和[生成说明](docs/images/README.md)。
 
 ## 快速开始
 

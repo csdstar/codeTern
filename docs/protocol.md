@@ -59,6 +59,14 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 - 依据 [Thread 元数据](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/Thread.ts) 中的 `forkedFromId` 关联分支。只对 Codex 工作树路径归组。来源不在本页时优先使用已有元数据，一次最多补读 4 个来源，只调用 `thread/read`。拒绝 ID 不一致的响应，找不到可验证的根项目时保留实际目录。列表分组不修改会话的 `cwd`。
 - 共享服务可能把同一个 `item/tool/call` 交给多个客户端。手机仅显示经过检查的工具名和处理提示，保留原客户端的响应机会，不泄露参数。
 
+### 会话状态和客户端命令
+
+`/status`、`/model`、`/permissions` 和别名 `/approvals` 在手机端路由到面板。它们不会变成 `turn/start` 的正文。计划、目标沿用原有命令处理。有对应 UI 但未接入命令的项目，以及其他已识别的 CLI 专用命令，保留输入并说明限制。文件路径、代码和普通文字仍可作为提示词。参见 [Codex CLI 命令](https://developers.openai.com/codex/cli/slash-commands/)。
+
+- `thread/tokenUsage/updated` 的 `tokenUsage.last.totalTokens` 为最近一次报告，`modelContextWindow` 为窗口，`total.totalTokens` 单独作为累计量。正常窗口下，原始占用为最近报告除以窗口，CLI 可用比例为 `(窗口 - 最近报告) / (窗口 - 12000)`，限制在 0 至 100%。缺失数据不外推。整理开始和完成分别使旧值进入整理中和等待新报告的状态。
+- `account/read` 使用 `refreshToken=false`。前台当前主机的 ChatGPT 登录可按 15 分钟间隔补读额度，`account/rateLimits/updated` 主动更新，不因打开面板或收到正文增量而重复请求。按服务端实际周期显示，经过重置时刻后等待新数据。
+- 只读轮询不能建立独立写入进程的用量、问题或审批订阅。切换账号、连接或会话后，旧报告不会作为当前窗口占用展示。
+
 ### 用户问答
 
 同一套卡片区分两种来源。`isBlocking` 表示当前任务是否等待，不能据此推断该走哪条提交路径。缺失该字段按阻塞处理。两个入口都不预选或定时提交，审批始终单独处理。
@@ -84,7 +92,9 @@ Android 语音入口通过 [RecognizerIntent](https://developer.android.com/refe
 
 新连接先核实账户。`account: null` 与布尔值 `requiresOpenaiAuth: true` 同时出现才确认退出。明确的自定义提供方、API key 等缺少稳定账号标识的连接按登录变更轮换本地缓存标识，不读取密钥。仅工作区路由就绪的通知会触发身份细化。
 
-第一次打开会话时，客户端通过 `thread/resume` 建立订阅并读取历史。同一连接内再次打开时复用订阅和已同步正文。重建连接后重新订阅，并与服务端历史合并。
+第一次打开已有会话时，客户端调用 `thread/resume(excludeTurns=true)`，接收订阅通知并单独读取摘要。同一连接内复用已建立的订阅。重连先核实账户，再核对正文。若刚才的权限变更结果未知，先由用户手动触发核对。
+
+缓存包含足够多的完整摘要时，可在恢复前后读取 `notLoaded` 轮头。只有轮头和恢复响应的非空 `itemsRevision` 一致、顺序和状态也匹配才复用正文。无版本号、截断或边界不连续时重取最近的完整摘要页。首屏默认 4 轮，阅读位置较近时最多 16 轮。摘要模式向上每页 8 轮。按需调用 `thread/items/list` 每页最多 16 项，可用时延迟获取命令与 MCP 成功输出。用户主动加载完整历史使用更小的全文页，可取消。失败的传输只以完整页为单位恢复，不在半个 JSON 帧中继续。
 
 桌面端或 CLI 与手机连接同一个用户的共享 App Server 时，可订阅同一持久化会话，继续处理原任务和审批。若另一进程持有写入权，沿用 `isThreadWriterConflict()` 识别 `thread/` 或 `turn/` 请求返回的 `already has an active writer`。普通的 `thread-store conflict` 仍按原错误处理。
 

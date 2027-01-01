@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package dev.remotegpt.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
@@ -12,13 +13,17 @@ import dev.remotegpt.app.ui.*
 import dev.remotegpt.client.*
 
 /** Actual production components, offline content, no remote sessions or model calls. */
-@Composable internal fun ConversationGallery() {
+@Composable internal fun ConversationGallery(status: WorkbenchState? = null) {
+    var showStatus by remember { mutableStateOf(false) }
+    if (showStatus && status != null) CodexStatusSheet(status, { showStatus = false }, {})
     var text by remember { mutableStateOf("") }
     var model by remember { mutableStateOf<String?>(null) }
     var effort by remember { mutableStateOf<String?>("high") }
     val items = remember { referenceConversation() }
     GlassWorkbenchScaffold(topBar = { WorkbenchHeader("优化会话体验", ConnectionStatus.ONLINE, true, {}, onMenu = {}) }) { padding ->
         ConversationViewport(Modifier.padding(padding).consumeWindowInsets(padding), dock = {
+            if (status != null) CodexStatusChip(status, { showStatus = true },
+                Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.large))
             MessageComposer(Draft(text = text, model = model, effort = effort), listOf("gpt-5.4" to "GPT-5.4"), model,
                 true, false, onText = { text = it }, onRemoveAttachment = {}, onModel = { if (model != it) effort = null; model = it },
                 onImage = {}, onFile = {}, onCamera = {}, onSend = {},
