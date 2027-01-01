@@ -55,7 +55,7 @@ class OfflineHistoryDeviceTest {
         ViewModelProvider(models, ViewModelProvider.AndroidViewModelFactory(app))[WorkbenchViewModel::class.java]
             .also { displayed.value = it }
 
-    private data class Line(val text: String, val top: Float)
+    private data class Line(val text: String, val top: Float, val distanceFromCenter: Float)
 
     /** The list extends behind the dock. A node there is composed, but unreadable. */
     private fun visibleAnswers(banner: String): List<Line> {
@@ -63,9 +63,15 @@ class OfflineHistoryDeviceTest {
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top ?: return emptyList()
         return compose.onAllNodesWithText("Offline answer ", substring = true, useUnmergedTree = true)
             .fetchSemanticsNodes().mapNotNull { node ->
+                // LazyColumn may still expose an unplaced row at (0, 0) in the
+                // semantics tree. It is not a valid reading-position reference.
+                if (generateSequence(node.layoutInfo) { it.parentInfo }.any { !it.isAttached || !it.isPlaced })
+                    return@mapNotNull null
                 val bounds = node.boundsInRoot
+                if (bounds.isEmpty || bounds.top < 0 || bounds.bottom > bottom || bounds.height < node.size.height)
+                    return@mapNotNull null
                 val text = node.config[SemanticsProperties.Text].firstOrNull()?.text ?: return@mapNotNull null
-                if (bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= bottom) Line(text.trim(), bounds.top) else null
+                Line(text.trim(), bounds.top, abs(bounds.center.y - bottom / 2))
             }
     }
 
@@ -151,7 +157,8 @@ class OfflineHistoryDeviceTest {
             val banner = tr(R.string.history_truncated)
             val rows = visibleAnswers(banner)
             assertTrue(rows.isNotEmpty())
-            val reference = rows[rows.size / 2]
+            // Semantics order need not match the visual order after recycling.
+            val reference = rows.minBy { it.distanceFromCenter }
             assertNotEquals(long.items.last().text, reference.text)
             val position = ReadingPosition(anchor.itemKey, anchor.offset, anchor.turnId)
             withTimeout(15_000) {

@@ -236,6 +236,20 @@ DEVICE_TEST_CLASS=dev.remotegpt.app.WriterSyncDeviceTest \
 
 `ConversationStorageDeviceTest` 在独立数据库中验证 Room v2→v3 升级、旧正文迁移、长文本分块缩短后的清理，以及中途写入失败时整笔事务回滚。`StatePublicationTest` 验证界面节流不阻塞关键状态、多会话增量不使可见输出饿死；`SessionPollScheduleTest` 验证退避、请求合并、优先级、并发预算与模拟一分钟的查询数量。
 
+### 复查小屏上的跨代码块选择
+
+在专用测试模拟器中分别使用 320 × 640 像素、160 dpi 的紧凑屏幕和常规手机尺寸。使用已安装且核对过包名的 QA 调试包与配套测试包，复测时可只运行这个类。
+
+```sh
+"$ADB" -s "$ANDROID_SERIAL" shell am instrument -w -r \
+  -e class dev.remotegpt.app.RenderedSelectionDeviceTest \
+  dev.codetern.qa.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+聊天页打开时位于底部，窄屏上代码块前的段落可能已被列表回收。用例从末尾可见的公式长按，沿屏幕上缘自动滚动到首段，再核对复制出的段落、代码预览和原始公式。预览中被省略的代码不能进入这次选择。单独点代码复制按钮仍应得到完整源文。定位失败时区分找不到手势起点、找不到选区工具栏和剪贴板文本不一致三种结果。
+
+同一尺寸还应运行 `OfflineHistoryDeviceTest`。它根据真实布局与输入栏上边缘选取靠近可读区中央的一整行。列表回收后，无障碍节点仍可能暂时存在，不能用节点的枚举顺序代替行的屏幕坐标。重新进入和重建视图模型都要恢复同一条回答，校验保存的轮次与锚点、位置误差和零 RPC。
+
 ## Release 运行测试
 
 ```sh
