@@ -42,8 +42,8 @@ def verify_transport_report(report, expected):
         raise RuntimeError("Expected every selected SSH integration test to run and pass exactly once")
 
 
-def permission_thread(fixture):
-    """Create one durable thread only on the temporary daemon, before the JVM connects."""
+def completed_fixture_thread(fixture, *, separate_provider=False):
+    """Persist a loopback turn on the test daemon, or a temporary provider only stdio knows."""
     require_fixture(fixture["codex"])
     from history_benchmark import LocalResponse
     from probe import Client
@@ -52,19 +52,25 @@ def permission_thread(fixture):
         try:
             provider = dict(name="Isolated test", base_url=f"http://127.0.0.1:{mock.server_port}/v1",
                             wire_api="responses", requires_openai_auth=False, supports_websockets=False)
-            # Keep the daemon's configured provider ID. The per-thread loopback
-            # URL serves only the initial turn and is gone by the cold resume.
-            with contextlib.closing(Client([fixture["codex"], "app-server", "proxy"])) as client:
+            if separate_provider:
+                from saved_turn_probe import Stdio
+                name = "other_fixture"
+                server = Stdio(fixture["codex"], Path(fixture["codex_data"]))
+            else:
+                # Keep the daemon's configured provider ID for permission checks after cold resume.
+                name = "fixture_offline"
+                server = Client([fixture["codex"], "app-server", "proxy"])
+            with contextlib.closing(server) as client:
                 thread = client.request("thread/start", dict(
-                    cwd=fixture["root"], modelProvider="fixture_offline", model="gpt-5",
-                    approvalPolicy="on-request", sandbox="workspace-write",
-                    config={"model_providers.fixture_offline": provider}))["thread"]["id"]
+                    cwd=fixture["root"], modelProvider=name, model="gpt-5",
+                    approvalPolicy="on-request", sandbox="read-only" if separate_provider else "workspace-write",
+                    config={f"model_providers.{name}": provider}))["thread"]["id"]
                 turn = client.request("turn/start", dict(
                     threadId=thread, input=[dict(type="text", text="Offline permission check")]))["turn"]["id"]
                 saved = client.wait(lambda e: e.get("method") == "turn/completed"
                                     and e["params"]["threadId"] == thread, timeout=30)["params"]["turn"]
                 if saved["id"] != turn or saved["status"] != "completed":
-                    raise RuntimeError("Local permission fixture was not persisted")
+                    raise RuntimeError("Local fixture turn was not persisted")
                 return thread
         finally:
             mock.shutdown()
@@ -166,7 +172,7 @@ if __name__ == "__main__":
                        SSH_FIXTURE_ED25519=fixture["encrypted_ed25519"], SSH_FIXTURE_RSA=fixture["encrypted_rsa"],
                        SSH_FIXTURE_CODEX=fixture["codex"], SSH_FIXTURE_ROOT=fixture["root"])
             if not args.transport_only:
-                env["SSH_FIXTURE_PERMISSION_THREAD"] = permission_thread(fixture)
+                env["SSH_FIXTURE_PERMISSION_THREAD"] = completed_fixture_thread(fixture)
             subprocess.run([os.environ.get("GRADLE_COMMAND", "./gradlew"), ":codex-client:test",
                             *jvm_selectors(selected), "--rerun" if args.transport_only else "--rerun-tasks"],
                            env=env, check=True)

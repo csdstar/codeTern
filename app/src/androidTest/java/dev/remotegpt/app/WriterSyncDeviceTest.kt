@@ -100,6 +100,23 @@ class WriterSyncDeviceTest {
                 assertEquals(prior + 2, count("thread/resume"))
                 assertEquals("Do not send", vm.state.value.draft.text)
                 assertEquals(0L, count("turn/start"))
+
+                // A saved thread from a removed provider remains browsable, with a distinct reason.
+                val archived = awaitFile("provider")
+                check(archived.isNotBlank() && archived != thread)
+                withContext(Dispatchers.Main) { vm.openThread(archived) }
+                compose.waitUntil(30_000) {
+                    ws().observing(archived) && !ws().loadingHistory && archived !in ws().historySyncingThreads &&
+                        ws().conversations[archived]?.items?.lastOrNull()?.kind == "agentMessage"
+                }
+                val problem = ws().threadProblems.getValue(archived)
+                assertTrue(problem.providerConflict)
+                assertFalse(problem.writerConflict)
+                assertEquals(listOf("userMessage", "agentMessage"), ws().conversations.getValue(archived).items.map { it.kind })
+                withContext(Dispatchers.Main) { vm.draftText("Local only"); vm.send() }.join()
+                assertEquals("Local only", vm.state.value.draft.text)
+                assertEquals(0L, count("turn/start") + count("turn/interrupt") + count("thread/settings/update"))
+                assertEquals(prior + 3, count("thread/resume"))
             }
         } finally {
             withContext(Dispatchers.Main) { vm.deleteProfile(profile) }.join()

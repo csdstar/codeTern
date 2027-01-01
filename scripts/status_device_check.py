@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 from probe import ModelFixture
-from ssh_fixture import servers
+from ssh_fixture import completed_fixture_thread, servers
 from qa_apks import QA_INSTRUMENTATION, QA_PACKAGE, emulator_adb, install_qa_debug
 
 
@@ -106,6 +106,8 @@ def writer_model(fixture):
 
     def serve(model):
         wait_for('observer-ready')
+        archived = completed_fixture_thread(fixture, separate_provider=True)
+        (root / 'observer-provider').write_text(archived, encoding='ascii')
         provider = dict(name='Local', base_url=f'http://127.0.0.1:{model.server_port}/v1',
                         wire_api='responses', requires_openai_auth=False, supports_websockets=False)
         with contextlib.closing(Stdio(fixture['codex'], data)) as writer:
