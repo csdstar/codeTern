@@ -114,6 +114,30 @@ python3 -B scripts/history_benchmark.py --loopback --codex /path/to/native/codex
 
 `ms` 从单次恢复请求开始计时，`rx + tx` 是该次统计的 WebSocket 收发字节。`including_disconnect_bytes` 加上前次断开的部分传输。握手、初始化、额外的全页校验、SSH、手机渲染和系统缓冲不在统计范围内。
 
+### 检查 Android 端的性能日志
+
+在已经安装调试 QA 包和配套测试包的隔离模拟器上，把 `QA_SERIAL` 设为该测试机序列号。先确认设备身份，再运行下面的命令。每次将三个类放在同一个测试进程中执行。
+
+```sh
+adb -s "$QA_SERIAL" shell am instrument -w -r \
+  -e class dev.remotegpt.app.HistoryCacheBenchmarkDeviceTest,dev.remotegpt.app.HistoryWireDeviceTest,dev.remotegpt.app.OfflineHistoryDeviceTest \
+  dev.codetern.qa.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$QA_SERIAL" logcat -d -v threadtime -s TestRunner:I
+```
+
+确认三项测试通过，并从本次 `compareFirstPageOnSimulatedMobileLink` 启动行取得进程号 `RUN_PID`。只保存该进程的测量行，每次用不同文件。示例按 API 35、三次运行统计。换设备或更换测试包后分开统计。
+
+```sh
+adb -s "$QA_SERIAL" logcat -d --pid="$RUN_PID" -s System.out:I | grep 'RESULT ' > run1.log
+# 对应的第二次、第三次运行分别保存为 run2.log 和 run3.log
+python3 -B scripts/history_device_metrics.py run1.log run2.log run3.log
+python3 -B scripts/history_device_metrics.py --api 35 --csv wire run1.log run2.log run3.log > wire.csv
+```
+
+每份日志应有 4 条首屏、4 条离线和 15 条缓存测量。脚本检查缺行、重复行、超出格式的字段和离线 RPC 次数。`--csv` 可取 `wire`、`offline` 或 `cache`。只导出限定的测量字段。不要提交原始设备日志。
+
+[`Debug.getRuntimeStat("art.gc.bytes-allocated")`](https://developer.android.com/reference/android/os/Debug#getRuntimeStat(java.lang.String)) 提供应用分配量计数。如果任一差值为负或读不到计数，整次运行的 `allocated_bytes` 标为 `null`，原值保留在 `allocated_raw_delta`。耗时、请求字节和堆前后读数仍独立有效。计数包含应用进程内的测试开销，不能直接用于估算单个会话的常驻内存。
+
 ## SSH 与 App Server 集成
 
 Linux 测试主机需要 Python 3、OpenSSH 客户端和服务端，以及兼容版本的 Codex CLI。处理压缩模型请求时需要 Python `zstandard` 包。
