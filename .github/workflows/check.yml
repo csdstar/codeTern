@@ -43,6 +43,7 @@ jobs:
         run: |
           python3 scripts/test_fixture_safety.py
           python3 scripts/test_qa_apks.py
+          python3 scripts/test_ci_android29.py
           python3 scripts/test_history_benchmark.py
           python3 scripts/test_history_device_metrics.py
           python3 scripts/test_restart_qa.py
@@ -109,11 +110,14 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
+          avd-name: codetern-ci-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
           disk-size: 2048M
           emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim -camera-back none
           arch: x86_64
           target: google_apis
-          script: ./gradlew -PappVariant=qa :app:connectedDebugAndroidTest
+          script: |
+            if [ "${{ matrix.api }}" = "29" ]; then python3 scripts/ci_android29.py; fi
+            ./gradlew -PappVariant=qa :app:connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:
