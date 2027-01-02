@@ -246,6 +246,16 @@ DEVICE_TEST_CLASS=dev.remotegpt.app.WriterSyncDeviceTest \
 
 `ConversationStorageDeviceTest` 在独立数据库中验证 Room v2→v3 升级、旧正文迁移、长文本分块缩短后的清理，以及中途写入失败时整笔事务回滚。`StatePublicationTest` 验证界面节流不阻塞关键状态、多会话增量不使可见输出饿死；`SessionPollScheduleTest` 验证退避、请求合并、优先级、并发预算与模拟一分钟的查询数量。
 
+### Android 10 托管测试机启动检查
+
+部分 Android 10 x86_64 模拟器可能在 `init.ranchu.rc` 设置堆容量前启动主运行时，导致应用只能使用 16 MiB。参阅[运行器问题 #264](https://github.com/ReactiveCircus/android-emulator-runner/issues/264)及[启动竞态分析](https://www.rainforestqa.com/blog/hunting-race-condition-in-android-10-emulator)。
+
+[启动检查](../scripts/ci_android29.py)仅在 GitHub 托管的 API 29 调试包任务中自动执行。入口使用本次运行编号和尝试次数组成的专用 AVD 名称，限定模拟器序列号，并核对控制台名称、虚拟机属性、系统版本、架构和调试能力。先从进程表找出由 init 启动且派生 `system_server` 的主运行时，再按进程号查看启动日志。日志后段的编译器参数不算应用堆上限。
+
+只有主运行时明确收到 `-Xmx16m`、模拟器完成启动且两处启动配置均指向相同的正常容量时，才会在测试安装前请求一次 `ctl.restart zygote`。这是[发送给 Android init 的控制命令](https://android.googlesource.com/platform/system/core/+/refs/heads/main/init/README.md)，不持久化新堆设置。检查会等待新进程、正确的运行时堆容量、包管理器和前台窗口。设备身份不符、恢复超时或恢复结果不符都会使任务失败。没有明确异常证据时保持原状，完整运行原测试。不要在个人设备或有其他工作负载的模拟器上重启运行时。
+
+用 `python3 scripts/test_ci_android29.py` 可在本地测试分支条件。该单元测试使用模拟响应，不连接 ADB。
+
 ### 复查小屏上的跨代码块选择
 
 在专用测试模拟器中分别使用 320 × 640 像素、160 dpi 的紧凑屏幕和常规手机尺寸。使用已安装且核对过包名的 QA 调试包与配套测试包，复测时可只运行这个类。
